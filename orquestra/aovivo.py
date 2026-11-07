@@ -252,8 +252,12 @@ class Amostrador:
             if estado == "quieta" and pend and idade <= TRAVADA_LOG:
                 motivo = "ferramenta rodando há %s (dentro dos 10 min)" % _dur(idade)
             tarefa = next((t for t in pegas if t["agente"] in (s["projeto"], s["id"], "claude:" + s["id"])), None)
+            try:
+                nasc = int(agora - os.stat(arq).st_birthtime)
+            except (OSError, AttributeError):
+                nasc = None
             it = self._item(chave, "orquestrador" if s["nivel"] == 3 else "claude", s["projeto"], s["modelo"], s["nivel"],
-                            tarefa, "", None, [], None, None, None, e["etapa"], estado, motivo, idade, agora)
+                            tarefa, "", None, [], None, None, nasc, e["etapa"], estado, motivo, idade, agora)
             it["log"] = arq
             self.hist.setdefault(chave, deque(maxlen=HIST_MAX)).append((agora, 1.0 if estado == "ativa" else 0.0))
             it["cpu_hist"] = self._hist(chave)

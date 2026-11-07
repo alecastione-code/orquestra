@@ -2,6 +2,7 @@ import Cocoa
 import WebKit
 
 let url = URL(string: "http://127.0.0.1:4747")!
+let urlInicial = URL(string: ProcessInfo.processInfo.environment["ORQUESTRA_URL"] ?? "") ?? url
 let raiz = ProcessInfo.processInfo.environment["ORQUESTRA_RAIZ"] ?? ""
 
 func servidorNoAr() -> Bool {
@@ -70,7 +71,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.atualizarStatus() }
     }
 
-    func carregar() { web.load(URLRequest(url: url)) }
+    func carregar() { web.load(URLRequest(url: urlInicial)) }
     @objc func abrir() { janela.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     @objc func recarregar() { carregar() }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { abrir(); return true }

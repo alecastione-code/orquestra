@@ -11,7 +11,7 @@ SDK="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
 
 echo "→ copiando o runtime para $RUN (fora de ~/Documents, para o LaunchAgent não esbarrar em permissões)"
 mkdir -p "$RUN" "$HOME/.local/bin" "$HOME/Applications" "$HOME/Library/LaunchAgents" "$CASA/logs"
-rsync -a --delete --exclude '__pycache__' "$RAIZ/orquestra" "$RAIZ/web" "$RAIZ/bin" "$RUN/"
+rsync -a --delete --exclude '__pycache__' "$RAIZ/orquestra" "$RAIZ/web" "$RAIZ/bin" "$RAIZ/scripts" "$RAIZ/config" "$RUN/"
 ln -sf "$RUN/bin/orq" "$HOME/.local/bin/orq"
 
 echo "→ compilando o app (swiftc)"
@@ -62,4 +62,6 @@ launchctl kickstart -k "gui/$(id -u)/com.orquestra.servidor"
 for i in 1 2 3 4 5 6 7 8; do curl -fs http://127.0.0.1:4747/api/visao >/dev/null && break; sleep 1; done
 curl -fs http://127.0.0.1:4747/api/visao >/dev/null && echo "✓ servidor no ar em http://127.0.0.1:4747" || echo "✗ servidor não respondeu (veja $CASA/logs/servidor.log)"
 echo "✓ app: $APP   ·   orq: $HOME/.local/bin/orq (garanta ~/.local/bin no PATH)"
+echo "Hook de pulso (opcional): veja docs/HOOKS.md — script em $RUN/scripts/hook-pulso.sh"
+echo "Preços e webhook: edite em $CASA/config/ (sobrepõe o config/ do repositório)"
 echo "Abrir: open \"$APP\""

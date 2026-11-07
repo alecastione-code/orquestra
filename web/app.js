@@ -259,8 +259,9 @@ async function carregar() {
 }
 $("#abas").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  aba = b.dataset.aba; document.querySelectorAll("#abas button").forEach((x) => x.classList.toggle("on", x === b)); carregar();
+  aba = b.dataset.aba; history.replaceState(null, "", "#" + aba); document.querySelectorAll("#abas button").forEach((x) => x.classList.toggle("on", x === b)); carregar();
 });
+{ const h0 = (location.hash || "").slice(1); if (TELAS[h0]) { aba = h0; document.querySelectorAll("#abas button").forEach((x) => x.classList.toggle("on", x.dataset.aba === h0)); } }
 carregar();
 setInterval(() => { if (!digitando && $("#modal").hidden && aba !== "aovivo") carregar(); }, 5000);
 setInterval(() => { if (aba === "aovivo" && $("#modal").hidden) carregar(); }, 3000);
