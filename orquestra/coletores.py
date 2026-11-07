@@ -49,13 +49,22 @@ def codex_cota(maximo_arquivos=8):
 
 
 
+def eh_codex_exec(cmd):
+    """True para `…/codex exec …` e para `sh|bash|python3 …/codex exec …` (script com shebang). Não pega `sh -c '…codex exec…'`."""
+    t = cmd.split()
+    if len(t) >= 2 and t[0].endswith("codex") and t[1] == "exec":
+        return True
+    return len(t) >= 3 and os.path.basename(t[0]) in ("sh", "bash", "zsh", "python3", "node") and t[1].endswith("/codex") and t[2] == "exec"
+
+
 def _titulo_processo(cmd):
     """Título do brief: primeira linha `# T…` do prompt (passado como argumento do codex exec)."""
-    i = cmd.find("# T")
+    mm = re.search(r"# [TO][0-9]", cmd)
+    i = mm.start() if mm else -1
     if i < 0:
         return None, None
     trecho = cmd[i:].split("\n")[0].split("\\012")[0]
-    m = re.match(r"#\s*(T[0-9A-Za-z]+)\s*[—–-]?\s*(.*)", trecho)
+    m = re.match(r"#\s*([TO][0-9A-Za-z]+)\s*[—–-]?\s*(.*)", trecho)
     if not m:
         return None, trecho[:100]
     return m.group(1), m.group(2).strip().strip('"“”')[:140]
@@ -83,7 +92,7 @@ def codex_processos(saida_ps=None):
     saida = []
     for linha in (saida_ps if saida_ps is not None else _ps()).splitlines():
         m = re.match(r"\s*(\d+)\s+(\S+)\s+(.*)$", linha)
-        if not m or not re.search(r"(^|/)codex exec( |$)", m.group(3)):
+        if not m or not eh_codex_exec(m.group(3)):
             continue
         pid, et, cmd = int(m.group(1)), m.group(2), m.group(3)
         modelo = (re.search(r"\s-m\s+(\S+)", cmd) or [None, "?"])[1]

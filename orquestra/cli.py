@@ -76,6 +76,15 @@ def montar():
     pr = s.add_parser("processo"); pr.add_argument("acao", choices=["pausar", "retomar", "encerrar"]); pr.add_argument("pid"); pr.add_argument("--sim", action="store_true")
     lt = s.add_parser("linha-do-tempo"); lt.add_argument("--dia", default=None); lt.add_argument("--md", action="store_true"); lt.add_argument("--json", action="store_true")
     st = s.add_parser("seller-turbo"); st.add_argument("--json", action="store_true")
+    es = s.add_parser("esperar"); es.add_argument("--falha", action="store_true"); es.add_argument("--merge", action="store_true")
+    es.add_argument("--feita", type=int, default=None); es.add_argument("--travada", action="store_true"); es.add_argument("--timeout", default="55m")
+    lc = s.add_parser("lancar"); lc.add_argument("executor", choices=["codex"]); lc.add_argument("--brief", required=True)
+    lc.add_argument("--modelo", default="gpt-6-sol"); lc.add_argument("--dir", required=True); lc.add_argument("--titulo"); lc.add_argument("--projeto", default="")
+    lc.add_argument("--forcar", action="store_true")
+    bf = s.add_parser("brief").add_subparsers(dest="sub", required=True)
+    bn = bf.add_parser("novo"); bn.add_argument("--titulo", required=True); bn.add_argument("--nivel", type=int, default=2); bn.add_argument("--projeto", default=""); bn.add_argument("--saida")
+    bv = bf.add_parser("validar"); bv.add_argument("arquivo")
+    dr = s.add_parser("diario"); dr.add_argument("linha"); dr.add_argument("--arquivo")
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
@@ -165,6 +174,33 @@ def main(argv=None, out=None):
                     P("#%-4d %-10s %-32s %s" % (p["numero"], p["gate"].upper(), p["ramo"][:32], p["titulo"][:60]))
                 for r in d["deploys"][:5]:
                     P("deploy %-10s %-14s %s" % (r["resultado"], r["workflow"][:14], r["titulo"][:60]))
+        elif a.cmd == "esperar":
+            from . import esperar
+            cod, linha = esperar.esperar(a.falha, a.merge, a.feita, a.travada, esperar.parse_timeout(a.timeout))
+            P(linha)
+            return cod
+        elif a.cmd == "lancar":
+            from . import lancar
+            r = lancar.lancar(a.brief, a.modelo, a.dir, a.titulo, a.projeto, a.forcar)
+            P("tarefa %d · codex %s · pid %d · log %s" % (r["tarefa"], r["modelo"], r["pid"], r["log"]))
+        elif a.cmd == "brief":
+            from . import brief
+            if a.sub == "novo":
+                txt = brief.novo(a.titulo, a.nivel, a.projeto)
+                if a.saida:
+                    with open(os.path.expanduser(a.saida), "w", encoding="utf-8") as f:
+                        f.write(txt)
+                    P("brief criado em %s" % a.saida)
+                else:
+                    P(txt)
+            else:
+                with open(a.arquivo, encoding="utf-8") as f:
+                    v = brief.validar(f.read())
+                P("OK: brief completo" if v["ok"] else "INCOMPLETO: seções ausentes %s; %d campo(s) [PREENCHER]" % (v["secoes_ausentes"] or "nenhuma", v["por_preencher"]))
+                return 0 if v["ok"] else 1
+        elif a.cmd == "diario":
+            from . import brief
+            P("diário: %s" % brief.diario(a.linha, a.arquivo))
         elif a.cmd == "fila":
             from . import orcamento
             fl = orcamento.fila()

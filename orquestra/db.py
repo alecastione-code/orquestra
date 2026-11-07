@@ -41,10 +41,11 @@ def agora():
 def conectar():
     caminho = config.caminho_db()
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
-    con = sqlite3.connect(caminho, timeout=30)
+    espera = float(os.environ.get("ORQUESTRA_DB_TIMEOUT", "30"))
+    con = sqlite3.connect(caminho, timeout=espera)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA busy_timeout=30000")
+    con.execute("PRAGMA busy_timeout=%d" % int(espera * 1000))
     con.executescript(SCHEMA)
     _migrar(con)
     return con

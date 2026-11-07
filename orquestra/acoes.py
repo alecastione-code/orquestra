@@ -5,7 +5,14 @@ import signal
 
 from . import aovivo, db
 
-ALVO = re.compile(r"(^|/)codex exec( |$)")
+class _Alvo:
+    @staticmethod
+    def search(cmd):
+        from . import coletores
+        return coletores.eh_codex_exec(cmd)
+
+
+ALVO = _Alvo()
 
 
 def _raiz(pid, ps_txt=None):
