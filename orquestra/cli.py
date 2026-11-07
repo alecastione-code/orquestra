@@ -23,6 +23,23 @@ def _eu():
     return os.environ.get("ORQ_AGENTE", "orquestrador")
 
 
+def _dur(s):
+    if s is None:
+        return "—"
+    return "%ds" % s if s < 60 else "%dmin" % (s // 60) if s < 3600 else "%dh%02d" % (s // 3600, s % 3600 // 60)
+
+
+def _ao_vivo():
+    """Pede ao servidor (tem o histórico de CPU); sem servidor, tira uma fotografia local."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:4747/api/ao-vivo", timeout=3) as r:
+            return json.loads(r.read())
+    except Exception:
+        from . import aovivo
+        return aovivo.AMOSTRADOR.amostrar()
+
+
 def montar():
     p = argparse.ArgumentParser(prog="orq", description="Quadro comum de orquestração (Claude + Codex).")
     s = p.add_subparsers(dest="cmd", required=True)
@@ -33,6 +50,9 @@ def montar():
     g = t.add_parser("pegar"); g.add_argument("id", type=int); g.add_argument("--agente", default=None)
     f = t.add_parser("feita"); f.add_argument("id", type=int); f.add_argument("--resultado", default=""); f.add_argument("--agente")
     b = t.add_parser("bloqueada"); b.add_argument("id", type=int); b.add_argument("--motivo", required=True); b.add_argument("--agente")
+    e = t.add_parser("etapa"); e.add_argument("id", type=int); e.add_argument("texto")
+    pz = t.add_parser("pausar"); pz.add_argument("id", type=int); pz.add_argument("--motivo", required=True)
+    rt = t.add_parser("retomar"); rt.add_argument("id", type=int)
     l = t.add_parser("lista"); l.add_argument("--estado", choices=db.ESTADOS); l.add_argument("--projeto"); l.add_argument("--json", action="store_true")
 
     m = s.add_parser("msg"); m.add_argument("para"); m.add_argument("texto"); m.add_argument("--de", default=None)
@@ -48,6 +68,7 @@ def montar():
     pn = pj.add_parser("novo"); pn.add_argument("nome"); pn.add_argument("--descricao", default="")
     pj.add_parser("lista")
 
+    av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
     s.add_parser("skills")
     sk = s.add_parser("skill"); sk.add_argument("acao", choices=["ativar", "desativar"]); sk.add_argument("nome")
 
@@ -66,6 +87,12 @@ def main(argv=None, out=None):
             elif a.sub == "pegar":
                 db.tarefa_pegar(a.id, a.agente or os.environ.get("ORQ_AGENTE", ""))
                 P("tarefa %d pega" % a.id)
+            elif a.sub == "etapa":
+                db.tarefa_etapa(a.id, a.texto); P("etapa da tarefa %d: %s" % (a.id, a.texto))
+            elif a.sub == "pausar":
+                db.tarefa_pausar(a.id, a.motivo); P("tarefa %d pausada" % a.id)
+            elif a.sub == "retomar":
+                db.tarefa_retomar(a.id); P("tarefa %d retomada" % a.id)
             elif a.sub == "feita":
                 db.tarefa_feita(a.id, a.resultado, a.agente); P("tarefa %d feita" % a.id)
             elif a.sub == "bloqueada":
@@ -101,6 +128,18 @@ def main(argv=None, out=None):
             else:
                 for x in db.projetos():
                     P("%-24s %s  %s" % (x["nome"], x["tarefas"] or "", x["descricao"]))
+        elif a.cmd == "ao-vivo":
+            snap = _ao_vivo()
+            if a.json:
+                P(json.dumps(snap, ensure_ascii=False, indent=1))
+            else:
+                r = snap["resumo"]
+                P("ativas %d · travadas %d · esperando dono %d · pausadas %d · falhas %d  (energia: %s)" % (
+                    r["ativa"], r["travada"], r["esperando_dono"], r["pausada"], r["falhou"], snap.get("energia", "?")))
+                for i in snap["itens"]:
+                    P("%-16s %-15s N%d cpu %-5s %-9s %s\n   ↳ %s | etapa: %s" % (
+                        i["id"], i["estado"].upper(), i["nivel"], i["cpu"] if i["cpu"] is not None else "—",
+                        _dur(i["tempo_s"]), (i["titulo"] or i["nome"])[:70], i["motivo"], (i["etapa_agente"] or i["etapa"] or "—")[:90]))
         elif a.cmd == "skills":
             for x in skills.listar():
                 P("%-34s %s" % (x["nome"], "ativa" if x["ativa"] else "DESATIVADA"))

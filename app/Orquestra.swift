@@ -67,7 +67,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         m.addItem(withTitle: "Sair", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = m
         atualizarStatus()
-        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.atualizarStatus() }
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.atualizarStatus() }
     }
 
     func carregar() { web.load(URLRequest(url: url)) }
@@ -91,7 +91,11 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 if let cs = j["cotas"] as? [[String: Any]], let c = cs.first(where: { ($0["agente"] as? String) == "codex" }),
                    let u = c["usado_pct"] as? Double { cx = " · Codex \(Int(u.rounded()))%" }
                 let alerta = ((j["alertas"] as? [Any])?.isEmpty == false) ? " ⚠" : ""
-                t = "◈ \(vivos)\(cx)\(alerta)"
+                let av = j["ao_vivo"] as? [String: Any]
+                let ativas = av?["ativa"] as? Int ?? vivos
+                let trav = (av?["travada"] as? Int ?? 0) + (av?["falhou"] as? Int ?? 0)
+                let tr = trav > 0 ? " · \(trav) travada\(trav > 1 ? "s" : "")" : ""
+                t = "◈ \(ativas) ativas\(tr)\(cx)\(alerta)"
             }
             DispatchQueue.main.async { self.item.button?.title = t }
         }.resume()

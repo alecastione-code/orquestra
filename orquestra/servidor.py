@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, cerebro, coletores, config, db, skills
+from . import __version__, aovivo, cerebro, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -63,7 +63,7 @@ def visao():
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
-            "versao": __version__, "agora": time.time()}
+            "ao_vivo": aovivo.fotografia()["resumo"], "versao": __version__, "agora": time.time()}
 
 
 class Erro(Exception):
@@ -74,6 +74,8 @@ class Erro(Exception):
 def api_get(caminho, q):
     if caminho == "/api/visao":
         return visao()
+    if caminho == "/api/ao-vivo":
+        return aovivo.fotografia()
     if caminho == "/api/tarefas":
         return db.tarefas((q.get("estado") or [None])[0], (q.get("projeto") or [None])[0])
     if caminho == "/api/mensagens":
@@ -207,6 +209,7 @@ def criar(porta=None):
 def main():
     srv = criar()
     threading.Thread(target=coletar_em_loop, daemon=True).start()
+    threading.Thread(target=aovivo.loop, daemon=True).start()
     print("Orquestra em http://%s:%d" % (config.HOST, config.PORTA), flush=True)
     try:
         srv.serve_forever()

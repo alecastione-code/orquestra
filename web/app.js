@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const NIVEL = ["N0 script", "N1 leitura", "N2 código", "N3 decisão"];
-let aba = "visao", V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
+let aba = "visao", cacheAV = null, V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
 let digitando = false;
 
 function h(tag, attrs, ...filhos) {
@@ -138,8 +138,45 @@ function telaSkills() {
   return h("section", { class: "card" }, h("h2", {}, "Skills", h("em", {}, cacheSkills.filter((s) => s.ativa).length + " ativas · " + cacheSkills.filter((s) => !s.ativa).length + " desativadas")), busca, lista);
 }
 
+function spark(hist, cor) {
+  const ns = "http://www.w3.org/2000/svg", W = 220, H = 44, svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.setAttribute("class", "spark");
+  if (!hist || hist.length < 2) { const t = document.createElementNS(ns, "text"); t.setAttribute("x", 4); t.setAttribute("y", 26); t.setAttribute("fill", "#a9aaa5"); t.setAttribute("font-size", "11"); t.textContent = "sem leitura de CPU"; svg.append(t); return svg; }
+  const max = Math.max(10, ...hist.map((p) => p[1])), pts = hist.map((p, i) => [(i / (hist.length - 1)) * W, H - 3 - (p[1] / max) * (H - 8)]);
+  const d = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+  const area = document.createElementNS(ns, "path"); area.setAttribute("d", d + " L" + W + " " + H + " L0 " + H + " Z"); area.setAttribute("fill", cor); area.setAttribute("opacity", ".16");
+  const ln = document.createElementNS(ns, "path"); ln.setAttribute("d", d); ln.setAttribute("fill", "none"); ln.setAttribute("stroke", cor); ln.setAttribute("stroke-width", "2"); ln.setAttribute("stroke-linejoin", "round");
+  svg.append(area, ln); return svg;
+}
+const ESTADO = { ativa: ["Ativa", "#5fd39a"], quieta: ["Quieta", "#a9aaa5"], travada: ["Travada", "#ff5d5d"], pausada: ["Pausada", "#f5c542"],
+  esperando_dono: ["Esperando o dono", "#7cb7ff"], terminou: ["Terminou", "#5fd39a"], falhou: ["Falhou", "#ff5d5d"] };
+function cartaoAV(i) {
+  const [rot, cor] = ESTADO[i.estado] || [i.estado, "#a9aaa5"];
+  return h("div", { class: "av" + (i.estado === "travada" || i.estado === "falhou" ? " mal" : "") },
+    h("div", { class: "av-topo" }, h("div", {}, h("b", {}, i.titulo || i.nome), tagN(i.nivel), h("span", { class: "tag n0" }, i.modelo)),
+      h("span", { class: "est", style: "color:" + cor + ";border-color:" + cor }, rot)),
+    h("p", { class: "motivo" }, i.motivo),
+    h("p", { class: "etapa" }, h("strong", {}, "Etapa: "), i.etapa_agente || i.etapa || "—"),
+    h("div", { class: "av-nums" },
+      h("div", {}, h("b", {}, i.cpu != null ? i.cpu + "%" : "—"), h("span", {}, "CPU" + (i.processos > 1 ? " · " + i.processos + " proc." : ""))),
+      h("div", {}, h("b", {}, i.rss_mb != null ? i.rss_mb + " MB" : "—"), h("span", {}, "memória")),
+      h("div", {}, h("b", {}, i.energia ? i.energia.valor + (i.energia.estimativa ? " CPU-s" : "") : "—"), h("span", {}, i.energia && i.energia.estimativa ? "energia (estimativa)" : "energia")),
+      h("div", {}, h("b", {}, dur(i.tempo_s)), h("span", {}, "rodando")),
+      h("div", {}, h("b", {}, i.eta_texto), h("span", {}, "para terminar"))),
+    spark(i.cpu_hist, cor));
+}
+function telaAoVivo() {
+  const d = cacheAV; if (!d) return h("div", { class: "vazio" }, "Carregando…");
+  const r = d.resumo;
+  return h("div", {}, h("div", { class: "kpis", style: "margin-bottom:14px" },
+    [["ativa", "Ativas"], ["travada", "Travadas"], ["pausada", "Pausadas"], ["esperando_dono", "Esperando o dono"], ["falhou", "Falhas"]].map(([k, n]) =>
+      h("div", { class: "kpi" }, h("b", { style: (k === "travada" || k === "falhou") && r[k] ? "color:var(--mal)" : "" }, r[k]), h("span", {}, n)))),
+    h("p", { class: "vazio" }, "Atualiza a cada 3 s · energia: " + d.energia),
+    h("div", { class: "avgrade" }, d.itens.length ? d.itens.map(cartaoAV) : h("div", { class: "vazio" }, "Nenhum agente ou tarefa rodando.")));
+}
+
 // ---------- ciclo
-const TELAS = { visao: telaVisao, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
+const TELAS = { visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
 function desenhar() {
   if (!V) return;
   $("#sub").textContent = V.vivos + " agentes ativos" + (V.cotas.find((c) => c.agente === "codex") ? " · Codex " + Math.round(V.cotas.find((c) => c.agente === "codex").usado_pct) + "%" : "");
@@ -149,6 +186,7 @@ function desenhar() {
 async function carregar() {
   try {
     V = await api("/api/visao");
+    if (aba === "aovivo") cacheAV = await api("/api/ao-vivo");
     if (aba === "tarefas") cacheTar = await api("/api/tarefas");
     if (aba === "conversa") cacheMsg = await api("/api/mensagens?limite=100");
     if (aba === "projetos") cachePrj = await api("/api/projetos");
@@ -161,4 +199,5 @@ $("#abas").addEventListener("click", (e) => {
   aba = b.dataset.aba; document.querySelectorAll("#abas button").forEach((x) => x.classList.toggle("on", x === b)); carregar();
 });
 carregar();
-setInterval(() => { if (!digitando && $("#modal").hidden) carregar(); }, 5000);
+setInterval(() => { if (!digitando && $("#modal").hidden && aba !== "aovivo") carregar(); }, 5000);
+setInterval(() => { if (aba === "aovivo" && $("#modal").hidden) carregar(); }, 3000);

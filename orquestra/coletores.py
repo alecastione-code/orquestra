@@ -96,7 +96,7 @@ def codex_processos(saida_ps=None):
             if cand:
                 log = max(cand, key=os.path.getmtime)
         saida.append({
-            "pid": pid, "ha_segundos": _etime(et), "modelo": modelo, "pasta": os.path.basename(pasta.rstrip("/")),
+            "pid": pid, "log": log, "ha_segundos": _etime(et), "modelo": modelo, "pasta": os.path.basename(pasta.rstrip("/")),
             "tarefa": tid, "titulo": titulo or "(sem título no brief)",
             "idade_log": int(time.time() - os.path.getmtime(log)) if log else None,
             "nivel": 1 if "luna" in modelo else 2})
@@ -178,7 +178,7 @@ def claude_sessoes(horas=24, agora_=None):
         cwd = info["cwd"] or pasta
         sessoes.append({
             "id": os.path.splitext(os.path.basename(p))[0][:8], "projeto": os.path.basename(cwd.rstrip("/")) or pasta,
-            "pasta": cwd, "modelo": info["modelo"] or "?", "nivel": _nivel_modelo(info["modelo"]),
+            "pasta": cwd, "arquivo": p, "id_completo": os.path.splitext(os.path.basename(p))[0], "modelo": info["modelo"] or "?", "nivel": _nivel_modelo(info["modelo"]),
             "ultima_atividade": st.st_mtime, "ha_segundos": int(t - st.st_mtime), "tokens": info["tokens"]})
     sessoes.sort(key=lambda s: s["ultima_atividade"], reverse=True)
     return sessoes

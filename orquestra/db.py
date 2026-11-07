@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from . import config
 
-ESTADOS = ("nova", "pega", "feita", "bloqueada")
+ESTADOS = ("nova", "pega", "aguardando", "feita", "bloqueada")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projetos (
@@ -14,8 +14,12 @@ CREATE TABLE IF NOT EXISTS projetos (
 CREATE TABLE IF NOT EXISTS tarefas (
   id INTEGER PRIMARY KEY AUTOINCREMENT, projeto TEXT DEFAULT '', titulo TEXT NOT NULL,
   nivel INTEGER NOT NULL DEFAULT 2 CHECK(nivel BETWEEN 0 AND 3), executor TEXT DEFAULT '', agente TEXT DEFAULT '',
-  estado TEXT NOT NULL DEFAULT 'nova' CHECK(estado IN ('nova','pega','feita','bloqueada')),
-  brief TEXT DEFAULT '', resultado TEXT DEFAULT '', criado REAL NOT NULL, atualizado REAL NOT NULL);
+  estado TEXT NOT NULL DEFAULT 'nova' CHECK(estado IN ('nova','pega','aguardando','feita','bloqueada')),
+  brief TEXT DEFAULT '', resultado TEXT DEFAULT '', criado REAL NOT NULL, atualizado REAL NOT NULL,
+  etapa TEXT DEFAULT '', pausa TEXT DEFAULT '', iniciado REAL, concluido REAL, pid INTEGER, log TEXT DEFAULT '',
+  modelo TEXT DEFAULT '', tipo TEXT DEFAULT '', quando_sobrar INTEGER NOT NULL DEFAULT 0,
+  voltas INTEGER NOT NULL DEFAULT 0, entrega TEXT DEFAULT '', gate_falhou INTEGER NOT NULL DEFAULT 0,
+  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, cota_pts REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS mensagens (
   id INTEGER PRIMARY KEY AUTOINCREMENT, de TEXT NOT NULL, para TEXT NOT NULL, texto TEXT NOT NULL,
   lida INTEGER NOT NULL DEFAULT 0, criado REAL NOT NULL);
@@ -42,7 +46,20 @@ def conectar():
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=30000")
     con.executescript(SCHEMA)
+    _migrar(con)
     return con
+
+
+def _migrar(con):
+    """Bancos antigos: amplia o CHECK de estado (reconstrói a tabela) e acrescenta colunas novas."""
+    sql = con.execute("SELECT sql FROM sqlite_master WHERE name='tarefas'").fetchone()[0]
+    if "aguardando" not in sql:
+        antigas = [r[1] for r in con.execute("PRAGMA table_info(tarefas)")]
+        con.executescript(SCHEMA.split("CREATE TABLE IF NOT EXISTS tarefas (")[1].split("CREATE TABLE")[0].join(
+            ["ALTER TABLE tarefas RENAME TO tarefas_velha;\nCREATE TABLE tarefas (", ""]))
+        con.execute("INSERT INTO tarefas(%s) SELECT %s FROM tarefas_velha" % (",".join(antigas), ",".join(antigas)))
+        con.execute("DROP TABLE tarefas_velha")
+        con.commit()
 
 
 def _linhas(cur):
@@ -115,6 +132,10 @@ def _mudar(tid, estado, agente=None, resultado=None, motivo=None):
         if estado == "pega" and r["estado"] in ("pega", "feita") and r["agente"] and agente != r["agente"]:
             raise ValueError("tarefa %s já está %s com %s" % (tid, r["estado"], r["agente"]))
         campos = {"estado": estado, "atualizado": t}
+        if estado == "pega" and not r["iniciado"]:
+            campos["iniciado"] = t
+        if estado in ("feita", "aguardando", "bloqueada"):
+            campos["concluido"] = t
         if agente:
             campos["agente"] = agente
         if resultado is not None:
@@ -244,3 +265,55 @@ def pulsos_recentes(janela=900):
 def eventos(limite=50):
     with conectar() as con:
         return _linhas(con.execute("SELECT * FROM eventos ORDER BY id DESC LIMIT ?", (limite,)))
+
+
+# ---------- ao vivo: etapa, pausa, vínculo com processo, duração média
+def tarefa_etapa(tid, texto):
+    with conectar() as con:
+        if not con.execute("SELECT 1 FROM tarefas WHERE id=?", (int(tid),)).fetchone():
+            raise KeyError("tarefa %s não existe" % tid)
+        con.execute("UPDATE tarefas SET etapa=?, atualizado=? WHERE id=?", (texto, agora(), int(tid)))
+
+
+def tarefa_pausar(tid, motivo):
+    if not motivo.strip():
+        raise ValueError("diga o motivo da pausa")
+    with conectar() as con:
+        if not con.execute("SELECT 1 FROM tarefas WHERE id=?", (int(tid),)).fetchone():
+            raise KeyError("tarefa %s não existe" % tid)
+        con.execute("UPDATE tarefas SET pausa=?, atualizado=? WHERE id=?", (motivo, agora(), int(tid)))
+        evento(con, "pausa", "#%s pausada: %s" % (tid, motivo))
+
+
+def tarefa_retomar(tid):
+    with conectar() as con:
+        con.execute("UPDATE tarefas SET pausa='', atualizado=? WHERE id=?", (agora(), int(tid)))
+        evento(con, "pausa", "#%s retomada" % tid)
+
+
+def tarefa_vincular(tid, pid=None, log=None, modelo=None):
+    with conectar() as con:
+        con.execute("UPDATE tarefas SET pid=COALESCE(?,pid), log=COALESCE(?,log), modelo=COALESCE(?,modelo) WHERE id=?",
+                    (pid, log, modelo, int(tid)))
+
+
+def tarefa(tid):
+    with conectar() as con:
+        r = con.execute("SELECT * FROM tarefas WHERE id=?", (int(tid),)).fetchone()
+        if not r:
+            raise KeyError("tarefa %s não existe" % tid)
+        return dict(r)
+
+
+def duracao_media(nivel, tipo=""):
+    """Média (s) das tarefas feitas do mesmo nível (e tipo, se houver ≥2 do tipo). None sem histórico."""
+    with conectar() as con:
+        def med(q, a):
+            v = [r[0] for r in con.execute(q, a) if r[0] and r[0] > 0]
+            return (sum(v) / len(v), len(v)) if v else (None, 0)
+        if tipo:
+            m, n = med("SELECT concluido-iniciado FROM tarefas WHERE estado IN ('feita','aguardando') AND nivel=? AND tipo=? AND iniciado IS NOT NULL AND concluido IS NOT NULL", (nivel, tipo))
+            if n >= 2:
+                return m
+        m, n = med("SELECT concluido-iniciado FROM tarefas WHERE estado IN ('feita','aguardando') AND nivel=? AND iniciado IS NOT NULL AND concluido IS NOT NULL", (nivel,))
+        return m
