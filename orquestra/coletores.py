@@ -160,6 +160,10 @@ def _ler_transcript(caminho, mtime, tam):
     return r
 
 
+def _cauda_texto(caminho, n=262144):
+    return _cauda(caminho, n)
+
+
 def tokens_janela(arquivo, ini, fim):
     """Tokens de um transcript entre dois instantes (epoch): {modelo: {entrada, saida, cache}}. Lê só uso e hora."""
     msgs = {}

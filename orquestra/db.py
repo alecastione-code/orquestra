@@ -152,9 +152,14 @@ def _tipo(titulo):
     return cerebro.tipo_de(titulo)
 
 
-def tarefa_pegar(tid, agente):
+def tarefa_pegar(tid, agente, forcar=False):
     if not agente:
         raise ValueError("diga quem pegou (--agente)")
+    if not forcar:
+        from . import orcamento
+        motivo = orcamento.em_espera(tarefa(tid))
+        if motivo:
+            raise ValueError("tarefa %s em espera: %s (use --forcar se for urgente)" % (tid, motivo))
     _mudar(int(tid), "pega", agente=agente)
 
 

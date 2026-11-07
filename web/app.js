@@ -72,6 +72,7 @@ function telaVisao() {
   recIn.addEventListener("keydown", (e) => e.key === "Enter" && recomendar());
   return h("div", { class: "grade" },
     d.economia_dia && d.economia_dia.tarefas ? h("div", { class: "c12" }, h("div", { class: "resp" }, h("b", {}, "Economia estimada hoje: R$ " + d.economia_dia.valor.toFixed(2)), " em " + d.economia_dia.tarefas + " tarefa(s) vs. executar no modelo do orquestrador (estimativa por tokens × config/precos.json).")) : null,
+    d.desperdicio && d.desperdicio.length ? h("div", { class: "c12" }, d.desperdicio.map((x) => h("div", { class: "alerta" }, h("b", {}, "Desperdício · " + x.projeto + " (" + x.modelo + "): "), x.sugestao))) : null,
     d.alertas.length ? h("div", { class: "c12" }, d.alertas.map((a) => h("div", { class: "alerta" }, a))) : null,
     h("section", { class: "card c7" }, h("h2", {}, "Agentes vivos agora", h("em", {}, d.vivos + " ativos")),
       vivos.length ? vivos.map(agenteLinha) : h("div", { class: "vazio" }, "Ninguém trabalhando neste minuto."),
@@ -105,6 +106,7 @@ function telaTarefas() {
         ts.map((t) => h("div", { class: "tar" }, h("b", {}, "#" + t.id + " " + t.titulo), tagN(t.nivel),
           h("small", {}, [t.projeto, t.agente, t.resultado].filter(Boolean).join(" · ") || "—"),
           t.custo && (t.custo.custou != null || t.custo.fatia_cota_codex_pts != null) ? h("small", {}, "≈ " + t.custo.texto) : null,
+          t.espera ? h("small", { style: "color:#f5c542" }, "⏸ em espera: " + t.espera) : null,
           t.entrega ? h("small", {}, "entrega: " + t.entrega + (t.voltas ? " · voltou " + t.voltas + "×" : "")) : null,
           e === "feita" ? null : h("div", { class: "bt" },
             e === "nova" ? acao(t, "pegar", () => ({ agente: prompt("Quem pega?", "orquestrador") || "dono" })) : null,

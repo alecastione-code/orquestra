@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, aovivo, cerebro, custo, coletores, config, db, skills
+from . import __version__, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -63,7 +63,7 @@ def visao():
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
-            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "placar": db.placar(), "versao": __version__, "agora": time.time()}
+            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])), "fila_espera": len(orcamento.fila(cs)), "placar": db.placar(), "versao": __version__, "agora": time.time()}
 
 
 class Erro(Exception):
@@ -79,9 +79,15 @@ def api_get(caminho, q):
     if caminho == "/api/tarefas":
         tab = custo.carregar()
         ts = db.tarefas((q.get("estado") or [None])[0], (q.get("projeto") or [None])[0])
+        cs = db.cotas()
         for t in ts:
             t["custo"] = custo.resumo(t, tab)
+            t["espera"] = orcamento.em_espera(t, cs)
         return ts
+    if caminho == "/api/desperdicio":
+        return desperdicio.analisar(coletores.retrato().get("claude_sessoes", []))
+    if caminho == "/api/fila":
+        return orcamento.fila()
     if caminho == "/api/placar":
         return db.placar()
     if caminho == "/api/custos":
@@ -208,6 +214,16 @@ class H(BaseHTTPRequestHandler):
         self._tratar("POST")
 
 
+def vigias_em_loop():
+    while True:
+        try:
+            desperdicio.verificar()
+            orcamento.verificar()
+        except Exception as e:
+            print("vigia falhou:", e, file=sys.stderr)
+        time.sleep(30)
+
+
 def coletar_em_loop():
     while True:
         try:
@@ -225,6 +241,7 @@ def main():
     srv = criar()
     threading.Thread(target=coletar_em_loop, daemon=True).start()
     threading.Thread(target=aovivo.loop, daemon=True).start()
+    threading.Thread(target=vigias_em_loop, daemon=True).start()
     print("Orquestra em http://%s:%d" % (config.HOST, config.PORTA), flush=True)
     try:
         srv.serve_forever()

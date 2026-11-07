@@ -47,8 +47,8 @@ def montar():
     t = s.add_parser("tarefa").add_subparsers(dest="sub", required=True)
     n = t.add_parser("nova"); n.add_argument("titulo"); n.add_argument("--nivel", type=int, default=2)
     n.add_argument("--projeto", default=""); n.add_argument("--brief", default=""); n.add_argument("--executor", default="")
-    n.add_argument("--tipo", default=""); n.add_argument("--quando-sobrar", action="store_true")
-    g = t.add_parser("pegar"); g.add_argument("id", type=int); g.add_argument("--agente", default=None)
+    n.add_argument("--tipo", default=""); n.add_argument("--quando-sobrar", "--nao-urgente", dest="quando_sobrar", action="store_true")
+    g = t.add_parser("pegar"); g.add_argument("id", type=int); g.add_argument("--agente", default=None); g.add_argument("--forcar", action="store_true")
     f = t.add_parser("feita"); f.add_argument("id", type=int); f.add_argument("--resultado", default=""); f.add_argument("--agente")
     f.add_argument("--tokens-in", type=int, default=0); f.add_argument("--tokens-out", type=int, default=0); f.add_argument("--modelo")
     rv = t.add_parser("revisada"); rv.add_argument("id", type=int); rv.add_argument("--por", default="orquestrador")
@@ -73,6 +73,7 @@ def montar():
     pn = pj.add_parser("novo"); pn.add_argument("nome"); pn.add_argument("--descricao", default="")
     pj.add_parser("lista")
 
+    s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
     s.add_parser("skills")
@@ -91,7 +92,7 @@ def main(argv=None, out=None):
             if a.sub == "nova":
                 P(db.tarefa_nova(a.titulo, a.nivel, a.projeto, a.executor, _ler_brief(a.brief), a.tipo, a.quando_sobrar))
             elif a.sub == "pegar":
-                db.tarefa_pegar(a.id, a.agente or os.environ.get("ORQ_AGENTE", ""))
+                db.tarefa_pegar(a.id, a.agente or os.environ.get("ORQ_AGENTE", ""), a.forcar)
                 P("tarefa %d pega" % a.id)
             elif a.sub == "etapa":
                 db.tarefa_etapa(a.id, a.texto); P("etapa da tarefa %d: %s" % (a.id, a.texto))
@@ -143,6 +144,22 @@ def main(argv=None, out=None):
             else:
                 for x in db.projetos():
                     P("%-24s %s  %s" % (x["nome"], x["tarefas"] or "", x["descricao"]))
+        elif a.cmd == "fila":
+            from . import orcamento
+            fl = orcamento.fila()
+            for t in fl:
+                P("#%-4d EM ESPERA  %s\n   ↳ %s" % (t["id"], t["titulo"], t["espera"]))
+            if not fl:
+                P("nenhuma tarefa em espera por orçamento")
+        elif a.cmd == "desperdicio":
+            from . import desperdicio
+            ach = desperdicio.analisar(__import__("orquestra.coletores", fromlist=["x"]).claude_sessoes())
+            if a.json:
+                P(json.dumps(ach, ensure_ascii=False, indent=1))
+            for x in ([] if a.json else ach):
+                P("%s (%s): %s" % (x["projeto"], x["modelo"], x["sugestao"]))
+            if not ach and not a.json:
+                P("sem desperdício detectado (limite: >15 leituras/testes em 10 min no nível 3)")
         elif a.cmd == "placar":
             rs = db.placar()
             if a.json:
