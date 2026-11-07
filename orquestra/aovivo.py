@@ -205,6 +205,11 @@ class Amostrador:
         rows = parse_ps(ps_txt)
         if buscar_energia:
             self._atualiza_energia(agora)
+        try:
+            from . import vigia
+            vigia.verificar(rows, agora)
+        except Exception:
+            pass
         tarefas = db.tarefas()
         pegas = [t for t in tarefas if t["estado"] in ("pega", "nova") and t["agente"]]
         pulsos = {p["agente"]: p for p in db.pulsos_recentes(900)}
@@ -268,6 +273,8 @@ class Amostrador:
             estado, motivo = classificar(True, None, idade, "S", t["pausa"])
             if idade is None:
                 estado, motivo = "quieta", "sem pulso nem processo para conferir"
+            if t["projeto"] == "vigia":
+                estado, motivo = "ativa", "rodada do vigia em execução (nível 0)"
             it = self._item("tarefa:%d" % t["id"], "agente", t["agente"], t["modelo"] or "?", t["nivel"], t, "", pid,
                             [pid] if pid else [], None, None, None, (pl or {}).get("nota", ""), estado, motivo, idade, agora)
             itens.append(it)

@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, acoes, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
+from . import __version__, acoes, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -63,7 +63,7 @@ def visao():
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
-            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])), "fila_espera": len(orcamento.fila(cs)), "placar": db.placar(), "versao": __version__, "agora": time.time()}
+            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])), "fila_espera": len(orcamento.fila(cs)), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
 
 
 class Erro(Exception):
@@ -84,6 +84,12 @@ def api_get(caminho, q):
             t["custo"] = custo.resumo(t, tab)
             t["espera"] = orcamento.em_espera(t, cs)
         return ts
+    if caminho == "/api/seller-turbo":
+        return sellerturbo.retrato()
+    if caminho == "/api/vigia":
+        return vigia.rodadas()
+    if caminho == "/api/linha-do-tempo":
+        return timeline.dia((q.get("dia") or [None])[0])
     if caminho == "/api/desperdicio":
         return desperdicio.analisar(coletores.retrato().get("claude_sessoes", []))
     if caminho == "/api/fila":
@@ -190,6 +196,8 @@ class H(BaseHTTPRequestHandler):
             return self._enviar(403, {"erro": "host não permitido"})
         u = urlparse(self.path)
         try:
+            if u.path == "/api/linha-do-tempo.md" and metodo == "GET":
+                return self._enviar(200, timeline.markdown((parse_qs(u.query).get("dia") or [None])[0]).encode(), "text/markdown; charset=utf-8")
             if u.path.startswith("/api/"):
                 if metodo == "GET":
                     return self._enviar(200, api_get(u.path, parse_qs(u.query)))
@@ -230,6 +238,8 @@ class H(BaseHTTPRequestHandler):
 def vigias_em_loop():
     while True:
         try:
+            if time.time() - sellerturbo._cache["quando"] > 120:
+                sellerturbo.atualizar()
             desperdicio.verificar()
             orcamento.verificar()
         except Exception as e:

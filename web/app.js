@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const NIVEL = ["N0 script", "N1 leitura", "N2 código", "N3 decisão"];
-let aba = "visao", cacheAV = null, V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
+let aba = "visao", cacheAV = null, cacheDia = null, cacheST = null, V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
 let digitando = false;
 
 function h(tag, attrs, ...filhos) {
@@ -194,8 +194,33 @@ function telaAoVivo() {
     h("div", { class: "avgrade" }, d.itens.length ? d.itens.map(cartaoAV) : h("div", { class: "vazio" }, "Nenhum agente ou tarefa rodando.")));
 }
 
+function telaDia() {
+  const d = cacheDia; if (!d) return h("div", { class: "vazio" }, "Carregando…");
+  const baixar = async () => { const t = await (await fetch("/api/linha-do-tempo.md?dia=" + d.dia)).text(); const a = h("a", { href: URL.createObjectURL(new Blob([t], { type: "text/markdown" })), download: "linha-do-tempo-" + d.dia + ".md" }); document.body.append(a); a.click(); a.remove(); };
+  return h("section", { class: "card" }, h("h2", {}, "Linha do tempo · " + d.dia, h("em", {}, "economia estimada R$ " + d.economia.valor.toFixed(2))),
+    h("div", { class: "rec" }, h("button", { class: "btn", onclick: baixar }, "Exportar Markdown")),
+    d.itens.length ? d.itens.map((i) => h("div", { class: "msg" },
+      h("small", {}, new Date(i.quando * 1000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) + " · " + (i.tipo === "tarefa" ? i.agente + " · N" + i.nivel + " · " + i.estado + (i.entrega ? " · " + i.entrega : "") : i.tipo.replace("evento:", ""))),
+      i.tipo === "tarefa" ? [h("b", {}, "#" + i.id + " " + i.titulo), h("small", {}, (i.duracao_s ? dur(i.duracao_s) + " · " : "") + i.custo + (i.resultado ? " · " + i.resultado : ""))] : i.titulo))
+      : h("div", { class: "vazio" }, "Nada registrado neste dia."));
+}
+const GATE = { falhou: ["Gate falhou", "#ff5d5d"], pendente: ["Rodando", "#f5c542"], ok: ["Gate ok", "#5fd39a"], "sem checks": ["Sem checks", "#a9aaa5"] };
+function telaSeller() {
+  const d = cacheST; if (!d) return h("div", { class: "vazio" }, "Carregando…");
+  return h("div", { class: "grade" },
+    d.erro ? h("div", { class: "c12" }, h("div", { class: "alerta" }, "Não consegui ler o GitHub: " + d.erro)) : null,
+    h("section", { class: "card c7" }, h("h2", {}, "Fila de PRs", h("em", {}, d.prs.length + " abertos")),
+      d.prs.length ? d.prs.map((p) => h("div", { class: "ag" }, h("i", { class: "pt", style: "background:" + GATE[p.gate][1] }),
+        h("div", {}, h("b", {}, "#" + p.numero + " " + p.titulo), h("small", {}, p.ramo + (p.falhos.length ? " · falhou: " + p.falhos.join(", ") : ""))),
+        h("span", { class: "est", style: "color:" + GATE[p.gate][1] + ";border-color:" + GATE[p.gate][1] }, GATE[p.gate][0]))) : h("div", { class: "vazio" }, "Nenhum PR aberto nos ramos qa/ fix/ jarvis/ t4xx.")),
+    h("section", { class: "card c5" }, h("h2", {}, "Últimos deploys / gates"),
+      d.deploys.length ? d.deploys.map((r) => h("div", { class: "pj" }, h("div", {}, h("b", {}, r.workflow), h("small", { style: "display:block;color:var(--mudo)" }, r.titulo.slice(0, 60))),
+        h("span", { class: "tag " + (r.resultado === "failure" ? "n3" : r.resultado === "success" ? "n1" : "n0") }, r.resultado))) : h("div", { class: "vazio" }, "Sem execuções.")),
+    h("section", { class: "card c12" }, h("h2", {}, "Fila única (últimas linhas)"), d.fila_unica.length ? h("pre", { class: "pre" }, d.fila_unica.join("\n")) : h("div", { class: "vazio" }, "fila-unica.out não encontrado.")));
+}
+
 // ---------- ciclo
-const TELAS = { visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
+const TELAS = { dia: telaDia, seller: telaSeller, visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
 function desenhar() {
   if (!V) return;
   $("#sub").textContent = V.vivos + " agentes ativos" + (V.cotas.find((c) => c.agente === "codex") ? " · Codex " + Math.round(V.cotas.find((c) => c.agente === "codex").usado_pct) + "%" : "");
@@ -206,6 +231,8 @@ async function carregar() {
   try {
     V = await api("/api/visao");
     if (aba === "aovivo") cacheAV = await api("/api/ao-vivo");
+    if (aba === "dia") cacheDia = await api("/api/linha-do-tempo");
+    if (aba === "seller") cacheST = await api("/api/seller-turbo");
     if (aba === "tarefas") cacheTar = await api("/api/tarefas");
     if (aba === "conversa") cacheMsg = await api("/api/mensagens?limite=100");
     if (aba === "projetos") cachePrj = await api("/api/projetos");

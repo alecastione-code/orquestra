@@ -74,6 +74,8 @@ def montar():
     pj.add_parser("lista")
 
     pr = s.add_parser("processo"); pr.add_argument("acao", choices=["pausar", "retomar", "encerrar"]); pr.add_argument("pid"); pr.add_argument("--sim", action="store_true")
+    lt = s.add_parser("linha-do-tempo"); lt.add_argument("--dia", default=None); lt.add_argument("--md", action="store_true"); lt.add_argument("--json", action="store_true")
+    st = s.add_parser("seller-turbo"); st.add_argument("--json", action="store_true")
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
@@ -149,6 +151,20 @@ def main(argv=None, out=None):
             from . import acoes
             r = {"pausar": acoes.pausar, "retomar": acoes.retomar}.get(a.acao, lambda i: acoes.encerrar(i, a.sim))(a.pid)
             P("%s: pid %d, %d processo(s)" % (r["acao"], r["pid"], r["processos"]))
+        elif a.cmd == "linha-do-tempo":
+            from . import timeline
+            P(json.dumps(timeline.dia(a.dia), ensure_ascii=False, indent=1) if a.json else timeline.markdown(a.dia))
+        elif a.cmd == "seller-turbo":
+            from . import sellerturbo
+            d = sellerturbo.atualizar()
+            if a.json:
+                P(json.dumps(d, ensure_ascii=False, indent=1))
+            else:
+                P("erro: %s" % d["erro"] if d["erro"] else "PRs abertos (qa/ fix/ jarvis/ t4xx): %d" % len(d["prs"]))
+                for p in d["prs"]:
+                    P("#%-4d %-10s %-32s %s" % (p["numero"], p["gate"].upper(), p["ramo"][:32], p["titulo"][:60]))
+                for r in d["deploys"][:5]:
+                    P("deploy %-10s %-14s %s" % (r["resultado"], r["workflow"][:14], r["titulo"][:60]))
         elif a.cmd == "fila":
             from . import orcamento
             fl = orcamento.fila()

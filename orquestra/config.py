@@ -46,3 +46,11 @@ def pasta_logs_codex():
 
 def pasta_web():
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+
+
+def pasta_vigia():
+    return _p("ORQUESTRA_VIGIA_DIR", os.path.join(pasta_logs_codex(), "vigia"))
+
+
+def repo_seller_turbo():
+    return os.environ.get("ORQUESTRA_REPO_GH", "alecastione-code/seller-turbo-painel")
