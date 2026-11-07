@@ -85,6 +85,14 @@ def montar():
     bn = bf.add_parser("novo"); bn.add_argument("--titulo", required=True); bn.add_argument("--nivel", type=int, default=2); bn.add_argument("--projeto", default=""); bn.add_argument("--saida")
     bv = bf.add_parser("validar"); bv.add_argument("arquivo")
     dr = s.add_parser("diario"); dr.add_argument("linha"); dr.add_argument("--arquivo")
+    ml = s.add_parser("melhorias").add_subparsers(dest="sub", required=True)
+    ma = ml.add_parser("analisar"); mg = ma.add_mutually_exclusive_group(); mg.add_argument("--dia", action="store_true"); mg.add_argument("--semana", action="store_true")
+    mlst = ml.add_parser("lista"); mlst.add_argument("--estado", choices=["sugerida", "aprovada", "recusada", "feita"]); mlst.add_argument("--json", action="store_true")
+    m1 = s.add_parser("melhoria").add_subparsers(dest="sub", required=True)
+    for nome in ("aprovar", "recusar", "feita"):
+        x = m1.add_parser(nome); x.add_argument("id", type=int)
+    mn = m1.add_parser("nova"); mn.add_argument("--problema", required=True); mn.add_argument("--evidencia", default=""); mn.add_argument("--proposta", default="")
+    mn.add_argument("--ganho", default=""); mn.add_argument("--custo", default=""); mn.add_argument("--executor", default="Sonnet"); mn.add_argument("--risco", default="baixo")
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
@@ -201,6 +209,30 @@ def main(argv=None, out=None):
         elif a.cmd == "diario":
             from . import brief
             P("diário: %s" % brief.diario(a.linha, a.arquivo))
+        elif a.cmd == "melhorias":
+            from . import melhorias
+            if a.sub == "analisar":
+                novas = melhorias.analisar("semana" if a.semana else "dia")
+                P("%d sugestão(ões) nova(s)" % len(novas))
+                for m in novas:
+                    P("#%-3d [%.0f] %s\n   ↳ %s" % (m["id"], m["prioridade"], m["problema"], m["proposta"]))
+            else:
+                ls = melhorias.lista(a.estado)
+                if a.json:
+                    P(json.dumps(ls, ensure_ascii=False, indent=1))
+                for m in ([] if a.json else ls):
+                    P("#%-3d %-9s [%.0f] %s  (%s · %s)" % (m["id"], m["estado"], m["prioridade"], m["problema"], m["executor"], m["risco"]))
+        elif a.cmd == "melhoria":
+            from . import melhorias
+            if a.sub == "aprovar":
+                P("melhoria %d aprovada → tarefa %d" % (a.id, melhorias.aprovar(a.id)))
+            elif a.sub == "recusar":
+                melhorias.recusar(a.id); P("melhoria %d recusada" % a.id)
+            elif a.sub == "feita":
+                melhorias.feita(a.id); P("melhoria %d feita" % a.id)
+            else:
+                i = melhorias.registrar(melhorias._s("manual:%s" % a.problema[:60], a.problema, a.evidencia, a.proposta, a.ganho, a.custo, a.executor, a.risco, 5.0), "manual")
+                P("melhoria %s" % (i if i else "já existe (mesma chave)"))
         elif a.cmd == "fila":
             from . import orcamento
             fl = orcamento.fila()

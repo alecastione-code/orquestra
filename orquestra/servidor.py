@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, acoes, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
+from . import __version__, acoes, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -63,7 +63,7 @@ def visao():
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
-            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])), "fila_espera": len(orcamento.fila(cs)), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
+            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
 
 
 class Erro(Exception):
@@ -90,6 +90,8 @@ def api_get(caminho, q):
         return vigia.rodadas()
     if caminho == "/api/linha-do-tempo":
         return timeline.dia((q.get("dia") or [None])[0])
+    if caminho == "/api/melhorias":
+        return melhorias.lista((q.get("estado") or [None])[0])
     if caminho == "/api/desperdicio":
         return desperdicio.analisar(coletores.retrato().get("claude_sessoes", []))
     if caminho == "/api/fila":
@@ -153,6 +155,20 @@ def api_post(caminho, d):
             return acoes.encerrar(iid, d.get("confirmar"))
         if ac == "redistribuir":
             return acoes.redistribuir(tid, d.get("executor", ""), d.get("titulo"), d.get("nivel", 2))
+        raise Erro(400, "ação desconhecida")
+    if caminho == "/api/melhorias":
+        if d.get("acao") == "analisar":
+            return {"novas": len(melhorias.analisar("semana" if d.get("periodo") == "semana" else "dia"))}
+        raise Erro(400, "ação desconhecida")
+    m = re.match(r"^/api/melhorias/(\d+)$", caminho)
+    if m:
+        ac = d.get("acao")
+        if ac == "aprovar":
+            return {"tarefa": melhorias.aprovar(int(m.group(1)))}
+        if ac == "recusar":
+            melhorias.recusar(int(m.group(1)), d.get("motivo", "")); return {"ok": True}
+        if ac == "feita":
+            melhorias.feita(int(m.group(1))); return {"ok": True}
         raise Erro(400, "ação desconhecida")
     if caminho == "/api/pulso":
         db.pulso(d.get("agente", "?"), d.get("nota", ""))
@@ -242,6 +258,7 @@ def vigias_em_loop():
                 sellerturbo.atualizar()
             desperdicio.verificar()
             orcamento.verificar()
+            melhorias.rodada_diaria()
         except Exception as e:
             print("vigia falhou:", e, file=sys.stderr)
         time.sleep(30)

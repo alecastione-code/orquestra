@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS cotas (
   id INTEGER PRIMARY KEY AUTOINCREMENT, agente TEXT NOT NULL, usado_pct REAL NOT NULL, renova_em REAL,
   fonte TEXT DEFAULT 'manual', lido_em REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_cotas ON cotas(agente, lido_em);
+CREATE TABLE IF NOT EXISTS melhorias (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL, problema TEXT NOT NULL, evidencia TEXT DEFAULT '',
+  proposta TEXT DEFAULT '', ganho TEXT DEFAULT '', custo TEXT DEFAULT '', executor TEXT DEFAULT '', risco TEXT DEFAULT '',
+  prioridade REAL NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'sugerida' CHECK(estado IN ('sugerida','aprovada','recusada','feita')),
+  tarefa_id INTEGER, origem TEXT DEFAULT 'analise', criado REAL NOT NULL, atualizado REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_melhorias_chave ON melhorias(chave);
 CREATE TABLE IF NOT EXISTS pulsos (
   id INTEGER PRIMARY KEY AUTOINCREMENT, agente TEXT NOT NULL, quando REAL NOT NULL, nota TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS eventos (

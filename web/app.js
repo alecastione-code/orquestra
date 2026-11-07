@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const NIVEL = ["N0 script", "N1 leitura", "N2 código", "N3 decisão"];
-let aba = "visao", cacheAV = null, cacheDia = null, cacheST = null, V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
+let aba = "visao", cacheAV = null, cacheDia = null, cacheML = null, cacheST = null, V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
 let digitando = false;
 
 function h(tag, attrs, ...filhos) {
@@ -219,8 +219,24 @@ function telaSeller() {
     h("section", { class: "card c12" }, h("h2", {}, "Fila única (últimas linhas)"), d.fila_unica.length ? h("pre", { class: "pre" }, d.fila_unica.join("\n")) : h("div", { class: "vazio" }, "fila-unica.out não encontrado.")));
 }
 
+function telaMelhorias() {
+  const l = cacheML || [];
+  const agir = (m, ac) => h("button", { class: ac === "recusar" ? "sec" : "", onclick: async () => { try { await api("/api/melhorias/" + m.id, { acao: ac }); await carregar(); } catch (e) { alert(e.message); } } }, { aprovar: "Aprovar", recusar: "Recusar", feita: "Marcar feita" }[ac]);
+  const campo = (rot, v) => v ? h("p", { class: "ef" }, h("strong", {}, rot + ": "), v) : null;
+  return h("section", { class: "card" }, h("h2", {}, "Melhorias sugeridas", h("em", {}, l.filter((m) => m.estado === "sugerida").length + " para decidir")),
+    h("div", { class: "rec" }, h("button", { class: "btn", onclick: async () => { const r = await api("/api/melhorias", { acao: "analisar", periodo: "dia" }); alert(r.novas + " sugestão(ões) nova(s)."); await carregar(); } }, "Analisar agora (dia)"),
+      h("button", { class: "btn sec", onclick: async () => { const r = await api("/api/melhorias", { acao: "analisar", periodo: "semana" }); alert(r.novas + " sugestão(ões) nova(s)."); await carregar(); } }, "Analisar a semana")),
+    h("p", { class: "vazio" }, "A rodada automática roda todo dia às 22:00. Nada muda sozinho: aprovar cria uma tarefa no quadro."),
+    l.length ? l.map((m) => h("div", { class: "skill" + (m.estado === "sugerida" ? "" : " off") },
+      h("div", {}, h("b", {}, m.problema), h("span", { class: "tag " + (m.estado === "sugerida" ? "" : "n0") }, m.estado), campo("Evidência", m.evidencia), campo("Proposta", m.proposta),
+        h("p", { class: "ef" }, h("strong", {}, "Ganho: "), m.ganho + " · ", h("strong", {}, "Custo: "), m.custo + " · ", h("strong", {}, "Executor: "), m.executor + " · ", h("strong", {}, "Risco: "), m.risco),
+        m.tarefa_id ? h("p", { class: "ef" }, "→ tarefa #" + m.tarefa_id) : null),
+      h("div", { class: "bt", style: "flex-direction:column" }, m.estado === "sugerida" ? [agir(m, "aprovar"), agir(m, "recusar")] : m.estado === "aprovada" ? [agir(m, "feita")] : null)))
+      : h("div", { class: "vazio" }, "Nenhuma sugestão ainda. Clique em “Analisar agora”."));
+}
+
 // ---------- ciclo
-const TELAS = { dia: telaDia, seller: telaSeller, visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
+const TELAS = { melhorias: telaMelhorias, dia: telaDia, seller: telaSeller, visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
 function desenhar() {
   if (!V) return;
   $("#sub").textContent = V.vivos + " agentes ativos" + (V.cotas.find((c) => c.agente === "codex") ? " · Codex " + Math.round(V.cotas.find((c) => c.agente === "codex").usado_pct) + "%" : "");
@@ -231,6 +247,7 @@ async function carregar() {
   try {
     V = await api("/api/visao");
     if (aba === "aovivo") cacheAV = await api("/api/ao-vivo");
+    if (aba === "melhorias") cacheML = await api("/api/melhorias");
     if (aba === "dia") cacheDia = await api("/api/linha-do-tempo");
     if (aba === "seller") cacheST = await api("/api/seller-turbo");
     if (aba === "tarefas") cacheTar = await api("/api/tarefas");
