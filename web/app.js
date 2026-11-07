@@ -1,0 +1,164 @@
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const NIVEL = ["N0 script", "N1 leitura", "N2 código", "N3 decisão"];
+let aba = "visao", V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
+let digitando = false;
+
+function h(tag, attrs, ...filhos) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const f of filhos.flat()) if (f != null && f !== false) e.append(f.nodeType ? f : document.createTextNode(String(f)));
+  return e;
+}
+const api = async (url, corpo) => {
+  const r = await fetch(url, corpo ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) } : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.erro || r.status);
+  return j;
+};
+function dur(s) {
+  if (s == null) return "—";
+  if (s < 60) return s + " s";
+  if (s < 3600) return Math.floor(s / 60) + " min";
+  if (s < 86400) return Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min";
+  return Math.floor(s / 86400) + " d";
+}
+const hora = (t) => t ? new Date(t * 1000).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+const mi = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + " mi" : n >= 1e3 ? (n / 1e3).toFixed(1) + " mil" : String(n);
+const tagN = (n) => h("span", { class: "tag n" + n }, NIVEL[n]);
+
+function confirmar(titulo, texto) {
+  return new Promise((ok) => {
+    $("#m-t").textContent = titulo; $("#m-p").textContent = texto; $("#modal").hidden = false;
+    const fim = (v) => { $("#modal").hidden = true; $("#m-s").onclick = $("#m-n").onclick = null; ok(v); };
+    $("#m-s").onclick = () => fim(true); $("#m-n").onclick = () => fim(false);
+  });
+}
+
+// ---------- telas
+function cotaCard(c) {
+  const alta = c.acima_ritmo;
+  return h("div", { class: "cota" },
+    h("div", { class: "linha" }, h("div", {}, h("b", {}, c.agente === "codex" ? "Codex" : c.agente), h("br"), h("small", {}, "renova " + hora(c.renova_em) + (c.dias_ate_renovar != null ? " · em " + c.dias_ate_renovar.toFixed(1) + " dias" : ""))),
+      h("big", {}, Math.round(c.usado_pct) + "%")),
+    h("div", { class: "barra" + (alta ? " alta" : "") }, h("div", { style: "width:" + Math.min(100, c.usado_pct) + "%" })),
+    h("small", {}, "Sobra " + c.restante + "% · ritmo do dia " + (c.ritmo_dia != null ? c.ritmo_dia + " pts" : "—") + " · hoje " + c.consumo_hoje.toFixed(1) + " pts"),
+    alta ? h("div", { class: "alerta", style: "margin-top:10px" }, "Acima do ritmo do dia — só nível 0–1 e urgentes.") : null);
+}
+function agenteLinha(a) {
+  const rot = { orquestrador: "Orquestrador", claude: "Sessão Claude", codex: "Codex" }[a.tipo];
+  return h("div", { class: "ag" + (a.vivo ? " vivo" : "") },
+    h("i", { class: "pt" }),
+    h("div", {}, h("b", {}, a.nome), tagN(a.nivel), h("span", { class: "tag n0" }, rot),
+      h("small", {}, a.modelo + (a.tarefa ? " · " + a.tarefa : "") + (a.idade_log != null ? " · log mexeu há " + dur(a.idade_log) : ""))),
+    h("span", { class: "tempo" }, a.vivo ? "há " + dur(a.ha_segundos) : "parada " + dur(a.ha_segundos)));
+}
+function telaVisao() {
+  const d = V, c = d.tarefas_contagem;
+  const vivos = d.agentes.filter((a) => a.vivo), parados = d.agentes.filter((a) => !a.vivo).slice(0, 5);
+  const tok = Object.entries(d.tokens_hoje);
+  const recIn = h("input", { placeholder: "Descreva a tarefa — ex.: consertar bug com teste", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  const recOut = h("div", {});
+  const recomendar = async () => {
+    if (!recIn.value.trim()) return;
+    const r = await api("/api/recomendar", { descricao: recIn.value });
+    recOut.replaceChildren(h("div", { class: "resp" }, h("b", {}, "Nível " + r.nivel + " · " + r.executor), " (" + r.modelo + ")" + (r.dono ? " · precisa do dono" : ""), h("br"), r.porque,
+      r.alternativa ? h("div", { style: "margin-top:6px;color:var(--mudo)" }, "Alternativa: " + r.alternativa) : null));
+  };
+  recIn.addEventListener("keydown", (e) => e.key === "Enter" && recomendar());
+  return h("div", { class: "grade" },
+    d.alertas.length ? h("div", { class: "c12" }, d.alertas.map((a) => h("div", { class: "alerta" }, a))) : null,
+    h("section", { class: "card c7" }, h("h2", {}, "Agentes vivos agora", h("em", {}, d.vivos + " ativos")),
+      vivos.length ? vivos.map(agenteLinha) : h("div", { class: "vazio" }, "Ninguém trabalhando neste minuto."),
+      parados.length ? [h("h2", { style: "margin-top:18px" }, "Atividade recente (24 h)"), parados.map(agenteLinha)] : null),
+    h("section", { class: "card c5" }, h("h2", {}, "Cotas"), d.cotas.length ? d.cotas.map(cotaCard) : h("div", { class: "vazio" }, "Sem leitura de cota. Use orq cota <agente> --usado N --renova DATA.")),
+    h("section", { class: "card c5" }, h("h2", {}, "Quadro"),
+      h("div", { class: "kpis" }, ["nova", "pega", "feita", "bloqueada"].map((e) => h("div", { class: "kpi" }, h("b", {}, c[e]), h("span", {}, e[0].toUpperCase() + e.slice(1) + (e === "pega" ? "s" : "s")))))),
+    h("section", { class: "card c7" }, h("h2", {}, "Tokens de hoje por modelo"),
+      tok.length ? h("div", { class: "tok" }, h("span", {}, "modelo"), h("span", {}, "entrada/cache"), h("span", {}, "saída"),
+        tok.sort((a, b) => b[1].saida - a[1].saida).map(([m, v]) => [h("b", { style: "text-align:left" }, m), h("b", {}, mi(v.entrada) + " / " + mi(v.cache)), h("b", {}, mi(v.saida))]))
+        : h("div", { class: "vazio" }, "Nenhuma sessão Claude hoje.")),
+    h("section", { class: "card c12" }, h("h2", {}, "Recomendar executor"),
+      h("div", { class: "rec" }, recIn, h("button", { class: "btn", onclick: recomendar }, "Recomendar")), recOut));
+}
+function telaTarefas() {
+  const nome = { nova: "Novas", pega: "Em andamento", feita: "Feitas", bloqueada: "Bloqueadas" };
+  const tit = h("input", { placeholder: "Título da tarefa", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  const niv = h("select", {}, [0, 1, 2, 3].map((n) => h("option", { value: n, selected: n === 2 }, NIVEL[n])));
+  const prj = h("input", { placeholder: "Projeto", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  const criar = async () => { if (!tit.value.trim()) return; await api("/api/tarefas", { titulo: tit.value, nivel: +niv.value, projeto: prj.value }); tit.value = ""; await carregar(); };
+  const acao = (t, ac, extra) => h("button", { class: ac === "bloqueada" ? "sec" : "", onclick: async () => { try { await api("/api/tarefas/" + t.id, { acao: ac, ...extra() }); await carregar(); } catch (e) { alert(e.message); } } }, ac === "pegar" ? "Pegar" : ac === "feita" ? "Concluir" : "Bloquear");
+  return h("div", {},
+    h("div", { class: "form" }, tit, niv, prj, h("button", { class: "btn", onclick: criar }, "Nova tarefa")),
+    h("div", { class: "quadro" }, Object.keys(nome).map((e) => {
+      const ts = cacheTar.filter((t) => t.estado === e);
+      return h("div", { class: "col" }, h("h3", {}, nome[e], h("span", {}, ts.length)),
+        ts.map((t) => h("div", { class: "tar" }, h("b", {}, "#" + t.id + " " + t.titulo), tagN(t.nivel),
+          h("small", {}, [t.projeto, t.agente, t.resultado].filter(Boolean).join(" · ") || "—"),
+          e === "feita" ? null : h("div", { class: "bt" },
+            e === "nova" ? acao(t, "pegar", () => ({ agente: prompt("Quem pega?", "orquestrador") || "dono" })) : null,
+            acao(t, "feita", () => ({ resultado: prompt("Resultado em 3 linhas:") || "" })),
+            e === "bloqueada" ? null : acao(t, "bloqueada", () => ({ motivo: prompt("Motivo:") || "sem motivo" }))))),
+        ts.length ? null : h("div", { class: "vazio" }, "—"));
+    })));
+}
+function telaConversa() {
+  const para = h("input", { placeholder: "Para (orquestrador, codex, …)", value: "orquestrador", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  const txt = h("input", { placeholder: "Mensagem do dono", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  const enviar = async () => { if (!txt.value.trim()) return; await api("/api/mensagens", { de: "dono", para: para.value, texto: txt.value }); txt.value = ""; await carregar(); };
+  txt.addEventListener("keydown", (e) => e.key === "Enter" && enviar());
+  return h("section", { class: "card" }, h("h2", {}, "Conversa entre agentes"),
+    h("div", { class: "form", style: "grid-template-columns:1fr 3fr auto" }, para, txt, h("button", { class: "btn", onclick: enviar }, "Enviar")),
+    cacheMsg.length ? cacheMsg.map((m) => h("div", { class: "msg" + (m.de === "dono" ? " dono" : "") }, h("small", {}, m.de + " → " + m.para + " · " + hora(m.criado) + (m.lida ? "" : " · não lida")), m.texto))
+      : h("div", { class: "vazio" }, "Sem mensagens. Agentes falam por `orq msg <para> \"texto\"`."));
+}
+function telaProjetos() {
+  const nome = h("input", { placeholder: "Novo projeto", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  return h("section", { class: "card" }, h("h2", {}, "Projetos"),
+    h("div", { class: "rec" }, nome, h("button", { class: "btn", onclick: async () => { if (nome.value.trim()) { await api("/api/projetos", { nome: nome.value.trim() }); await carregar(); } } }, "Criar")),
+    cachePrj.length ? cachePrj.map((p) => h("div", { class: "pj" }, h("b", {}, p.nome),
+      h("span", { class: "tempo" }, ["nova", "pega", "feita", "bloqueada"].map((e) => (p.tarefas[e] || 0) + " " + e).join(" · "))))
+      : h("div", { class: "vazio" }, "Nenhum projeto. Crie um acima ou via `orq projeto novo`."));
+}
+function telaSkills() {
+  const busca = h("input", { placeholder: "Filtrar skills…", oninput() { lista.replaceChildren(...linhas()); } });
+  const linhas = () => cacheSkills.filter((s) => !busca.value || s.nome.includes(busca.value.toLowerCase())).map((s) =>
+    h("div", { class: "skill" + (s.ativa ? "" : " off") },
+      h("div", {}, h("b", {}, s.nome), h("p", { class: "ef" }, h("strong", {}, s.ativa ? s.se_ativa.slice(0, 7) : s.se_desativada.slice(0, 11)), (s.ativa ? s.se_ativa : s.se_desativada).replace(/^(Ativa|Desativada):/, ""))),
+      h("button", { class: "chave" + (s.ativa ? " on" : ""), "aria-label": (s.ativa ? "Desativar " : "Ativar ") + s.nome, title: s.ativa ? "Desativar" : "Ativar", async onclick() {
+        const ac = s.ativa ? "desativar" : "ativar";
+        if (!(await confirmar((s.ativa ? "Desativar " : "Ativar ") + s.nome + "?", s.ativa ? "O link vai para ~/.claude/skills-desativadas/ (nada é apagado). " + s.se_desativada : "O link volta para ~/.claude/skills/. " + s.se_ativa))) return;
+        try { await api("/api/skills", { nome: s.nome, acao: ac, confirmar: true }); await carregar(); } catch (e) { alert(e.message); }
+      } })));
+  const lista = h("div", {}, ...linhas());
+  return h("section", { class: "card" }, h("h2", {}, "Skills", h("em", {}, cacheSkills.filter((s) => s.ativa).length + " ativas · " + cacheSkills.filter((s) => !s.ativa).length + " desativadas")), busca, lista);
+}
+
+// ---------- ciclo
+const TELAS = { visao: telaVisao, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
+function desenhar() {
+  if (!V) return;
+  $("#sub").textContent = V.vivos + " agentes ativos" + (V.cotas.find((c) => c.agente === "codex") ? " · Codex " + Math.round(V.cotas.find((c) => c.agente === "codex").usado_pct) + "%" : "");
+  const p = $("#pulso"); p.classList.remove("off"); $("span", p).textContent = "coletado " + new Date(V.coletado_em * 1000).toLocaleTimeString("pt-BR");
+  $("#main").replaceChildren(TELAS[aba]());
+}
+async function carregar() {
+  try {
+    V = await api("/api/visao");
+    if (aba === "tarefas") cacheTar = await api("/api/tarefas");
+    if (aba === "conversa") cacheMsg = await api("/api/mensagens?limite=100");
+    if (aba === "projetos") cachePrj = await api("/api/projetos");
+    if (aba === "skills") cacheSkills = await api("/api/skills");
+    desenhar();
+  } catch (e) { $("#pulso").classList.add("off"); $("#pulso span").textContent = "sem conexão com o servidor"; }
+}
+$("#abas").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  aba = b.dataset.aba; document.querySelectorAll("#abas button").forEach((x) => x.classList.toggle("on", x === b)); carregar();
+});
+carregar();
+setInterval(() => { if (!digitando && $("#modal").hidden) carregar(); }, 5000);
