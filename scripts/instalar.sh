@@ -1,0 +1,65 @@
+#!/bin/bash
+# Compila o app, instala o runtime, o `orq` e o LaunchAgent do servidor. Sem Xcode, sem assinatura paga.
+set -euo pipefail
+RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
+CASA="$HOME/Library/Application Support/Orquestra"
+RUN="$CASA/runtime"
+APP="$HOME/Applications/Orquestra.app"
+PLIST="$HOME/Library/LaunchAgents/com.orquestra.servidor.plist"
+SDK="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+[ -d "$SDK" ] || SDK="$(xcrun --show-sdk-path)"
+
+echo "→ copiando o runtime para $RUN (fora de ~/Documents, para o LaunchAgent não esbarrar em permissões)"
+mkdir -p "$RUN" "$HOME/.local/bin" "$HOME/Applications" "$HOME/Library/LaunchAgents" "$CASA/logs"
+rsync -a --delete --exclude '__pycache__' "$RAIZ/orquestra" "$RAIZ/web" "$RAIZ/bin" "$RUN/"
+ln -sf "$RUN/bin/orq" "$HOME/.local/bin/orq"
+
+echo "→ compilando o app (swiftc)"
+TMP="$(mktemp -d)"
+swiftc -O -sdk "$SDK" "$RAIZ/app/Orquestra.swift" -o "$TMP/Orquestra"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$TMP/Orquestra" "$APP/Contents/MacOS/Orquestra"
+printf '%s\n' "$RUN" > "$APP/Contents/Resources/raiz.txt"
+cat > "$APP/Contents/Info.plist" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Orquestra</string>
+<key>CFBundleDisplayName</key><string>Orquestra</string>
+<key>CFBundleIdentifier</key><string>com.orquestra.app</string>
+<key>CFBundleExecutable</key><string>Orquestra</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict></plist>
+PL
+codesign --force --deep -s - "$APP" 2>&1 | tail -1 || true
+rm -rf "$TMP"
+
+echo "→ LaunchAgent com.orquestra.servidor"
+cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.orquestra.servidor</string>
+<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>-m</string><string>orquestra.servidor</string></array>
+<key>WorkingDirectory</key><string>$RUN</string>
+<key>EnvironmentVariables</key><dict><key>PYTHONPATH</key><string>$RUN</string><key>PYTHONUNBUFFERED</key><string>1</string></dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>StandardOutPath</key><string>$CASA/logs/servidor.log</string>
+<key>StandardErrorPath</key><string>$CASA/logs/servidor.log</string>
+</dict></plist>
+PL
+launchctl bootout "gui/$(id -u)/com.orquestra.servidor" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+launchctl kickstart -k "gui/$(id -u)/com.orquestra.servidor"
+
+for i in 1 2 3 4 5 6 7 8; do curl -fs http://127.0.0.1:4747/api/visao >/dev/null && break; sleep 1; done
+curl -fs http://127.0.0.1:4747/api/visao >/dev/null && echo "✓ servidor no ar em http://127.0.0.1:4747" || echo "✗ servidor não respondeu (veja $CASA/logs/servidor.log)"
+echo "✓ app: $APP   ·   orq: $HOME/.local/bin/orq (garanta ~/.local/bin no PATH)"
+echo "Abrir: open \"$APP\""

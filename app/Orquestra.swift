@@ -1,0 +1,99 @@
+import Cocoa
+import WebKit
+
+let url = URL(string: "http://127.0.0.1:4747")!
+let raiz = ProcessInfo.processInfo.environment["ORQUESTRA_RAIZ"] ?? ""
+
+func servidorNoAr() -> Bool {
+    var ok = false
+    let sem = DispatchSemaphore(value: 0)
+    var req = URLRequest(url: url.appendingPathComponent("api/visao")); req.timeoutInterval = 2
+    URLSession.shared.dataTask(with: req) { _, r, _ in ok = (r as? HTTPURLResponse)?.statusCode == 200; sem.signal() }.resume()
+    _ = sem.wait(timeout: .now() + 3)
+    return ok
+}
+
+func iniciarServidor() {
+    guard !servidorNoAr() else { return }
+    // raiz do projeto gravada pelo instalar.sh em Resources/raiz.txt
+    let arq = Bundle.main.path(forResource: "raiz", ofType: "txt") ?? ""
+    let dir = (try? String(contentsOfFile: arq, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? raiz
+    guard !dir.isEmpty else { return }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    p.arguments = ["-m", "orquestra.servidor"]
+    p.currentDirectoryURL = URL(fileURLWithPath: dir)
+    p.environment = ["PYTHONPATH": dir, "HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+    try? p.run()
+}
+
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+    var janela: NSWindow!
+    var web: WKWebView!
+    var item: NSStatusItem!
+    var timer: Timer?
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        iniciarServidor()
+        web = WKWebView(frame: .zero)
+        web.navigationDelegate = self
+        web.setValue(false, forKey: "drawsBackground")
+        janela = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        janela.title = "Orquestra"
+        janela.titlebarAppearsTransparent = true
+        janela.backgroundColor = NSColor(red: 0.086, green: 0.09, blue: 0.106, alpha: 1)
+        janela.appearance = NSAppearance(named: .darkAqua)
+        janela.contentView = web
+        janela.setFrameAutosaveName("OrquestraJanela")
+        janela.center()
+        janela.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        carregar()
+
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.title = "◈ …"
+        let m = NSMenu()
+        m.addItem(withTitle: "Abrir Orquestra", action: #selector(abrir), keyEquivalent: "o").target = self
+        m.addItem(withTitle: "Recarregar painel", action: #selector(recarregar), keyEquivalent: "r").target = self
+        m.addItem(.separator())
+        m.addItem(withTitle: "Sair", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.menu = m
+        atualizarStatus()
+        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.atualizarStatus() }
+    }
+
+    func carregar() { web.load(URLRequest(url: url)) }
+    @objc func abrir() { janela.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+    @objc func recarregar() { carregar() }
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { abrir(); return true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+        // servidor ainda subindo: tenta de novo
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.carregar() }
+    }
+
+    func atualizarStatus() {
+        var req = URLRequest(url: url.appendingPathComponent("api/visao")); req.timeoutInterval = 4
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            var t = "◈ off"
+            if let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                let vivos = j["vivos"] as? Int ?? 0
+                var cx = ""
+                if let cs = j["cotas"] as? [[String: Any]], let c = cs.first(where: { ($0["agente"] as? String) == "codex" }),
+                   let u = c["usado_pct"] as? Double { cx = " · Codex \(Int(u.rounded()))%" }
+                let alerta = ((j["alertas"] as? [Any])?.isEmpty == false) ? " ⚠" : ""
+                t = "◈ \(vivos)\(cx)\(alerta)"
+            }
+            DispatchQueue.main.async { self.item.button?.title = t }
+        }.resume()
+    }
+}
+
+let app = NSApplication.shared
+let delegate = App()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()
