@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
+from . import __version__, acoes, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -137,6 +137,17 @@ def api_post(caminho, d):
     if caminho == "/api/cotas":
         db.cota_registrar(d["agente"], d["usado"], d.get("renova"), "painel")
         return {"ok": True}
+    if caminho == "/api/acoes":
+        ac, iid, tid = d.get("acao"), d.get("id", ""), d.get("tarefa_id")
+        if ac == "pausar":
+            return acoes.pausar(iid, tid)
+        if ac == "retomar":
+            return acoes.retomar(iid, tid)
+        if ac == "encerrar":
+            return acoes.encerrar(iid, d.get("confirmar"))
+        if ac == "redistribuir":
+            return acoes.redistribuir(tid, d.get("executor", ""), d.get("titulo"), d.get("nivel", 2))
+        raise Erro(400, "ação desconhecida")
     if caminho == "/api/pulso":
         db.pulso(d.get("agente", "?"), d.get("nota", ""))
         return {"ok": True}
@@ -202,6 +213,8 @@ class H(BaseHTTPRequestHandler):
                 return self._enviar(200, f.read(), (mimetypes.guess_type(arq)[0] or "application/octet-stream") + "; charset=utf-8")
         except Erro as e:
             self._enviar(e.codigo, {"erro": e.msg})
+        except PermissionError as e:
+            self._enviar(403, {"erro": str(e)})
         except (KeyError, ValueError, TypeError) as e:
             self._enviar(400, {"erro": str(e.args[0] if e.args else e)})
         except Exception as e:  # noqa

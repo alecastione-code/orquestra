@@ -173,7 +173,16 @@ function cartaoAV(i) {
       h("div", {}, h("b", {}, i.energia ? i.energia.valor + (i.energia.estimativa ? " CPU-s" : "") : "—"), h("span", {}, i.energia && i.energia.estimativa ? "energia (estimativa)" : "energia")),
       h("div", {}, h("b", {}, dur(i.tempo_s)), h("span", {}, "rodando")),
       h("div", {}, h("b", {}, i.eta_texto), h("span", {}, "para terminar"))),
-    spark(i.cpu_hist, cor));
+    spark(i.cpu_hist, cor),
+    i.pid && i.vivo && i.tipo === "codex" ? h("div", { class: "bt acoes-av" },
+      i.estado === "pausada" ? btnAcao("Retomar", i, "retomar") : btnAcao("Pausar", i, "pausar"),
+      h("button", { class: "sec", onclick: async () => { const ex = prompt("Redistribuir para qual executor? (ex.: Claude Sonnet)", "Claude Sonnet"); if (!ex) return;
+        try { await api("/api/acoes", { acao: "redistribuir", tarefa_id: i.tarefa_id, executor: ex, titulo: i.titulo, nivel: i.nivel }); alert("Tarefa devolvida à fila para " + ex + ". Encerre o processo antigo se não quiser que continue."); } catch (e) { alert(e.message); } } }, "Redistribuir"),
+      h("button", { class: "perigo", onclick: async () => { if (!(await confirmar("Encerrar " + (i.titulo || i.nome) + "?", "Envia SIGTERM ao processo " + i.pid + " e filhos. O trabalho em andamento pode ser perdido."))) return;
+        try { await api("/api/acoes", { acao: "encerrar", id: i.id, confirmar: true }); await carregar(); } catch (e) { alert(e.message); } } }, "Encerrar")) : null);
+}
+function btnAcao(rot, i, ac) {
+  return h("button", { class: "sec", onclick: async () => { try { await api("/api/acoes", { acao: ac, id: i.id, tarefa_id: i.tarefa_id }); await carregar(); } catch (e) { alert(e.message); } } }, rot);
 }
 function telaAoVivo() {
   const d = cacheAV; if (!d) return h("div", { class: "vazio" }, "Carregando…");

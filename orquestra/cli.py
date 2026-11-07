@@ -73,6 +73,7 @@ def montar():
     pn = pj.add_parser("novo"); pn.add_argument("nome"); pn.add_argument("--descricao", default="")
     pj.add_parser("lista")
 
+    pr = s.add_parser("processo"); pr.add_argument("acao", choices=["pausar", "retomar", "encerrar"]); pr.add_argument("pid"); pr.add_argument("--sim", action="store_true")
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
@@ -144,6 +145,10 @@ def main(argv=None, out=None):
             else:
                 for x in db.projetos():
                     P("%-24s %s  %s" % (x["nome"], x["tarefas"] or "", x["descricao"]))
+        elif a.cmd == "processo":
+            from . import acoes
+            r = {"pausar": acoes.pausar, "retomar": acoes.retomar}.get(a.acao, lambda i: acoes.encerrar(i, a.sim))(a.pid)
+            P("%s: pid %d, %d processo(s)" % (r["acao"], r["pid"], r["processos"]))
         elif a.cmd == "fila":
             from . import orcamento
             fl = orcamento.fila()
@@ -195,7 +200,7 @@ def main(argv=None, out=None):
             else:
                 P("Nível %d · %s (%s)%s" % (rec["nivel"], rec["executor"], rec["modelo"], " · precisa do dono" if rec["dono"] else ""))
                 P(rec["porque"])
-    except (KeyError, ValueError) as e:
+    except (KeyError, ValueError, PermissionError) as e:
         print("orq: %s" % (e.args[0] if e.args else e), file=sys.stderr)
         return 1
     return 0

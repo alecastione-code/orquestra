@@ -77,3 +77,4 @@ input:focus,select:focus,textarea:focus{border-color:var(--ac)}
 .av-nums{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:10px}.av-nums b{display:block;font-size:15px;font-weight:600}
 .av-nums span{color:var(--mudo);font-size:11px}.spark{width:100%;height:44px;display:block}
 @media(max-width:500px){.av-nums{grid-template-columns:repeat(3,1fr)}.avgrade{grid-template-columns:1fr}}
+.acoes-av{margin-top:12px}.acoes-av button{padding:6px 14px;font-size:13px}.bt button.perigo,.perigo{background:rgba(255,93,93,.2)!important;color:#ff9a9a!important}
