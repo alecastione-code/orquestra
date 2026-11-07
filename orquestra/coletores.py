@@ -1,0 +1,252 @@
+"""Coletores: leem os arquivos reais de Codex e Claude. Só leitura; ignoram segredos; nada sai da máquina."""
+import glob
+import json
+import os
+import re
+import subprocess
+import time
+from datetime import datetime
+
+from . import config, db, skills
+
+
+def _proibido(caminho):
+    base = os.path.basename(caminho).lower()
+    return any(base == p or base.endswith(p) and p.startswith(".") for p in config.ARQUIVOS_PROIBIDOS)
+
+
+def _abrir(caminho, *a, **k):
+    """Único ponto de abertura de arquivos de dados: recusa nomes de segredo."""
+    if _proibido(caminho):
+        raise PermissionError("arquivo sensível ignorado: %s" % os.path.basename(caminho))
+    return open(caminho, *a, **k)
+
+
+# ---------------------------------------------------------------- Codex
+RE_LIMITE = re.compile(r'"primary":\{"used_percent":([\d.]+),"window_minutes":(\d+),"resets_at":(\d+)')
+
+
+def _cauda(caminho, n=262144):
+    with _abrir(caminho, "rb") as f:
+        f.seek(0, 2)
+        tam = f.tell()
+        f.seek(max(0, tam - n))
+        return f.read().decode("utf-8", "replace")
+
+
+def codex_cota(maximo_arquivos=8):
+    base = os.path.join(config.codex_home(), "sessions")
+    arqs = [p for p in glob.glob(os.path.join(base, "*", "*", "*", "rollout-*.jsonl")) if not _proibido(p)]
+    arqs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    for p in arqs[:maximo_arquivos]:
+        achados = RE_LIMITE.findall(_cauda(p))
+        if achados:
+            u, janela, renova = achados[-1]
+            return {"usado_pct": float(u), "janela_min": int(janela), "renova_em": float(renova),
+                    "fonte": "codex:sessions", "lido_em": os.path.getmtime(p)}
+    return None
+
+
+
+
+def _titulo_processo(cmd):
+    """Título do brief: primeira linha `# T…` do prompt (passado como argumento do codex exec)."""
+    i = cmd.find("# T")
+    if i < 0:
+        return None, None
+    trecho = cmd[i:].split("\n")[0].split("\\012")[0]
+    m = re.match(r"#\s*(T[0-9A-Za-z]+)\s*[—–-]?\s*(.*)", trecho)
+    if not m:
+        return None, trecho[:100]
+    return m.group(1), m.group(2).strip().strip('"“”')[:140]
+
+
+def _ps():
+    try:
+        return subprocess.run(["ps", "-axww", "-o", "pid=,etime=,command="], capture_output=True, text=True,
+                              timeout=10).stdout
+    except Exception:
+        return ""
+
+
+def _etime(s):
+    d = 0
+    if "-" in s:
+        d, s = s.split("-", 1)
+    p = [int(x) for x in s.split(":")]
+    while len(p) < 3:
+        p.insert(0, 0)
+    return int(d) * 86400 + p[0] * 3600 + p[1] * 60 + p[2]
+
+
+def codex_processos(saida_ps=None):
+    saida = []
+    for linha in (saida_ps if saida_ps is not None else _ps()).splitlines():
+        m = re.match(r"\s*(\d+)\s+(\S+)\s+(.*)$", linha)
+        if not m or not re.search(r"(^|/)codex exec( |$)", m.group(3)):
+            continue
+        pid, et, cmd = int(m.group(1)), m.group(2), m.group(3)
+        modelo = (re.search(r"\s-m\s+(\S+)", cmd) or [None, "?"])[1]
+        pasta = (re.search(r"\s-C\s+(\S+)", cmd) or [None, ""])[1]
+        tid, titulo = _titulo_processo(cmd)
+        log = None
+        if tid:
+            cand = glob.glob(os.path.join(config.pasta_logs_codex(), tid + ".log")) + \
+                   glob.glob(os.path.join(config.pasta_logs_codex(), tid + "-*.log"))
+            if cand:
+                log = max(cand, key=os.path.getmtime)
+        saida.append({
+            "pid": pid, "ha_segundos": _etime(et), "modelo": modelo, "pasta": os.path.basename(pasta.rstrip("/")),
+            "tarefa": tid, "titulo": titulo or "(sem título no brief)",
+            "idade_log": int(time.time() - os.path.getmtime(log)) if log else None,
+            "nivel": 1 if "luna" in modelo else 2})
+    return saida
+
+
+# ---------------------------------------------------------------- Claude
+_cache_transcript = {}
+
+
+def _nivel_modelo(m):
+    m = (m or "").lower()
+    if "haiku" in m:
+        return 1
+    if "sonnet" in m:
+        return 2
+    if "opus" in m or "fable" in m:
+        return 3
+    return 2
+
+
+def _ler_transcript(caminho, mtime, tam):
+    chave = caminho
+    c = _cache_transcript.get(chave)
+    if c and c["mtime"] == mtime and c["tam"] == tam:
+        return c
+    msgs, cwd, ultimo_modelo = {}, None, None
+    with _abrir(caminho, encoding="utf-8", errors="replace") as f:
+        for linha in f:
+            if '"usage"' not in linha and not (cwd is None and '"cwd"' in linha):
+                continue
+            try:
+                o = json.loads(linha)
+            except ValueError:
+                continue
+            if cwd is None and isinstance(o.get("cwd"), str):
+                cwd = o["cwd"]
+            m = o.get("message") if isinstance(o.get("message"), dict) else None
+            if not m or not isinstance(m.get("usage"), dict):
+                continue
+            modelo = m.get("model")
+            if not modelo or modelo.startswith("<"):
+                continue
+            u = m["usage"]
+            ts = o.get("timestamp")
+            try:
+                dia = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
+            except ValueError:
+                dia = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d")
+            ultimo_modelo = modelo
+            # a mesma mensagem aparece em várias linhas (streaming): vale a última
+            msgs[m.get("id") or o.get("uuid") or len(msgs)] = (
+                modelo, dia, int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
+                int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0))
+    tokens = {}
+    for modelo, dia, i, o, ca in msgs.values():
+        t = tokens.setdefault(dia, {}).setdefault(modelo, {"entrada": 0, "saida": 0, "cache": 0})
+        t["entrada"] += i; t["saida"] += o; t["cache"] += ca
+    r = {"mtime": mtime, "tam": tam, "cwd": cwd, "modelo": ultimo_modelo, "tokens": tokens}
+    _cache_transcript[chave] = r
+    return r
+
+
+def claude_sessoes(horas=24, agora_=None):
+    t = agora_ or time.time()
+    base = os.path.join(config.claude_home(), "projects")
+    sessoes = []
+    for p in glob.glob(os.path.join(base, "*", "*.jsonl")):
+        if _proibido(p):
+            continue
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if t - st.st_mtime > horas * 3600:
+            continue
+        info = _ler_transcript(p, st.st_mtime, st.st_size)
+        pasta = os.path.basename(os.path.dirname(p))
+        cwd = info["cwd"] or pasta
+        sessoes.append({
+            "id": os.path.splitext(os.path.basename(p))[0][:8], "projeto": os.path.basename(cwd.rstrip("/")) or pasta,
+            "pasta": cwd, "modelo": info["modelo"] or "?", "nivel": _nivel_modelo(info["modelo"]),
+            "ultima_atividade": st.st_mtime, "ha_segundos": int(t - st.st_mtime), "tokens": info["tokens"]})
+    sessoes.sort(key=lambda s: s["ultima_atividade"], reverse=True)
+    return sessoes
+
+
+def tokens_por_modelo(sessoes, dia=None):
+    dia = dia or datetime.now().strftime("%Y-%m-%d")
+    tot = {}
+    for s in sessoes:
+        for modelo, v in s["tokens"].get(dia, {}).items():
+            t = tot.setdefault(modelo, {"entrada": 0, "saida": 0, "cache": 0})
+            for k in t:
+                t[k] += v[k]
+    return tot
+
+
+def tokens_por_dia(sessoes):
+    tot = {}
+    for s in sessoes:
+        for dia, ms in s["tokens"].items():
+            for modelo, v in ms.items():
+                t = tot.setdefault(dia, {}).setdefault(modelo, {"entrada": 0, "saida": 0, "cache": 0})
+                for k in t:
+                    t[k] += v[k]
+    return tot
+
+
+def tarefas_agendadas():
+    saida = []
+    for md in sorted(glob.glob(os.path.join(config.claude_home(), "scheduled-tasks", "*", "SKILL.md"))):
+        try:
+            with _abrir(md, encoding="utf-8", errors="replace") as f:
+                fm = skills.frontmatter(f.read(8000))
+        except OSError:
+            continue
+        saida.append({"id": os.path.basename(os.path.dirname(md)), "nome": fm.get("name", ""),
+                      "descricao": fm.get("description", "")[:300], "atualizada": os.path.getmtime(md)})
+    return saida
+
+
+# ---------------------------------------------------------------- tudo
+_ultimo = {"quando": 0, "dados": {}}
+
+
+def coletar_tudo():
+    """Roda todos os coletores, grava a cota do Codex no banco e devolve o retrato."""
+    d = {"quando": time.time(), "erros": []}
+    try:
+        c = codex_cota()
+        d["codex_cota"] = c
+        if c:
+            db.cota_registrar("codex", c["usado_pct"], c["renova_em"], fonte=c["fonte"])
+    except Exception as e:  # um coletor quebrado não derruba os outros
+        d["erros"].append("codex_cota: %s" % e)
+    for nome, fn in (("codex_processos", codex_processos), ("claude_sessoes", claude_sessoes),
+                     ("agendadas", tarefas_agendadas), ("skills", skills.listar)):
+        try:
+            d[nome] = fn()
+        except Exception as e:
+            d[nome] = []
+            d["erros"].append("%s: %s" % (nome, e))
+    d["tokens_hoje"] = tokens_por_modelo(d["claude_sessoes"])
+    d["tokens_dias"] = tokens_por_dia(d["claude_sessoes"])
+    _ultimo.update(quando=d["quando"], dados=d)
+    return d
+
+
+def retrato(max_idade=75):
+    if time.time() - _ultimo["quando"] > max_idade:
+        return coletar_tudo()
+    return _ultimo["dados"]

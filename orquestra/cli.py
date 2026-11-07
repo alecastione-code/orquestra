@@ -1,0 +1,124 @@
+"""CLI `orq`: o quadro comum para Claude, Codex e o orquestrador."""
+import argparse
+import json
+import os
+import sys
+from datetime import datetime
+
+from . import db, skills, cerebro
+
+
+def _quando(t):
+    return datetime.fromtimestamp(t).strftime("%d/%m %H:%M") if t else "—"
+
+
+def _ler_brief(v):
+    if v and os.path.isfile(v):
+        with open(v, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    return v or ""
+
+
+def _eu():
+    return os.environ.get("ORQ_AGENTE", "orquestrador")
+
+
+def montar():
+    p = argparse.ArgumentParser(prog="orq", description="Quadro comum de orquestração (Claude + Codex).")
+    s = p.add_subparsers(dest="cmd", required=True)
+
+    t = s.add_parser("tarefa").add_subparsers(dest="sub", required=True)
+    n = t.add_parser("nova"); n.add_argument("titulo"); n.add_argument("--nivel", type=int, default=2)
+    n.add_argument("--projeto", default=""); n.add_argument("--brief", default=""); n.add_argument("--executor", default="")
+    g = t.add_parser("pegar"); g.add_argument("id", type=int); g.add_argument("--agente", default=None)
+    f = t.add_parser("feita"); f.add_argument("id", type=int); f.add_argument("--resultado", default=""); f.add_argument("--agente")
+    b = t.add_parser("bloqueada"); b.add_argument("id", type=int); b.add_argument("--motivo", required=True); b.add_argument("--agente")
+    l = t.add_parser("lista"); l.add_argument("--estado", choices=db.ESTADOS); l.add_argument("--projeto"); l.add_argument("--json", action="store_true")
+
+    m = s.add_parser("msg"); m.add_argument("para"); m.add_argument("texto"); m.add_argument("--de", default=None)
+    ms = s.add_parser("msgs"); ms.add_argument("--agente", default=None); ms.add_argument("--todas", action="store_true")
+
+    c = s.add_parser("cota"); c.add_argument("agente"); c.add_argument("--usado", type=float, required=True)
+    c.add_argument("--renova", default=None)
+    s.add_parser("cotas")
+
+    pl = s.add_parser("pulso"); pl.add_argument("--agente", default=None); pl.add_argument("nota", nargs="?", default="")
+
+    pj = s.add_parser("projeto").add_subparsers(dest="sub", required=True)
+    pn = pj.add_parser("novo"); pn.add_argument("nome"); pn.add_argument("--descricao", default="")
+    pj.add_parser("lista")
+
+    s.add_parser("skills")
+    sk = s.add_parser("skill"); sk.add_argument("acao", choices=["ativar", "desativar"]); sk.add_argument("nome")
+
+    r = s.add_parser("recomendar"); r.add_argument("descricao"); r.add_argument("--json", action="store_true")
+    return p
+
+
+def main(argv=None, out=None):
+    out = out or sys.stdout
+    P = lambda *a: print(*a, file=out)
+    a = montar().parse_args(argv)
+    try:
+        if a.cmd == "tarefa":
+            if a.sub == "nova":
+                P(db.tarefa_nova(a.titulo, a.nivel, a.projeto, a.executor, _ler_brief(a.brief)))
+            elif a.sub == "pegar":
+                db.tarefa_pegar(a.id, a.agente or os.environ.get("ORQ_AGENTE", ""))
+                P("tarefa %d pega" % a.id)
+            elif a.sub == "feita":
+                db.tarefa_feita(a.id, a.resultado, a.agente); P("tarefa %d feita" % a.id)
+            elif a.sub == "bloqueada":
+                db.tarefa_bloqueada(a.id, a.motivo, a.agente); P("tarefa %d bloqueada" % a.id)
+            else:
+                ts = db.tarefas(a.estado, a.projeto)
+                if a.json:
+                    P(json.dumps(ts, ensure_ascii=False, indent=1))
+                else:
+                    for x in ts:
+                        P("#%-4d %-9s N%d %-14s %-12s %s" % (x["id"], x["estado"], x["nivel"], x["agente"] or "—", x["projeto"] or "—", x["titulo"]))
+        elif a.cmd == "msg":
+            P("mensagem %d enviada" % db.msg(a.de or _eu(), a.para, a.texto))
+        elif a.cmd == "msgs":
+            for x in reversed(db.msgs(a.agente, nao_lidas=not a.todas, marcar=bool(a.agente and not a.todas))):
+                P("[%s] %s → %s: %s" % (_quando(x["criado"]), x["de"], x["para"], x["texto"]))
+        elif a.cmd == "cota":
+            db.cota_registrar(a.agente, a.usado, a.renova); P("cota de %s: %.0f%% usado" % (a.agente, a.usado))
+        elif a.cmd == "cotas":
+            cs = db.cotas()
+            if not cs:
+                P("sem cotas registradas")
+            for c in cs:
+                P("%-10s usado %5.1f%%  sobra %5.1f%%  renova %s  ritmo %s/dia  hoje %+.1f pts%s  (%s)" % (
+                    c["agente"], c["usado_pct"], c["restante"], _quando(c["renova_em"]),
+                    "%.1f%%" % c["ritmo_dia"] if c["ritmo_dia"] is not None else "—", c["consumo_hoje"],
+                    "  ⚠ ACIMA DO RITMO" if c["acima_ritmo"] else "", c["fonte"]))
+        elif a.cmd == "pulso":
+            db.pulso(a.agente or _eu(), a.nota); P("pulso de %s" % (a.agente or _eu()))
+        elif a.cmd == "projeto":
+            if a.sub == "novo":
+                db.projeto_novo(a.nome, a.descricao); P("projeto %s" % a.nome)
+            else:
+                for x in db.projetos():
+                    P("%-24s %s  %s" % (x["nome"], x["tarefas"] or "", x["descricao"]))
+        elif a.cmd == "skills":
+            for x in skills.listar():
+                P("%-34s %s" % (x["nome"], "ativa" if x["ativa"] else "DESATIVADA"))
+        elif a.cmd == "skill":
+            (skills.ativar if a.acao == "ativar" else skills.desativar)(a.nome)
+            P("skill %s %s" % (a.nome, "ativada" if a.acao == "ativar" else "desativada (link movido, nada apagado)"))
+        elif a.cmd == "recomendar":
+            rec = cerebro.recomendar(a.descricao, db.cotas())
+            if a.json:
+                P(json.dumps(rec, ensure_ascii=False, indent=1))
+            else:
+                P("Nível %d · %s (%s)%s" % (rec["nivel"], rec["executor"], rec["modelo"], " · precisa do dono" if rec["dono"] else ""))
+                P(rec["porque"])
+    except (KeyError, ValueError) as e:
+        print("orq: %s" % (e.args[0] if e.args else e), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
