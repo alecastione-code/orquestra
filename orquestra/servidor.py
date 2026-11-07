@@ -1,0 +1,218 @@
+"""Servidor local do Orquestra: API JSON + painel. Só escuta em 127.0.0.1."""
+import json
+import mimetypes
+import os
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from . import __version__, cerebro, coletores, config, db, skills
+
+INICIO = time.time()
+VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
+VIVO_PULSO = 900
+
+
+def agentes(ret=None):
+    ret = ret or coletores.retrato()
+    out = []
+    for s in ret.get("claude_sessoes", []):
+        orq = s["nivel"] == 3
+        out.append({"id": "claude:" + s["id"], "tipo": "orquestrador" if orq else "claude", "nome": s["projeto"],
+                    "modelo": s["modelo"], "nivel": s["nivel"], "tarefa": "", "ha_segundos": s["ha_segundos"],
+                    "vivo": s["ha_segundos"] < VIVO_CLAUDE})
+    for p in ret.get("codex_processos", []):
+        out.append({"id": "codex:%d" % p["pid"], "tipo": "codex", "nome": p["pasta"], "modelo": p["modelo"],
+                    "nivel": p["nivel"], "tarefa": ((p["tarefa"] + " — ") if p["tarefa"] else "") + p["titulo"],
+                    "ha_segundos": p["ha_segundos"], "idade_log": p["idade_log"], "vivo": True})
+    nomes = {a["nome"] for a in out}
+    pegas = {t["agente"]: t for t in db.tarefas("pega")}
+    for pl in db.pulsos_recentes(VIVO_PULSO):
+        if pl["agente"] not in nomes:
+            t = pegas.get(pl["agente"])
+            out.append({"id": "pulso:" + pl["agente"], "tipo": "claude", "nome": pl["agente"], "modelo": "?", "nivel": t["nivel"] if t else 2,
+                        "tarefa": (t["titulo"] if t else pl["nota"]), "ha_segundos": int(time.time() - pl["quando"]), "vivo": True})
+    for a in out:
+        t = pegas.get(a["nome"])
+        if t and not a["tarefa"]:
+            a["tarefa"] = t["titulo"]
+    out.sort(key=lambda a: (not a["vivo"], a["ha_segundos"]))
+    return out
+
+
+def visao():
+    ret = coletores.retrato()
+    ag = agentes(ret)
+    cs = db.cotas()
+    ts = db.tarefas()
+    contagem = {e: sum(1 for t in ts if t["estado"] == e) for e in db.ESTADOS}
+    alertas = []
+    for c in cs:
+        if c["acima_ritmo"]:
+            alertas.append("%s passou do ritmo do dia: hoje %.0f pts, ritmo %.1f pts/dia — só nível 0–1 e urgentes." % (
+                c["agente"], c["consumo_hoje"], c["ritmo_dia"]))
+        if c["restante"] < 40 and c["agente"] == "codex":
+            alertas.append("Codex abaixo de 40%% de sobra (%.0f%%): no máximo 1 por vez, tarefas pequenas." % c["restante"])
+    cx = sum(1 for a in ag if a["tipo"] == "codex")
+    if cx > 1 and any(c["agente"] == "codex" and c["restante"] < 40 for c in cs):
+        alertas.append("%d Codex rodando com cota baixa." % cx)
+    return {"agentes": ag, "vivos": sum(1 for a in ag if a["vivo"]), "cotas": cs, "alertas": alertas,
+            "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
+            "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
+            "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
+            "versao": __version__, "agora": time.time()}
+
+
+class Erro(Exception):
+    def __init__(self, codigo, msg):
+        self.codigo, self.msg = codigo, msg
+
+
+def api_get(caminho, q):
+    if caminho == "/api/visao":
+        return visao()
+    if caminho == "/api/tarefas":
+        return db.tarefas((q.get("estado") or [None])[0], (q.get("projeto") or [None])[0])
+    if caminho == "/api/mensagens":
+        return db.msgs((q.get("agente") or [None])[0], limite=int((q.get("limite") or [100])[0]))
+    if caminho == "/api/cotas":
+        return db.cotas()
+    if caminho == "/api/agentes":
+        return agentes()
+    if caminho == "/api/skills":
+        return skills.listar()
+    if caminho == "/api/projetos":
+        return db.projetos()
+    if caminho == "/api/recomendar":
+        return cerebro.recomendar((q.get("q") or [""])[0], db.cotas())
+    raise Erro(404, "rota inexistente")
+
+
+def api_post(caminho, d):
+    if caminho == "/api/tarefas":
+        tid = db.tarefa_nova(d.get("titulo", ""), d.get("nivel", 2), d.get("projeto", ""), d.get("executor", ""), d.get("brief", ""))
+        return {"id": tid}
+    m = re.match(r"^/api/tarefas/(\d+)$", caminho)
+    if m:
+        tid, ac = int(m.group(1)), d.get("acao")
+        if ac == "pegar":
+            db.tarefa_pegar(tid, d.get("agente", ""))
+        elif ac == "feita":
+            db.tarefa_feita(tid, d.get("resultado", ""), d.get("agente"))
+        elif ac == "bloqueada":
+            db.tarefa_bloqueada(tid, d.get("motivo", "sem motivo"), d.get("agente"))
+        elif ac in (None, "atualizar"):
+            db.tarefa_atualizar(tid, **{k: d[k] for k in ("titulo", "nivel", "executor", "brief", "projeto") if k in d})
+        else:
+            raise Erro(400, "ação desconhecida")
+        return {"ok": True}
+    if caminho == "/api/mensagens":
+        return {"id": db.msg(d.get("de") or "dono", d.get("para") or "orquestrador", d.get("texto", ""))}
+    if caminho == "/api/cotas":
+        db.cota_registrar(d["agente"], d["usado"], d.get("renova"), "painel")
+        return {"ok": True}
+    if caminho == "/api/pulso":
+        db.pulso(d.get("agente", "?"), d.get("nota", ""))
+        return {"ok": True}
+    if caminho == "/api/projetos":
+        db.projeto_novo(d["nome"], d.get("descricao", ""))
+        return {"ok": True}
+    if caminho == "/api/recomendar":
+        return cerebro.recomendar(d.get("descricao", ""), db.cotas())
+    if caminho == "/api/skills":
+        if d.get("confirmar") is not True:
+            raise Erro(400, "confirmação obrigatória (confirmar: true)")
+        {"ativar": skills.ativar, "desativar": skills.desativar}.get(d.get("acao"), lambda n: (_ for _ in ()).throw(Erro(400, "ação inválida")))(d.get("nome"))
+        return {"ok": True}
+    raise Erro(404, "rota inexistente")
+
+
+class H(BaseHTTPRequestHandler):
+    server_version = "Orquestra"
+
+    def log_message(self, *a):
+        pass
+
+    def _host_ok(self):
+        h = (self.headers.get("Host") or "").lower()
+        return h in ("127.0.0.1:%d" % config.PORTA, "localhost:%d" % config.PORTA, "127.0.0.1", "localhost") or \
+            re.match(r"^(127\.0\.0\.1|localhost):\d+$", h) is not None
+
+    def _enviar(self, codigo, corpo, tipo="application/json; charset=utf-8"):
+        if not isinstance(corpo, bytes):
+            corpo = json.dumps(corpo, ensure_ascii=False).encode()
+        self.send_response(codigo)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Content-Length", str(len(corpo)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def _tratar(self, metodo):
+        if not self._host_ok():
+            return self._enviar(403, {"erro": "host não permitido"})
+        u = urlparse(self.path)
+        try:
+            if u.path.startswith("/api/"):
+                if metodo == "GET":
+                    return self._enviar(200, api_get(u.path, parse_qs(u.query)))
+                org = self.headers.get("Origin")
+                if org and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", org):
+                    raise Erro(403, "origem não permitida")
+                if "json" not in (self.headers.get("Content-Type") or ""):
+                    raise Erro(415, "use Content-Type: application/json")
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 1_000_000:
+                    raise Erro(413, "corpo grande demais")
+                dados = json.loads(self.rfile.read(n) or b"{}")
+                return self._enviar(200, api_post(u.path, dados))
+            if metodo != "GET":
+                raise Erro(405, "método não permitido")
+            rel = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
+            arq = os.path.normpath(os.path.join(config.pasta_web(), rel))
+            if not arq.startswith(config.pasta_web() + os.sep) or not os.path.isfile(arq):
+                raise Erro(404, "não encontrado")
+            with open(arq, "rb") as f:
+                return self._enviar(200, f.read(), (mimetypes.guess_type(arq)[0] or "application/octet-stream") + "; charset=utf-8")
+        except Erro as e:
+            self._enviar(e.codigo, {"erro": e.msg})
+        except (KeyError, ValueError, TypeError) as e:
+            self._enviar(400, {"erro": str(e.args[0] if e.args else e)})
+        except Exception as e:  # noqa
+            self._enviar(500, {"erro": "erro interno: %s" % e})
+
+    def do_GET(self):
+        self._tratar("GET")
+
+    def do_POST(self):
+        self._tratar("POST")
+
+
+def coletar_em_loop():
+    while True:
+        try:
+            coletores.coletar_tudo()
+        except Exception as e:  # nunca morre
+            print("coleta falhou:", e, file=sys.stderr)
+        time.sleep(config.INTERVALO_COLETA)
+
+
+def criar(porta=None):
+    return ThreadingHTTPServer((config.HOST, porta if porta is not None else config.PORTA), H)
+
+
+def main():
+    srv = criar()
+    threading.Thread(target=coletar_em_loop, daemon=True).start()
+    print("Orquestra em http://%s:%d" % (config.HOST, config.PORTA), flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
