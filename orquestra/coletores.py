@@ -160,6 +160,31 @@ def _ler_transcript(caminho, mtime, tam):
     return r
 
 
+def tokens_janela(arquivo, ini, fim):
+    """Tokens de um transcript entre dois instantes (epoch): {modelo: {entrada, saida, cache}}. Lê só uso e hora."""
+    msgs = {}
+    with _abrir(arquivo, encoding="utf-8", errors="replace") as f:
+        for linha in f:
+            if '"usage"' not in linha:
+                continue
+            try:
+                o = json.loads(linha)
+                m = o["message"]
+                ts = datetime.fromisoformat(str(o["timestamp"]).replace("Z", "+00:00")).timestamp()
+            except (ValueError, KeyError, TypeError):
+                continue
+            if not (ini <= ts <= fim) or not isinstance(m.get("usage"), dict) or not m.get("model"):
+                continue
+            u = m["usage"]
+            msgs[m.get("id") or o.get("uuid") or len(msgs)] = (m["model"], int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
+                int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0))
+    tot = {}
+    for modelo, i, o, c in msgs.values():
+        t = tot.setdefault(modelo, {"entrada": 0, "saida": 0, "cache": 0})
+        t["entrada"] += i; t["saida"] += o; t["cache"] += c
+    return tot
+
+
 def claude_sessoes(horas=24, agora_=None):
     t = agora_ or time.time()
     base = os.path.join(config.claude_home(), "projects")

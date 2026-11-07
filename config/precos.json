@@ -1,0 +1,14 @@
+{
+  "_aviso": "ESTIMATIVA: valores de exemplo em US$ por 1 milhão de tokens. Edite com os preços reais do seu plano; o painel marca todo custo como estimativa.",
+  "cambio_brl": 5.5,
+  "modelo_orquestrador": "claude-opus-5-5",
+  "cache_leitura_fracao": 0.1,
+  "modelos": {
+    "claude-haiku-5-5":  {"entrada": 1.0,  "saida": 5.0},
+    "claude-sonnet-5-5": {"entrada": 3.0,  "saida": 15.0},
+    "claude-opus-5-5":   {"entrada": 5.0,  "saida": 25.0},
+    "claude-fable-5-1":  {"entrada": 15.0, "saida": 75.0},
+    "gpt-6-luna":        {"entrada": 0.5,  "saida": 2.0},
+    "gpt-6-sol":         {"entrada": 2.0,  "saida": 10.0}
+  }
+}

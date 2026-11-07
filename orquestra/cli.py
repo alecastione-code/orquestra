@@ -47,8 +47,13 @@ def montar():
     t = s.add_parser("tarefa").add_subparsers(dest="sub", required=True)
     n = t.add_parser("nova"); n.add_argument("titulo"); n.add_argument("--nivel", type=int, default=2)
     n.add_argument("--projeto", default=""); n.add_argument("--brief", default=""); n.add_argument("--executor", default="")
+    n.add_argument("--tipo", default=""); n.add_argument("--quando-sobrar", action="store_true")
     g = t.add_parser("pegar"); g.add_argument("id", type=int); g.add_argument("--agente", default=None)
     f = t.add_parser("feita"); f.add_argument("id", type=int); f.add_argument("--resultado", default=""); f.add_argument("--agente")
+    f.add_argument("--tokens-in", type=int, default=0); f.add_argument("--tokens-out", type=int, default=0); f.add_argument("--modelo")
+    rv = t.add_parser("revisada"); rv.add_argument("id", type=int); rv.add_argument("--por", default="orquestrador")
+    vo = t.add_parser("voltou"); vo.add_argument("id", type=int); vo.add_argument("--motivo", required=True)
+    gt = t.add_parser("gate"); gt.add_argument("id", type=int); gt.add_argument("--falhou", action="store_true")
     b = t.add_parser("bloqueada"); b.add_argument("id", type=int); b.add_argument("--motivo", required=True); b.add_argument("--agente")
     e = t.add_parser("etapa"); e.add_argument("id", type=int); e.add_argument("texto")
     pz = t.add_parser("pausar"); pz.add_argument("id", type=int); pz.add_argument("--motivo", required=True)
@@ -68,6 +73,7 @@ def montar():
     pn = pj.add_parser("novo"); pn.add_argument("nome"); pn.add_argument("--descricao", default="")
     pj.add_parser("lista")
 
+    pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
     s.add_parser("skills")
     sk = s.add_parser("skill"); sk.add_argument("acao", choices=["ativar", "desativar"]); sk.add_argument("nome")
@@ -83,7 +89,7 @@ def main(argv=None, out=None):
     try:
         if a.cmd == "tarefa":
             if a.sub == "nova":
-                P(db.tarefa_nova(a.titulo, a.nivel, a.projeto, a.executor, _ler_brief(a.brief)))
+                P(db.tarefa_nova(a.titulo, a.nivel, a.projeto, a.executor, _ler_brief(a.brief), a.tipo, a.quando_sobrar))
             elif a.sub == "pegar":
                 db.tarefa_pegar(a.id, a.agente or os.environ.get("ORQ_AGENTE", ""))
                 P("tarefa %d pega" % a.id)
@@ -94,7 +100,16 @@ def main(argv=None, out=None):
             elif a.sub == "retomar":
                 db.tarefa_retomar(a.id); P("tarefa %d retomada" % a.id)
             elif a.sub == "feita":
-                db.tarefa_feita(a.id, a.resultado, a.agente); P("tarefa %d feita" % a.id)
+                est = db.tarefa_feita(a.id, a.resultado, a.agente, a.tokens_in, a.tokens_out, a.modelo)
+                P("tarefa %d %s" % (a.id, "aguardando revisão (orq tarefa revisada %d)" % a.id if est == "aguardando" else "feita"))
+                from . import custo
+                P(custo.resumo(db.tarefa(a.id))["texto"])
+            elif a.sub == "revisada":
+                db.tarefa_revisada(a.id, a.por); P("tarefa %d revisada → feita" % a.id)
+            elif a.sub == "voltou":
+                db.tarefa_voltou(a.id, a.motivo); P("tarefa %d voltou ao executor" % a.id)
+            elif a.sub == "gate":
+                db.tarefa_gate(a.id, a.falhou); P("gate da tarefa %d: %s" % (a.id, "FALHOU" if a.falhou else "passou"))
             elif a.sub == "bloqueada":
                 db.tarefa_bloqueada(a.id, a.motivo, a.agente); P("tarefa %d bloqueada" % a.id)
             else:
@@ -128,6 +143,16 @@ def main(argv=None, out=None):
             else:
                 for x in db.projetos():
                     P("%-24s %s  %s" % (x["nome"], x["tarefas"] or "", x["descricao"]))
+        elif a.cmd == "placar":
+            rs = db.placar()
+            if a.json:
+                P(json.dumps(rs, ensure_ascii=False, indent=1))
+            for r in ([] if a.json else rs):
+                P("N%d %-18s %-9s total %-3d primeira %-3d voltou %-3d quebrou %-3d (%s de primeira)" % (
+                    r["nivel"], r["modelo"] or "?", r["tipo"] or "—", r["total"], r["primeira"] or 0, r["voltou"] or 0, r["quebrou"] or 0,
+                    "%.0f%%" % (r["taxa_primeira"] * 100)))
+            if not rs and not a.json:
+                P("placar vazio: nenhuma tarefa revisada ainda")
         elif a.cmd == "ao-vivo":
             snap = _ao_vivo()
             if a.json:
@@ -147,7 +172,7 @@ def main(argv=None, out=None):
             (skills.ativar if a.acao == "ativar" else skills.desativar)(a.nome)
             P("skill %s %s" % (a.nome, "ativada" if a.acao == "ativar" else "desativada (link movido, nada apagado)"))
         elif a.cmd == "recomendar":
-            rec = cerebro.recomendar(a.descricao, db.cotas())
+            rec = cerebro.recomendar(a.descricao, db.cotas(), db.placar())
             if a.json:
                 P(json.dumps(rec, ensure_ascii=False, indent=1))
             else:

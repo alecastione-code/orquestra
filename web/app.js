@@ -71,13 +71,18 @@ function telaVisao() {
   };
   recIn.addEventListener("keydown", (e) => e.key === "Enter" && recomendar());
   return h("div", { class: "grade" },
+    d.economia_dia && d.economia_dia.tarefas ? h("div", { class: "c12" }, h("div", { class: "resp" }, h("b", {}, "Economia estimada hoje: R$ " + d.economia_dia.valor.toFixed(2)), " em " + d.economia_dia.tarefas + " tarefa(s) vs. executar no modelo do orquestrador (estimativa por tokens × config/precos.json).")) : null,
     d.alertas.length ? h("div", { class: "c12" }, d.alertas.map((a) => h("div", { class: "alerta" }, a))) : null,
     h("section", { class: "card c7" }, h("h2", {}, "Agentes vivos agora", h("em", {}, d.vivos + " ativos")),
       vivos.length ? vivos.map(agenteLinha) : h("div", { class: "vazio" }, "Ninguém trabalhando neste minuto."),
       parados.length ? [h("h2", { style: "margin-top:18px" }, "Atividade recente (24 h)"), parados.map(agenteLinha)] : null),
     h("section", { class: "card c5" }, h("h2", {}, "Cotas"), d.cotas.length ? d.cotas.map(cotaCard) : h("div", { class: "vazio" }, "Sem leitura de cota. Use orq cota <agente> --usado N --renova DATA.")),
     h("section", { class: "card c5" }, h("h2", {}, "Quadro"),
-      h("div", { class: "kpis" }, ["nova", "pega", "feita", "bloqueada"].map((e) => h("div", { class: "kpi" }, h("b", {}, c[e]), h("span", {}, e[0].toUpperCase() + e.slice(1) + (e === "pega" ? "s" : "s")))))),
+      h("div", { class: "kpis" }, [["nova", "Novas"], ["pega", "Em andamento"], ["aguardando", "Aguardando revisão"], ["feita", "Feitas"], ["bloqueada", "Bloqueadas"]].map(([e, n]) => h("div", { class: "kpi" }, h("b", {}, c[e] || 0), h("span", {}, n))))),
+    h("section", { class: "card c12" }, h("h2", {}, "Placar por executor", h("em", {}, "entrega de primeira")),
+      d.placar && d.placar.length ? h("div", { class: "tok", style: "grid-template-columns:auto 1fr auto auto auto auto" }, ["nível", "modelo · tipo", "total", "1ª vez", "voltou", "quebrou"].map((x) => h("span", {}, x)),
+        d.placar.map((r) => [h("b", { style: "text-align:left" }, "N" + r.nivel), h("b", { style: "text-align:left" }, (r.modelo || "?") + " · " + (r.tipo || "—")), h("b", {}, r.total), h("b", {}, Math.round(r.taxa_primeira * 100) + "%"), h("b", {}, r.voltou || 0), h("b", {}, r.quebrou || 0)]))
+        : h("div", { class: "vazio" }, "Sem tarefas revisadas ainda — o placar nasce quando o orquestrador aprova ou devolve.")),
     h("section", { class: "card c7" }, h("h2", {}, "Tokens de hoje por modelo"),
       tok.length ? h("div", { class: "tok" }, h("span", {}, "modelo"), h("span", {}, "entrada/cache"), h("span", {}, "saída"),
         tok.sort((a, b) => b[1].saida - a[1].saida).map(([m, v]) => [h("b", { style: "text-align:left" }, m), h("b", {}, mi(v.entrada) + " / " + mi(v.cache)), h("b", {}, mi(v.saida))]))
@@ -86,12 +91,12 @@ function telaVisao() {
       h("div", { class: "rec" }, recIn, h("button", { class: "btn", onclick: recomendar }, "Recomendar")), recOut));
 }
 function telaTarefas() {
-  const nome = { nova: "Novas", pega: "Em andamento", feita: "Feitas", bloqueada: "Bloqueadas" };
+  const nome = { nova: "Novas", pega: "Em andamento", aguardando: "Aguardando revisão", feita: "Feitas", bloqueada: "Bloqueadas" };
   const tit = h("input", { placeholder: "Título da tarefa", onfocus() { digitando = true; }, onblur() { digitando = false; } });
   const niv = h("select", {}, [0, 1, 2, 3].map((n) => h("option", { value: n, selected: n === 2 }, NIVEL[n])));
   const prj = h("input", { placeholder: "Projeto", onfocus() { digitando = true; }, onblur() { digitando = false; } });
   const criar = async () => { if (!tit.value.trim()) return; await api("/api/tarefas", { titulo: tit.value, nivel: +niv.value, projeto: prj.value }); tit.value = ""; await carregar(); };
-  const acao = (t, ac, extra) => h("button", { class: ac === "bloqueada" ? "sec" : "", onclick: async () => { try { await api("/api/tarefas/" + t.id, { acao: ac, ...extra() }); await carregar(); } catch (e) { alert(e.message); } } }, ac === "pegar" ? "Pegar" : ac === "feita" ? "Concluir" : "Bloquear");
+  const acao = (t, ac, extra) => h("button", { class: ac === "bloqueada" ? "sec" : "", onclick: async () => { try { await api("/api/tarefas/" + t.id, { acao: ac, ...extra() }); await carregar(); } catch (e) { alert(e.message); } } }, { pegar: "Pegar", feita: "Concluir", revisada: "Aprovar revisão", voltou: "Devolver", bloqueada: "Bloquear" }[ac]);
   return h("div", {},
     h("div", { class: "form" }, tit, niv, prj, h("button", { class: "btn", onclick: criar }, "Nova tarefa")),
     h("div", { class: "quadro" }, Object.keys(nome).map((e) => {
@@ -99,9 +104,12 @@ function telaTarefas() {
       return h("div", { class: "col" }, h("h3", {}, nome[e], h("span", {}, ts.length)),
         ts.map((t) => h("div", { class: "tar" }, h("b", {}, "#" + t.id + " " + t.titulo), tagN(t.nivel),
           h("small", {}, [t.projeto, t.agente, t.resultado].filter(Boolean).join(" · ") || "—"),
+          t.custo && (t.custo.custou != null || t.custo.fatia_cota_codex_pts != null) ? h("small", {}, "≈ " + t.custo.texto) : null,
+          t.entrega ? h("small", {}, "entrega: " + t.entrega + (t.voltas ? " · voltou " + t.voltas + "×" : "")) : null,
           e === "feita" ? null : h("div", { class: "bt" },
             e === "nova" ? acao(t, "pegar", () => ({ agente: prompt("Quem pega?", "orquestrador") || "dono" })) : null,
-            acao(t, "feita", () => ({ resultado: prompt("Resultado em 3 linhas:") || "" })),
+            e === "aguardando" ? acao(t, "revisada", () => ({ por: "dono" })) : acao(t, "feita", () => ({ resultado: prompt("Resultado em 3 linhas:") || "" })),
+            e === "aguardando" ? acao(t, "voltou", () => ({ motivo: prompt("Por que volta?") || "ajustar" })) : null,
             e === "bloqueada" ? null : acao(t, "bloqueada", () => ({ motivo: prompt("Motivo:") || "sem motivo" }))))),
         ts.length ? null : h("div", { class: "vazio" }, "—"));
     })));

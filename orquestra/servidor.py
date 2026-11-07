@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, aovivo, cerebro, coletores, config, db, skills
+from . import __version__, aovivo, cerebro, custo, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -63,7 +63,7 @@ def visao():
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
-            "ao_vivo": aovivo.fotografia()["resumo"], "versao": __version__, "agora": time.time()}
+            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "placar": db.placar(), "versao": __version__, "agora": time.time()}
 
 
 class Erro(Exception):
@@ -77,7 +77,15 @@ def api_get(caminho, q):
     if caminho == "/api/ao-vivo":
         return aovivo.fotografia()
     if caminho == "/api/tarefas":
-        return db.tarefas((q.get("estado") or [None])[0], (q.get("projeto") or [None])[0])
+        tab = custo.carregar()
+        ts = db.tarefas((q.get("estado") or [None])[0], (q.get("projeto") or [None])[0])
+        for t in ts:
+            t["custo"] = custo.resumo(t, tab)
+        return ts
+    if caminho == "/api/placar":
+        return db.placar()
+    if caminho == "/api/custos":
+        return {"economia_dia": custo.economia_dia(), "precos": custo.carregar()}
     if caminho == "/api/mensagens":
         return db.msgs((q.get("agente") or [None])[0], limite=int((q.get("limite") or [100])[0]))
     if caminho == "/api/cotas":
@@ -89,13 +97,14 @@ def api_get(caminho, q):
     if caminho == "/api/projetos":
         return db.projetos()
     if caminho == "/api/recomendar":
-        return cerebro.recomendar((q.get("q") or [""])[0], db.cotas())
+        return cerebro.recomendar((q.get("q") or [""])[0], db.cotas(), db.placar())
     raise Erro(404, "rota inexistente")
 
 
 def api_post(caminho, d):
     if caminho == "/api/tarefas":
-        tid = db.tarefa_nova(d.get("titulo", ""), d.get("nivel", 2), d.get("projeto", ""), d.get("executor", ""), d.get("brief", ""))
+        tid = db.tarefa_nova(d.get("titulo", ""), d.get("nivel", 2), d.get("projeto", ""), d.get("executor", ""), d.get("brief", ""),
+                             d.get("tipo", ""), bool(d.get("quando_sobrar")))
         return {"id": tid}
     m = re.match(r"^/api/tarefas/(\d+)$", caminho)
     if m:
@@ -103,7 +112,13 @@ def api_post(caminho, d):
         if ac == "pegar":
             db.tarefa_pegar(tid, d.get("agente", ""))
         elif ac == "feita":
-            db.tarefa_feita(tid, d.get("resultado", ""), d.get("agente"))
+            db.tarefa_feita(tid, d.get("resultado", ""), d.get("agente"), d.get("tokens_in", 0), d.get("tokens_out", 0), d.get("modelo"))
+        elif ac == "revisada":
+            db.tarefa_revisada(tid, d.get("por", "dono"))
+        elif ac == "voltou":
+            db.tarefa_voltou(tid, d.get("motivo", "sem motivo"))
+        elif ac == "gate":
+            db.tarefa_gate(tid, bool(d.get("falhou", True)))
         elif ac == "bloqueada":
             db.tarefa_bloqueada(tid, d.get("motivo", "sem motivo"), d.get("agente"))
         elif ac in (None, "atualizar"):
@@ -123,7 +138,7 @@ def api_post(caminho, d):
         db.projeto_novo(d["nome"], d.get("descricao", ""))
         return {"ok": True}
     if caminho == "/api/recomendar":
-        return cerebro.recomendar(d.get("descricao", ""), db.cotas())
+        return cerebro.recomendar(d.get("descricao", ""), db.cotas(), db.placar())
     if caminho == "/api/skills":
         if d.get("confirmar") is not True:
             raise Erro(400, "confirmação obrigatória (confirmar: true)")

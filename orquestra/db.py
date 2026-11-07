@@ -106,7 +106,7 @@ def projetos():
 
 
 # ---------- tarefas
-def tarefa_nova(titulo, nivel=2, projeto="", executor="", brief=""):
+def tarefa_nova(titulo, nivel=2, projeto="", executor="", brief="", tipo="", quando_sobrar=False):
     if not titulo.strip():
         raise ValueError("título vazio")
     nivel = int(nivel)
@@ -117,8 +117,8 @@ def tarefa_nova(titulo, nivel=2, projeto="", executor="", brief=""):
         if projeto:
             con.execute("INSERT OR IGNORE INTO projetos(nome,criado) VALUES (?,?)", (projeto, t))
         cur = con.execute(
-            "INSERT INTO tarefas(projeto,titulo,nivel,executor,brief,criado,atualizado) VALUES (?,?,?,?,?,?,?)",
-            (projeto, titulo.strip(), nivel, executor, brief, t, t))
+            "INSERT INTO tarefas(projeto,titulo,nivel,executor,brief,criado,atualizado,tipo,quando_sobrar) VALUES (?,?,?,?,?,?,?,?,?)",
+            (projeto, titulo.strip(), nivel, executor, brief, t, t, tipo or _tipo(titulo), 1 if quando_sobrar else 0))
         evento(con, "tarefa", "nova #%d %s" % (cur.lastrowid, titulo.strip()))
         return cur.lastrowid
 
@@ -147,14 +147,82 @@ def _mudar(tid, estado, agente=None, resultado=None, motivo=None):
         evento(con, "tarefa", "#%d → %s%s" % (tid, estado, " (%s)" % agente if agente else ""))
 
 
+def _tipo(titulo):
+    from . import cerebro
+    return cerebro.tipo_de(titulo)
+
+
 def tarefa_pegar(tid, agente):
     if not agente:
         raise ValueError("diga quem pegou (--agente)")
     _mudar(int(tid), "pega", agente=agente)
 
 
-def tarefa_feita(tid, resultado="", agente=None):
-    _mudar(int(tid), "feita", agente=agente, resultado=resultado)
+def tarefa_feita(tid, resultado="", agente=None, tokens_in=0, tokens_out=0, modelo=None):
+    """Nível 1–2 vai para 'aguardando' revisão; só `tarefa_revisada` a deixa 'feita'. Níveis 0 e 3 fecham direto."""
+    t = tarefa(tid)
+    estado = "aguardando" if t["nivel"] in (1, 2) else "feita"
+    _mudar(int(tid), estado, agente=agente, resultado=resultado)
+    with conectar() as con:
+        con.execute("UPDATE tarefas SET tokens_in=tokens_in+?, tokens_out=tokens_out+?, modelo=COALESCE(?,modelo) WHERE id=?",
+                    (int(tokens_in or 0), int(tokens_out or 0), modelo, int(tid)))
+        if estado == "feita":
+            con.execute("UPDATE tarefas SET entrega=? WHERE id=?", (_entrega(tarefa(tid)), int(tid)))
+    return estado
+
+
+def _entrega(t):
+    return "quebrou" if t["gate_falhou"] else "voltou" if t["voltas"] else "primeira"
+
+
+def tarefa_revisada(tid, por="orquestrador"):
+    t = tarefa(tid)
+    if t["estado"] != "aguardando":
+        raise ValueError("tarefa %s não está aguardando revisão (estado: %s)" % (tid, t["estado"]))
+    with conectar() as con:
+        con.execute("UPDATE tarefas SET estado='feita', entrega=?, atualizado=? WHERE id=?", (_entrega(t), agora(), int(tid)))
+        evento(con, "tarefa", "#%s revisada por %s → feita (%s)" % (tid, por, _entrega(t)))
+
+
+def tarefa_voltou(tid, motivo):
+    """Revisão devolve a tarefa ao executor."""
+    t = tarefa(tid)
+    if t["estado"] not in ("aguardando", "feita"):
+        raise ValueError("só volta tarefa aguardando revisão ou feita")
+    with conectar() as con:
+        con.execute("UPDATE tarefas SET estado='pega', voltas=voltas+1, resultado=?, concluido=NULL, atualizado=? WHERE id=?",
+                    ("VOLTOU DA REVISÃO: " + motivo, agora(), int(tid)))
+        evento(con, "tarefa", "#%s voltou da revisão: %s" % (tid, motivo))
+
+
+def tarefa_gate(tid, falhou=True):
+    with conectar() as con:
+        con.execute("UPDATE tarefas SET gate_falhou=gate_falhou+? , atualizado=? WHERE id=?", (1 if falhou else 0, agora(), int(tid)))
+        evento(con, "gate", "#%s gate %s" % (tid, "FALHOU" if falhou else "passou"))
+
+
+def placar(agrupar=("nivel", "modelo", "tipo")):
+    """Entrega por executor: de primeira / voltou da revisão / quebrou o gate."""
+    cols = ",".join(agrupar)
+    with conectar() as con:
+        rs = _linhas(con.execute(
+            "SELECT %s, COUNT(*) total, SUM(entrega='primeira') primeira, SUM(entrega='voltou') voltou, SUM(entrega='quebrou') quebrou "
+            "FROM tarefas WHERE estado='feita' AND entrega<>'' GROUP BY %s ORDER BY total DESC" % (cols, cols)))
+    for r in rs:
+        r["taxa_primeira"] = round((r["primeira"] or 0) / r["total"], 2) if r["total"] else None
+    return rs
+
+
+def cota_consumo(agente, ini, fim):
+    """Pontos de cota consumidos entre dois instantes (leituras gravadas)."""
+    with conectar() as con:
+        def em(t):
+            r = con.execute("SELECT usado_pct FROM cotas WHERE agente=? AND lido_em<=? ORDER BY id DESC LIMIT 1", (agente, t)).fetchone()
+            if not r:
+                r = con.execute("SELECT usado_pct FROM cotas WHERE agente=? ORDER BY id LIMIT 1", (agente,)).fetchone()
+            return r[0] if r else None
+        a, b = em(ini), em(fim)
+    return round(max(0.0, b - a), 1) if a is not None and b is not None else None
 
 
 def tarefa_bloqueada(tid, motivo, agente=None):

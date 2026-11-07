@@ -21,7 +21,10 @@ class TestBancoCli(Base):
         t = db.tarefas("pega")[0]
         self.assertEqual((t["agente"], t["nivel"], t["projeto"]), ("haiku-1", 1, "demo"))
         orq("tarefa", "feita", tid, "--resultado", "ok em 3 linhas")
-        self.assertEqual(db.tarefas("feita")[0]["resultado"], "ok em 3 linhas")
+        self.assertEqual(db.tarefas("aguardando")[0]["resultado"], "ok em 3 linhas")  # nível 1 espera revisão
+        self.assertEqual(db.tarefas("feita"), [])
+        orq("tarefa", "revisada", tid)
+        self.assertEqual(db.tarefas("feita")[0]["entrega"], "primeira")
         self.assertIn("demo", [p["nome"] for p in db.projetos()])
 
     def test_bloqueada_e_pegar_inexistente(self):
