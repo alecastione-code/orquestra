@@ -11,7 +11,7 @@ function h(tag, attrs, ...filhos) {
     else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
     else if (v !== false && v != null) e.setAttribute(k, v);
   }
-  for (const f of filhos.flat()) if (f != null && f !== false) e.append(f.nodeType ? f : document.createTextNode(String(f)));
+  for (const f of filhos.flat(Infinity)) if (f != null && f !== false) e.append(f.nodeType ? f : document.createTextNode(String(f)));
   return e;
 }
 const api = async (url, corpo) => {
@@ -54,7 +54,7 @@ function agenteLinha(a) {
   return h("div", { class: "ag" + (a.vivo ? " vivo" : "") },
     h("i", { class: "pt" }),
     h("div", {}, h("b", {}, a.nome), tagN(a.nivel), h("span", { class: "tag n0" }, rot),
-      h("small", {}, a.modelo + (a.tarefa ? " · " + a.tarefa : "") + (a.idade_log != null ? " · log mexeu há " + dur(a.idade_log) : ""))),
+      h("small", {}, [a.modelo !== "?" ? a.modelo : "", a.tarefa, a.idade_log != null ? "log mexeu há " + dur(a.idade_log) : ""].filter(Boolean).join(" · "))),
     h("span", { class: "tempo" }, a.vivo ? "há " + dur(a.ha_segundos) : "parada " + dur(a.ha_segundos)));
 }
 function telaVisao() {

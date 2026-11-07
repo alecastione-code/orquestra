@@ -4,7 +4,7 @@
 html{background:var(--g2)}
 body{font-family:Outfit,-apple-system,"SF Pro Text",system-ui,sans-serif;color:var(--tx);min-height:100vh;
 background:radial-gradient(1100px 600px at 80% -10%,rgba(255,122,51,.10),transparent 60%),linear-gradient(160deg,var(--g1),var(--g2));background-attachment:fixed;line-height:1.45}
-.app{max-width:1280px;margin:0 auto;padding:18px 20px 60px}
+.app{max-width:1280px;margin:0 auto;padding:38px 20px 60px}
 .topo{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:18px}
 .marca{display:flex;gap:12px;align-items:center}.marca b{font-size:20px;display:block;line-height:1.1}.marca small{color:var(--mudo);font-size:13px}
 .logo{width:42px;height:42px;border-radius:var(--r3);display:grid;place-items:center;background:var(--ac);color:#1a1006;font-size:22px;font-weight:700}

@@ -15,6 +15,12 @@ func servidorNoAr() -> Bool {
 
 func iniciarServidor() {
     guard !servidorNoAr() else { return }
+    // primeiro tenta o LaunchAgent (dono do servidor); só se ele não subir, o app inicia um próprio
+    let k = Process()
+    k.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    k.arguments = ["kickstart", "gui/\(getuid())/com.orquestra.servidor"]
+    try? k.run(); k.waitUntilExit()
+    for _ in 0..<6 { if servidorNoAr() { return }; Thread.sleep(forTimeInterval: 1) }
     // raiz do projeto gravada pelo instalar.sh em Resources/raiz.txt
     let arq = Bundle.main.path(forResource: "raiz", ofType: "txt") ?? ""
     let dir = (try? String(contentsOfFile: arq, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? raiz
