@@ -115,6 +115,17 @@ class TestTituloDaSessao(Base):
         a = next(x for x in servidor.agentes({"claude_sessoes": [], "codex_processos": []}) if x["id"] == "pulso:claude:bbbbbbbb")
         self.assertEqual((a["nome"], a["detalhe"]), ("Orquestra", "claude:bbbbbbbb"))
 
+    def test_pulso_da_mesma_sessao_nao_duplica_o_agente(self):
+        cid = "dddddddd-1111-2222-3333-444444444444"
+        self.app_json(cid, "Orquestra")
+        self.escreve("claude/projects/-p/%s.jsonl" % cid, linha_user("oi") + linha_asst())
+        coletores._cache_transcript.clear()
+        db.pulso("claude:dddddddd", "proj · modelo · Bash")
+        db.pulso("claude:eeeeeeee", "outra · modelo · Bash")      # sessão que (ainda) não está nos transcritos: aparece pelo pulso
+        ag = servidor.agentes(coletores.coletar_tudo())
+        self.assertEqual(len([a for a in ag if a["nome"] == "Orquestra"]), 1)
+        self.assertEqual(len([a for a in ag if a["id"].startswith("pulso:claude:eeeeeeee")]), 1)
+
     def test_ao_vivo_usa_o_titulo(self):
         cid = "cccccccc-1111-2222-3333-444444444444"
         self.app_json(cid, "Ferramentas")

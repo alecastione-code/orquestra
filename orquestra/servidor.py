@@ -37,7 +37,10 @@ def agentes(ret=None):
                     "cota_pts": c["cota_pts"], "tokens": c["tokens"]})
     nomes = {a["nome"] for a in out}
     pegas = {t["agente"]: t for t in db.tarefas("pega")}
+    ids_sessao = {"claude:" + x["id"] for x in ret.get("claude_sessoes", [])}
     for pl in db.pulsos_recentes(VIVO_PULSO):
+        if pl["agente"] in ids_sessao:
+            continue                      # o pulso do hook é da mesma sessão que já aparece pelo transcript
         if pl["agente"] not in nomes:
             t = pegas.get(pl["agente"])
             tit = coletores.titulo_por_prefixo(pl["agente"].split(":", 1)[-1]) if pl["agente"].startswith("claude:") else None

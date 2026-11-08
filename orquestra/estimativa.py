@@ -97,10 +97,10 @@ def estimar(agente, leituras, renova_em, janela_h, agora=None):
     w = tokens_ponderados(ref_t, agora, filtro)
     est = min(100.0, base + (f * w if f else 0.0))
     # ritmo: pts/h na janela curta (última hora), pts/dia na semanal (últimas 24 h). Janela jovem extrapola só o que já passou,
-    # com um piso (15 min / 6 h) para uma rajada curta não virar "ritmo do dia" absurdo.
+    # com um piso (15 min na janela de 5 h; 1 dia na semanal) para uma rajada no começo da janela não virar um "ritmo do dia" que assusta à toa.
     span = 3600.0 if janela_h <= 24 else 86400.0
     inicio_ef = renova - periodo if renova else ref_t
-    decorrido = max(min(span, agora - inicio_ef), 900.0 if janela_h <= 24 else 21600.0)
+    decorrido = max(min(span, agora - inicio_ef), 900.0 if janela_h <= 24 else 86400.0)
     ritmo = (f or 0.0) * tokens_ponderados(max(agora - span, inicio_ef), agora, filtro) * (span / decorrido)
     return {"estimado_pct": round(est, 1), "base_pct": u0, "confirmado_t": t0, "fator": f, "tokens_ponderados": w, "resetou": resetou,
             "renova_efetiva": renova, "ritmo": round(ritmo, 2) if f else None,   # sem fator, o ritmo vem das leituras reais
