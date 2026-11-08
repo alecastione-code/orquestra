@@ -63,7 +63,7 @@ function agenteLinha(a) {
   return h("div", { class: "ag" + (a.vivo ? " vivo" : "") },
     h("i", { class: "pt" }),
     h("div", {}, h("b", {}, a.nome), tagN(a.nivel), h("span", { class: "tag n0" }, rot),
-      h("small", {}, [a.modelo !== "?" ? a.modelo : "", a.tarefa, a.idade_log != null ? "log mexeu há " + dur(a.idade_log) : ""].filter(Boolean).join(" · "))),
+      h("small", {}, [a.modelo !== "?" ? a.modelo : "", a.detalhe, a.tarefa, a.idade_log != null ? "log mexeu há " + dur(a.idade_log) : ""].filter(Boolean).join(" · "))),
     h("span", { class: "tempo" }, a.vivo ? "há " + dur(a.ha_segundos) : "parada " + dur(a.ha_segundos)));
 }
 function telaVisao() {
@@ -176,7 +176,7 @@ const ESTADO = { ativa: ["Ativa", "#5fd39a"], quieta: ["Quieta", "#a9aaa5"], tra
 function cartaoAV(i) {
   const [rot, cor] = ESTADO[i.estado] || [i.estado, "#a9aaa5"];
   return h("div", { class: "av" + (i.estado === "travada" || i.estado === "falhou" ? " mal" : "") },
-    h("div", { class: "av-topo" }, h("div", {}, h("b", {}, i.titulo || i.nome), tagN(i.nivel), h("span", { class: "tag n0" }, i.modelo)),
+    h("div", { class: "av-topo" }, h("div", {}, h("b", {}, i.titulo || i.nome), tagN(i.nivel), h("span", { class: "tag n0" }, i.modelo), i.detalhe ? h("small", { style: "display:block;color:var(--mudo)" }, i.detalhe) : null),
       h("span", { class: "est", style: "color:" + cor + ";border-color:" + cor }, rot)),
     h("p", { class: "motivo" }, i.motivo),
     h("p", { class: "etapa" }, h("strong", {}, "Etapa: "), i.etapa_agente || i.etapa || "—"),

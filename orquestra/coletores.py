@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 
 from . import config, db, skills
+from .segredos import ocultar
 
 
 def _proibido(caminho):
@@ -133,9 +134,17 @@ def _ler_transcript(caminho, mtime, tam):
     if c and c["mtime"] == mtime and c["tam"] == tam:
         return c
     msgs, cwd, ultimo_modelo = {}, None, None
+    titulo_custom, primeiro, branch = None, None, None
     with _abrir(caminho, encoding="utf-8", errors="replace") as f:
         for linha in f:
-            if '"usage"' not in linha and not (cwd is None and '"cwd"' in linha):
+            if '"custom-title"' in linha:
+                try:
+                    titulo_custom = json.loads(linha).get("customTitle") or titulo_custom
+                except ValueError:
+                    pass
+                continue
+            quer_prompt = primeiro is None and ('"role":"user"' in linha or '"role": "user"' in linha)
+            if '"usage"' not in linha and not quer_prompt and not (cwd is None and '"cwd"' in linha):
                 continue
             try:
                 o = json.loads(linha)
@@ -143,6 +152,14 @@ def _ler_transcript(caminho, mtime, tam):
                 continue
             if cwd is None and isinstance(o.get("cwd"), str):
                 cwd = o["cwd"]
+            if branch is None and o.get("gitBranch") not in (None, "", "HEAD"):
+                branch = o["gitBranch"]
+            if quer_prompt and isinstance(o.get("message"), dict) and not o.get("isMeta"):
+                c = o["message"].get("content")
+                t = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text") if isinstance(c, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c) else ""
+                t = t.strip()
+                if t and not t.startswith(("<", "[Request interrupted", "Caveat:")):
+                    primeiro = ocultar(t.splitlines()[0], 70)
             m = o.get("message") if isinstance(o.get("message"), dict) else None
             if not m or not isinstance(m.get("usage"), dict):
                 continue
@@ -164,7 +181,8 @@ def _ler_transcript(caminho, mtime, tam):
     for modelo, dia, i, o, ca in msgs.values():
         t = tokens.setdefault(dia, {}).setdefault(modelo, {"entrada": 0, "saida": 0, "cache": 0})
         t["entrada"] += i; t["saida"] += o; t["cache"] += ca
-    r = {"mtime": mtime, "tam": tam, "cwd": cwd, "modelo": ultimo_modelo, "tokens": tokens}
+    r = {"mtime": mtime, "tam": tam, "cwd": cwd, "modelo": ultimo_modelo, "tokens": tokens,
+         "titulo_custom": titulo_custom, "primeiro_prompt": primeiro, "branch": branch}
     _cache_transcript[chave] = r
     return r
 
@@ -198,6 +216,51 @@ def tokens_janela(arquivo, ini, fim):
     return tot
 
 
+_titulos_app = {"mtime": 0, "v": {}}
+
+
+def titulos_do_app():
+    """{id da sessão CLI: título} lido dos metadados do app (só `cliSessionId` e `title`; o resto do arquivo é ignorado)."""
+    base = config.sessoes_app()
+    arqs = glob.glob(os.path.join(base, "*", "*", "local_*.json"))
+    try:
+        mt = max([os.path.getmtime(p) for p in arqs] + [0])
+    except OSError:
+        mt = 0
+    if mt == _titulos_app["mtime"] and _titulos_app.get("base") == base:
+        return _titulos_app["v"]
+    v = {}
+    for p in arqs:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("title") and d.get("cliSessionId"):
+            v[str(d["cliSessionId"])] = str(d["title"])
+    _titulos_app.update(mtime=mt, v=v, base=base)
+    return v
+
+
+def titulo_por_prefixo(prefixo):
+    """Título pelo começo do id da sessão (os pulsos usam só 8 caracteres)."""
+    return next((t for k, t in titulos_do_app().items() if k.startswith(prefixo)), None)
+
+
+def titulo_da_sessao(sessao_id, info, pasta):
+    """Título do app → título gravado no transcript → primeiro prompt curto → branch → pasta."""
+    t = titulos_do_app().get(sessao_id)
+    if t:
+        return t, "app"
+    if info.get("titulo_custom"):
+        return info["titulo_custom"], "transcript"
+    if info.get("primeiro_prompt"):
+        return info["primeiro_prompt"], "prompt"
+    if info.get("branch"):
+        return info["branch"], "branch"
+    return pasta, "pasta"
+
+
 def claude_sessoes(horas=24, agora_=None):
     t = agora_ or time.time()
     base = os.path.join(config.claude_home(), "projects")
@@ -214,8 +277,11 @@ def claude_sessoes(horas=24, agora_=None):
         info = _ler_transcript(p, st.st_mtime, st.st_size)
         pasta = os.path.basename(os.path.dirname(p))
         cwd = info["cwd"] or pasta
+        completo = os.path.splitext(os.path.basename(p))[0]
+        titulo, origem = titulo_da_sessao(completo, info, os.path.basename(cwd.rstrip("/")) or pasta)
         sessoes.append({
-            "id": os.path.splitext(os.path.basename(p))[0][:8], "projeto": os.path.basename(cwd.rstrip("/")) or pasta,
+            "id": completo[:8], "titulo": titulo, "titulo_origem": origem, "branch": info.get("branch"),
+            "projeto": os.path.basename(cwd.rstrip("/")) or pasta,
             "pasta": cwd, "arquivo": p, "id_completo": os.path.splitext(os.path.basename(p))[0], "modelo": info["modelo"] or "?", "nivel": _nivel_modelo(info["modelo"]),
             "ultima_atividade": st.st_mtime, "ha_segundos": int(t - st.st_mtime), "tokens": info["tokens"]})
     sessoes.sort(key=lambda s: s["ultima_atividade"], reverse=True)

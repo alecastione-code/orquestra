@@ -15,12 +15,7 @@ TRAVADA_LOG = 600        # log parado há mais de 10 min com CPU ~0 = travada
 HIST_MAX = 120           # pontos de CPU guardados (≈6 min a 3 s)
 FINALIZADA_RETEM = 3600
 
-SEGREDO = re.compile(r"(sk-[A-Za-z0-9_-]{10,}|gh[pousr]_\w{10,}|Bearer\s+\S+|"
-                     r"(?i:token|secret|senha|password|passwd|api[_-]?key|authorization)\s*[=:]\s*(?:Bearer\s+)?\S+)")
-
-
-def ocultar(txt, n=160):
-    return SEGREDO.sub("[oculto]", " ".join((txt or "").split()))[:n]
+from .segredos import ocultar  # noqa: E402  (mantido aqui: outros módulos e testes usam aovivo.ocultar)
 
 
 # ------------------------------------------------------------ ps / árvore
@@ -261,9 +256,10 @@ class Amostrador:
                 nasc = int(agora - os.stat(arq).st_birthtime)
             except (OSError, AttributeError):
                 nasc = None
-            it = self._item(chave, "orquestrador" if s["nivel"] == 3 else "claude", s["projeto"], s["modelo"], s["nivel"],
+            it = self._item(chave, "orquestrador" if s["nivel"] == 3 else "claude", s.get("titulo") or s["projeto"], s["modelo"], s["nivel"],
                             tarefa, "", None, [], None, None, nasc, e["etapa"], estado, motivo, idade, agora)
             it["log"] = arq
+            it["detalhe"] = s["projeto"] + (" · " + s["branch"] if s.get("branch") else "")
             self.hist.setdefault(chave, deque(maxlen=HIST_MAX)).append((agora, 1.0 if estado == "ativa" else 0.0))
             it["cpu_hist"] = self._hist(chave)
             itens.append(it)

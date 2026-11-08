@@ -21,7 +21,7 @@ def agentes(ret=None):
     out = []
     for s in ret.get("claude_sessoes", []):
         orq = s["nivel"] == 3
-        out.append({"id": "claude:" + s["id"], "tipo": "orquestrador" if orq else "claude", "nome": s["projeto"],
+        out.append({"id": "claude:" + s["id"], "tipo": "orquestrador" if orq else "claude", "nome": s["titulo"], "detalhe": s["projeto"] + (" · " + s["branch"] if s.get("branch") else ""),
                     "modelo": s["modelo"], "nivel": s["nivel"], "tarefa": "", "ha_segundos": s["ha_segundos"],
                     "vivo": s["ha_segundos"] < VIVO_CLAUDE})
     for p in ret.get("codex_processos", []):
@@ -33,7 +33,8 @@ def agentes(ret=None):
     for pl in db.pulsos_recentes(VIVO_PULSO):
         if pl["agente"] not in nomes:
             t = pegas.get(pl["agente"])
-            out.append({"id": "pulso:" + pl["agente"], "tipo": "claude", "nome": pl["agente"], "modelo": "?", "nivel": t["nivel"] if t else 2,
+            tit = coletores.titulo_por_prefixo(pl["agente"].split(":", 1)[-1]) if pl["agente"].startswith("claude:") else None
+            out.append({"id": "pulso:" + pl["agente"], "tipo": "claude", "nome": tit or pl["agente"], "detalhe": pl["agente"] if tit else "", "modelo": "?", "nivel": t["nivel"] if t else 2,
                         "tarefa": (t["titulo"] if t else pl["nota"]), "ha_segundos": int(time.time() - pl["quando"]), "vivo": True})
     for a in out:
         t = pegas.get(a["nome"])

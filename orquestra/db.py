@@ -2,6 +2,7 @@
 import os
 import re
 import sqlite3
+import sys
 import time
 from datetime import datetime, timezone
 
@@ -51,6 +52,8 @@ def agora():
 
 def conectar():
     caminho = config.caminho_db()
+    if "unittest" in sys.modules and os.path.abspath(caminho) == os.path.abspath(config.banco_de_producao()):
+        raise RuntimeError("testes não podem abrir o banco de produção (%s): defina ORQUESTRA_DB para uma pasta temporária" % caminho)
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
     espera = float(os.environ.get("ORQUESTRA_DB_TIMEOUT", "30"))
     con = sqlite3.connect(caminho, timeout=espera)

@@ -54,3 +54,12 @@ def pasta_vigia():
 
 def repo_seller_turbo():
     return os.environ.get("ORQUESTRA_REPO_GH", "alecastione-code/seller-turbo-painel")
+
+
+def sessoes_app():
+    """Metadados das sessões do app Claude (só título e id são lidos)."""
+    return _p("ORQUESTRA_APP_SESSIONS", "~/Library/Application Support/Claude/claude-code-sessions")
+
+
+def banco_de_producao():
+    return os.path.expanduser("~/Library/Application Support/Orquestra/orquestra.db")

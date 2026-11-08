@@ -37,9 +37,11 @@ O teste automático (`tests/test_bloco_a.py`) roda exatamente a string do JSON d
 Teste sem ligar nada (a mesma string do JSON, via `sh -c`):
 
 ```bash
+export ORQUESTRA_DB="$(mktemp -d)/teste.db"   # banco TEMPORÁRIO: o exemplo nunca grava no quadro real
 echo '{"session_id":"abcdef123456","cwd":"/tmp/meu-projeto","tool_name":"Bash","hook_event_name":"PostToolUse"}' \
   | sh -c '"$HOME/Library/Application Support/Orquestra/runtime/scripts/hook-pulso.sh"'; echo "saiu com $?"
-orq ao-vivo | head
+sqlite3 "$ORQUESTRA_DB" "select agente, nota from pulsos"   # prova que gravou no banco temporário
+unset ORQUESTRA_DB
 ```
 
 O hook só lê o JSON do stdin e grava `agente`, `hora` e a nota (projeto · modelo · ferramenta).
