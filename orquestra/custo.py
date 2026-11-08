@@ -16,6 +16,19 @@ def _pastas():
     return [os.path.join(config.casa_orquestra(), "config"), os.path.join(raiz, "config")]
 
 
+def carregar_config(nome, padrao):
+    """config/<nome>.json — a cópia em Application Support/Orquestra/config sobrepõe a do repositório."""
+    for pasta in _pastas():
+        p = os.path.join(pasta, nome)
+        if os.path.isfile(p):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    return json.load(f)
+            except (OSError, ValueError):
+                pass
+    return padrao
+
+
 def carregar():
     if os.environ.get("ORQUESTRA_PRECOS"):
         cand = [os.environ["ORQUESTRA_PRECOS"]]
@@ -42,12 +55,15 @@ def preco(modelo, tab=None):
     return None
 
 
-def custo_brl(modelo, entrada, saida, cache=0, tab=None):
+def custo_brl(modelo, entrada, saida, cache=0, tab=None, cache_escrita=0):
+    """Tokens × tabela. `cache` = leitura de cache; `cache_escrita` à parte (preços distintos, com padrão 10% / 125% da entrada)."""
     tab = tab or carregar()
     p = preco(modelo, tab)
     if not p:
         return None
-    usd = (entrada * p["entrada"] + saida * p["saida"] + cache * p["entrada"] * tab.get("cache_leitura_fracao", 0.1)) / 1e6
+    pl = p.get("cache_leitura", p["entrada"] * tab.get("cache_leitura_fracao", 0.1))
+    pe = p.get("cache_escrita", p["entrada"] * 1.25)
+    usd = (entrada * p["entrada"] + saida * p["saida"] + cache * pl + cache_escrita * pe) / 1e6
     return round(usd * tab.get("cambio_brl", 5.5), 2)
 
 

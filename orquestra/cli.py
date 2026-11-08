@@ -96,7 +96,12 @@ def montar():
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
-    s.add_parser("skills")
+    sc = s.add_parser("skills"); sc.add_argument("acao", nargs="?", choices=["custo"]); sc.add_argument("--semana", action="store_true")
+    sc.add_argument("--mes", action="store_true"); sc.add_argument("--json", action="store_true")
+    cu = s.add_parser("custos"); cg = cu.add_mutually_exclusive_group(); cg.add_argument("--dia", action="store_true"); cg.add_argument("--semana", action="store_true"); cg.add_argument("--mes", action="store_true")
+    cu.add_argument("--por", default="modelo", choices=["projeto", "tarefa", "modelo", "agente"]); cu.add_argument("--json", action="store_true")
+    cu.add_argument("--csv", action="store_true"); cu.add_argument("--md", action="store_true")
+    mt = s.add_parser("metricas"); mt.add_argument("--json", action="store_true")
     sk = s.add_parser("skill"); sk.add_argument("acao", choices=["ativar", "desativar"]); sk.add_argument("nome")
 
     r = s.add_parser("recomendar"); r.add_argument("descricao"); r.add_argument("--json", action="store_true")
@@ -105,7 +110,7 @@ def montar():
 
 def main(argv=None, out=None):
     out = out or sys.stdout
-    P = lambda *a: print(*a, file=out)
+    P = lambda *a, **k: print(*a, file=out, **k)
     a = montar().parse_args(argv)
     try:
         if a.cmd == "tarefa":
@@ -271,6 +276,42 @@ def main(argv=None, out=None):
                     P("%-16s %-15s N%d cpu %-5s %-9s %s\n   ↳ %s | etapa: %s" % (
                         i["id"], i["estado"].upper(), i["nivel"], i["cpu"] if i["cpu"] is not None else "—",
                         _dur(i["tempo_s"]), (i["titulo"] or i["nome"])[:70], i["motivo"], (i["etapa_agente"] or i["etapa"] or "—")[:90]))
+        elif a.cmd == "custos":
+            from . import custos, transcritos
+            transcritos.atualizar()
+            rel = custos.relatorio("mes" if a.mes else "semana" if a.semana else "dia", a.por)
+            if a.json:
+                P(json.dumps(rel, ensure_ascii=False, indent=1))
+            elif a.csv:
+                P(custos.csv_texto(rel), end="")
+            elif a.md:
+                P(custos.markdown(rel), end="")
+            else:
+                P("Custos (%s) — ESTIMATIVA: R$ %.2f  · Claude %.2f · Codex %.2f (%.1f%% da cota) · máquina %.2f · CI %.2f" % (
+                    rel["periodo"], rel["total_brl"], rel["partes"]["claude"], rel["partes"]["codex"], rel["codex"]["cota_pct"], rel["partes"]["maquina"], rel["partes"]["ci"]))
+                P("economia vs. tudo no modelo do orquestrador: R$ %.2f" % rel["economia_vs_orquestrador"])
+                for g in rel["agrupado"][:12]:
+                    P("  %-44s R$ %9.2f   in %-10d out %-9d cache-leit %-12d cache-esc %d" % (g["chave"][:44], g["brl"], g["tin"], g["tout"], g["cache_leitura"], g["cache_escrita"]))
+                for al in rel["alertas"]:
+                    P("⚠ " + al)
+        elif a.cmd == "metricas":
+            from . import metricas
+            m = metricas.resumo()
+            if a.json:
+                P(json.dumps(m, ensure_ascii=False, indent=1))
+            for c in ([] if a.json else m["cartoes"]):
+                P("%-46s %-10s atual %-8s meta %-18s %s" % (c["titulo"], c["estado"].upper(), c["atual"], c["meta"], c["serie"]))
+        elif a.cmd == "skills" and a.acao == "custo":
+            from . import skillcusto, transcritos
+            transcritos.atualizar()
+            r = skillcusto.relatorio("mes" if a.mes else "semana")
+            if a.json:
+                P(json.dumps(r, ensure_ascii=False, indent=1))
+            else:
+                P("Custo por skill (%s) — ESTIMATIVA · total Claude R$ %.2f" % (r["periodo"], r["total_claude_brl"]))
+                for x in r["skills"][:20]:
+                    P("%-34s usos %-3d carregar R$ %-7.2f guiado R$ %-8.2f (%.1f%% do gasto) R$/resultado %-8s → %s" % (
+                        x["skill"][:34], x["usos"], x["brl_carregar"], x["brl_guiado"], x["pct_gasto"], x["custo_por_resultado"] if x["custo_por_resultado"] is not None else "—", x["acao"].upper()))
         elif a.cmd == "skills":
             for x in skills.listar():
                 P("%-34s %s" % (x["nome"], "ativa" if x["ativa"] else "DESATIVADA"))

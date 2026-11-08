@@ -90,7 +90,7 @@ class TestHeuristicas(Base):
 
     def test_nao_duplica_na_segunda_analise(self):
         db.msg("dono", "orquestrador", "status?")
-        self.assertEqual(len(melhorias.analisar()), 1)
+        self.assertIn("espera-sem-vigia", {m["chave"] for m in melhorias.analisar()})
         self.assertEqual(len(melhorias.analisar()), 0)
 
 

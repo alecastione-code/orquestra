@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS melhorias (
   prioridade REAL NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'sugerida' CHECK(estado IN ('sugerida','aplicada','aprovada','recusada','feita')),
   tarefa_id INTEGER, origem TEXT DEFAULT 'analise', criado REAL NOT NULL, atualizado REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_melhorias_chave ON melhorias(chave);
+CREATE TABLE IF NOT EXISTS analise_transcript (
+  arquivo TEXT PRIMARY KEY, fonte TEXT NOT NULL, mtime REAL NOT NULL, tam INTEGER NOT NULL, dados TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS custos_maquina (
+  dia TEXT NOT NULL, chave TEXT NOT NULL, tarefa_id INTEGER, cpu_s REAL NOT NULL DEFAULT 0, PRIMARY KEY(dia, chave));
 CREATE TABLE IF NOT EXISTS pulsos (
   id INTEGER PRIMARY KEY AUTOINCREMENT, agente TEXT NOT NULL, quando REAL NOT NULL, nota TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS eventos (

@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, acoes, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
+from . import __version__, acoes, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -99,7 +99,13 @@ def api_get(caminho, q):
     if caminho == "/api/placar":
         return db.placar()
     if caminho == "/api/custos":
+        return custos.relatorio((q.get("periodo") or ["semana"])[0], (q.get("por") or ["modelo"])[0])
+    if caminho == "/api/economia":
         return {"economia_dia": custo.economia_dia(), "precos": custo.carregar()}
+    if caminho == "/api/metricas":
+        return metricas.resumo()
+    if caminho == "/api/skills-custo":
+        return skillcusto.relatorio((q.get("periodo") or ["semana"])[0])
     if caminho == "/api/mensagens":
         return db.msgs((q.get("agente") or [None])[0], limite=int((q.get("limite") or [100])[0]))
     if caminho == "/api/cotas":
@@ -107,7 +113,8 @@ def api_get(caminho, q):
     if caminho == "/api/agentes":
         return agentes()
     if caminho == "/api/skills":
-        return skills.listar()
+        sc = skillcusto.por_nome("semana")
+        return [dict(x, custo=sc.get(x["nome"])) for x in skills.listar()]
     if caminho == "/api/projetos":
         return db.projetos()
     if caminho == "/api/recomendar":
@@ -178,6 +185,8 @@ def api_post(caminho, d):
         return {"ok": True}
     if caminho == "/api/recomendar":
         return cerebro.recomendar(d.get("descricao", ""), db.cotas(), db.placar())
+    if caminho == "/api/skills/otimizar":
+        return skillcusto.otimizar(d.get("nome", ""))
     if caminho == "/api/skills":
         if d.get("confirmar") is not True:
             raise Erro(400, "confirmação obrigatória (confirmar: true)")
@@ -212,6 +221,11 @@ class H(BaseHTTPRequestHandler):
             return self._enviar(403, {"erro": "host não permitido"})
         u = urlparse(self.path)
         try:
+            if u.path in ("/api/custos.csv", "/api/custos.md") and metodo == "GET":
+                qq = parse_qs(u.query)
+                rel = custos.relatorio((qq.get("periodo") or ["semana"])[0], (qq.get("por") or ["modelo"])[0])
+                return self._enviar(200, (custos.csv_texto(rel) if u.path.endswith("csv") else custos.markdown(rel)).encode(),
+                                    ("text/csv" if u.path.endswith("csv") else "text/markdown") + "; charset=utf-8")
             if u.path == "/api/linha-do-tempo.md" and metodo == "GET":
                 return self._enviar(200, timeline.markdown((parse_qs(u.query).get("dia") or [None])[0]).encode(), "text/markdown; charset=utf-8")
             if u.path.startswith("/api/"):
@@ -267,6 +281,7 @@ def vigias_em_loop():
 def coletar_em_loop():
     while True:
         try:
+            transcritos.atualizar()
             coletores.coletar_tudo()
         except Exception as e:  # nunca morre
             print("coleta falhou:", e, file=sys.stderr)

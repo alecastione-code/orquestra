@@ -59,6 +59,8 @@ def arvore(rows, raiz):
 
 def energia_top(pids=None, timeout=12):
     """Impacto de energia do macOS por PID via `top` (sem sudo). Devolve {pid: power} ou None."""
+    if os.environ.get("ORQUESTRA_SEM_TOP"):
+        return None
     try:
         out = subprocess.run(["top", "-l", "2", "-s", "1", "-o", "power", "-n", "60", "-stats", "pid,power"],
                              capture_output=True, text=True, timeout=timeout).stdout
@@ -181,6 +183,9 @@ class Amostrador:
         self.finalizados = {}     # chave -> item terminado/falhou
         self.estados = {}         # chave -> último estado (para alertar na virada)
         self.ultima = {"quando": 0, "itens": [], "resumo": {}}
+        self.cpu_s = {}           # (dia, chave) -> [tarefa_id, segundos de CPU] ainda não gravados
+        self.t_ant = None
+        self.t_flush = 0
         self.lock = threading.Lock()
 
     def _atualiza_energia(self, agora):
@@ -307,6 +312,7 @@ class Amostrador:
             if chave not in vivos and chave not in self.finalizados:
                 del self.hist[chave]
 
+        self._acumular_cpu(itens, agora)
         self._alertar(itens)
         itens.sort(key=lambda i: ({"travada": 0, "falhou": 0, "esperando_dono": 1, "ativa": 2, "quieta": 3, "pausada": 3}.get(i["estado"], 4), i.get("tempo_s") or 0))
         resumo = {k: sum(1 for i in itens if i["estado"] == k) for k in
@@ -314,6 +320,28 @@ class Amostrador:
         self.ultima = {"quando": agora, "itens": itens, "resumo": resumo,
                        "energia": "medida (top)" if self.energia_ok else "estimativa (CPU% × tempo)"}
         return self.ultima
+
+    def _acumular_cpu(self, itens, agora):
+        """CPU-tempo por tarefa/agente (base do custo de máquina). Grava no banco a cada 60 s."""
+        dt = min(agora - self.t_ant, 30) if self.t_ant else 0
+        self.t_ant = agora
+        dia = time.strftime("%Y-%m-%d", time.localtime(agora))
+        for i in itens:
+            if i.get("vivo") and i.get("cpu"):
+                k = (dia, i["id"])
+                v = self.cpu_s.setdefault(k, [i.get("tarefa_id"), 0.0])
+                v[1] += i["cpu"] / 100.0 * dt
+        if agora - self.t_flush > 60 and self.cpu_s:
+            self.t_flush = agora
+            try:
+                with db.conectar() as con:
+                    for (d, chave), (tid, seg) in self.cpu_s.items():
+                        con.execute("INSERT INTO custos_maquina(dia,chave,tarefa_id,cpu_s) VALUES (?,?,?,?) "
+                                    "ON CONFLICT(dia,chave) DO UPDATE SET cpu_s=cpu_s+excluded.cpu_s, tarefa_id=COALESCE(excluded.tarefa_id, tarefa_id)",
+                                    (d, chave, tid, seg))
+                self.cpu_s.clear()
+            except Exception:
+                pass
 
     @staticmethod
     def _vincula(tarefas, p):

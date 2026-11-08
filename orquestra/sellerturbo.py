@@ -19,6 +19,8 @@ def _gh():
 
 
 def _rodar(args, timeout=25):
+    if os.environ.get("ORQUESTRA_SEM_GH"):
+        raise RuntimeError("gh desligado (ORQUESTRA_SEM_GH)")
     exe, path = _gh()
     if not exe:
         raise RuntimeError("gh não encontrado")
@@ -111,3 +113,50 @@ def retrato(max_idade=150):
     if time.time() - _cache["quando"] > max_idade:
         return atualizar()
     return _cache["dados"]
+
+
+_ci = {"quando": 0, "dados": None}
+_mesclados = {"quando": 0, "dados": None}
+
+
+def ci_minutos(repo=None, max_idade=600):
+    """Minutos de CI por dia (duração de cada run: updatedAt − startedAt). None se o gh não responder."""
+    from datetime import datetime
+    if time.time() - _ci["quando"] < max_idade and _ci["dados"] is not None:
+        return _ci["dados"]
+    try:
+        runs = _rodar(["run", "list", "--repo", repo or config.repo_seller_turbo(), "--limit", "100", "--json",
+                       "databaseId,startedAt,updatedAt,workflowName"], timeout=30)
+    except Exception:
+        return None
+    por_dia = {}
+    for r in runs:
+        try:
+            a = datetime.fromisoformat(r["startedAt"].replace("Z", "+00:00"))
+            b = datetime.fromisoformat(r["updatedAt"].replace("Z", "+00:00"))
+        except (KeyError, ValueError, AttributeError):
+            continue
+        dia = a.astimezone().strftime("%Y-%m-%d")
+        por_dia[dia] = por_dia.get(dia, 0.0) + max(0.0, (b - a).total_seconds() / 60.0)
+    _ci.update(quando=time.time(), dados=por_dia)
+    return por_dia
+
+
+def prs_mesclados(repo=None, max_idade=600):
+    """PRs mesclados por dia {dia: n}. None se o gh não responder."""
+    from datetime import datetime
+    if time.time() - _mesclados["quando"] < max_idade and _mesclados["dados"] is not None:
+        return _mesclados["dados"]
+    try:
+        prs = _rodar(["pr", "list", "--repo", repo or config.repo_seller_turbo(), "--state", "merged", "--limit", "100", "--json", "number,mergedAt"], timeout=30)
+    except Exception:
+        return None
+    por_dia = {}
+    for p in prs:
+        try:
+            dia = datetime.fromisoformat(p["mergedAt"].replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
+            por_dia[dia] = por_dia.get(dia, 0) + 1
+        except (KeyError, ValueError, AttributeError):
+            continue
+    _mesclados.update(quando=time.time(), dados=por_dia)
+    return por_dia

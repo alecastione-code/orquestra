@@ -16,6 +16,8 @@ class Base(unittest.TestCase):
             "ORQUESTRA_SKILLS": os.path.join(self.tmp, "claude", "skills"),
             "ORQUESTRA_SKILLS_OFF": os.path.join(self.tmp, "claude", "skills-desativadas"),
             "ORQUESTRA_LOGS_CODEX": os.path.join(self.tmp, "logs"),
+            "ORQUESTRA_SEM_GH": "1",
+            "ORQUESTRA_SEM_TOP": "1",
         }
         self._antigo = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)

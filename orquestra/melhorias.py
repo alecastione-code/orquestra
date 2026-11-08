@@ -170,7 +170,38 @@ def h_correcoes_do_dono(ini, dias):
     return out
 
 
-HEURISTICAS = [h_trabalho_repetido, h_espera_sem_vigia, h_barata_voltou, h_cara_bracal, h_skill_sem_uso,
+def h_skills_custo(ini, dias):
+    from . import skillcusto
+    out = []
+    for r in skillcusto.relatorio("mes")["skills"]:
+        if r["acao"] == "manter" or r["usos"] < 2:
+            continue
+        if r["acao"] == "pausar":  # desligar skill é sempre decisão do dono
+            out.append(_s("skill-pausar:" + r["skill"], "Skill %s cara demais para o resultado" % r["skill"],
+                          "R$ %.2f no mês (%.1f%% do gasto), %d resultados; %s" % (r["brl_total"], r["pct_gasto"], r["resultados"], r["porque"]),
+                          "Pausar a skill (reversível: `orq skill desativar %s`) e reavaliar em 2 semanas." % r["skill"], "R$ %.2f/mês" % r["brl_total"],
+                          "baixo", "orquestrador", "alto", 6.0 + r["pct_gasto"]))
+        else:
+            out.append(_s("skill-otimizar:" + r["skill"], "Skill %s pode ficar mais barata" % r["skill"],
+                          "R$ %.2f no mês, %d usos; %s" % (r["brl_total"], r["usos"], r["porque"]), skillcusto.proposta_otimizar(r),
+                          "menos tokens por uso", "baixo (edição de texto)", "Sonnet", "baixo", 3.0 + r["pct_gasto"]))
+    return out
+
+
+def h_metricas(ini, dias):
+    from . import metricas
+    out = []
+    cs, extra = metricas.cartoes()
+    for c in cs:
+        if c["estado"] != "ruim":
+            continue
+        out.append(_s("metrica:" + c["id"], "Métrica fora da meta: %s" % c["titulo"],
+                      "meta %s; últimas semanas %s %s (%s)" % (c["meta"], c["serie"], c["unidade"], extra["semanas"]),
+                      "Aplicar a ação da skill: %s." % c["dica"], "voltar à meta", "baixo", "orquestrador", "baixo", 4.0))
+    return out
+
+
+HEURISTICAS = [h_skills_custo, h_metricas, h_trabalho_repetido, h_espera_sem_vigia, h_barata_voltou, h_cara_bracal, h_skill_sem_uso,
                h_cota_fora_do_ritmo, h_travamentos_e_gates, h_correcoes_do_dono]
 
 
