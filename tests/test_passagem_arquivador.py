@@ -188,3 +188,10 @@ class TestArquivador(Sessoes):
         with contextlib.redirect_stdout(io.StringIO()):
             cli.main(["arquivador-erro", "gh caiu"])
         self.assertEqual(trabalhos.arquivador()["erro"]["texto"], "gh caiu")
+
+
+class TestMarkdownNaFrase(Base):
+    def test_frase_exibida_sem_markdown_cru(self):
+        from orquestra.segredos import ocultar
+        self.assertEqual(ocultar("**Pronto:** veja [#287](https://github.com/x/pull/287) e `orq status` token=abc123"),
+                         "Pronto: veja #287 e orq status [oculto]")
