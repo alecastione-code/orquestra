@@ -78,29 +78,39 @@ class TestSemanalEDisponivel(Base):
         self.assertTrue(any("últimas 24 h" in a for a in cotas.alertas()))
 
 
-class TestDesatualizada(Base):
-    def test_mais_de_30_min_sem_atualizar_pede_a_ia(self):
+class TestLeituraVelhaEEtiqueta(Base):
+    """Leitura velha NÃO é alerta: vira etiqueta cinza. Limites: janela de 5 h = 60 min; semanal = 6 h."""
+
+    def test_limites_por_janela_e_nunca_alerta(self):
         renova = time.time() + 86400
-        leitura("claude-5h", 10.0, renova, 31 * 60)
-        c = db.cotas()[0]
-        self.assertTrue(c["desatualizada"])
-        self.assertTrue([a for a in cotas.alertas() if "desatualizada, peça à IA para informar" in a])
-        self.assertIn("DESATUALIZADA", orq("cotas")[1])
-        self.assertTrue([a for a in servidor.visao()["alertas"] if "desatualizada" in a])
+        leitura("claude-5h", 10.0, renova, 50 * 60)
+        leitura("claude-semanal", 7.0, renova + 5 * 86400, 5 * 3600)
+        c = {x["agente"]: x for x in db.cotas()}
+        self.assertFalse(c["claude-5h"]["leitura_velha"]); self.assertFalse(c["claude-semanal"]["leitura_velha"])
+        leitura("claude-5h", 10.0, renova, 70 * 60)       # nova linha de histórico mais velha NÃO muda a última; atualiza a confirmação:
+        with db.conectar() as con:
+            con.execute("UPDATE cotas SET confirmado_em=lido_em, lido_em=? WHERE agente='claude-5h'", (time.time() - 70 * 60,))
+            con.execute("UPDATE cotas SET confirmado_em=? WHERE agente='claude-semanal'", (time.time() - 7 * 3600,))
+        c = {x["agente"]: x for x in db.cotas()}
+        self.assertTrue(c["claude-5h"]["leitura_velha"]); self.assertTrue(c["claude-semanal"]["leitura_velha"])
+        self.assertTrue(c["claude-5h"]["desatualizada"])   # só confirmada, sem estimativa
+        self.assertEqual([a for a in cotas.alertas() if "desatualizada" in a or "peça à IA" in a], [])      # nada de faixa vermelha
+        self.assertEqual([a for a in servidor.visao()["alertas"] if "desatualizada" in a or "peça à IA" in a], [])
+        self.assertIn("leitura velha", orq("cotas")[1])
 
     def test_informar_o_mesmo_valor_confirma_sem_gravar_linha_nova(self):
         renova = time.time() + 86400
-        leitura("claude-5h", 10.0, renova, 40 * 60)
-        self.assertTrue(db.cotas()[0]["desatualizada"])
+        leitura("claude-5h", 10.0, renova, 90 * 60)
+        self.assertTrue(db.cotas()[0]["leitura_velha"])
         db.cota_registrar("claude-5h", 10.0, renova, "informado")
         c = db.cotas()[0]
-        self.assertFalse(c["desatualizada"])
+        self.assertFalse(c["leitura_velha"])
         with db.conectar() as con:
             self.assertEqual(con.execute("SELECT COUNT(*) FROM cotas").fetchone()[0], 1)
 
-    def test_leitura_recente_nao_alerta(self):
+    def test_leitura_recente_nao_tem_etiqueta(self):
         db.cota_registrar("claude-5h", 10.0, time.time() + 3600, "informado")
-        self.assertFalse(db.cotas()[0]["desatualizada"])
+        self.assertFalse(db.cotas()[0]["leitura_velha"])
 
 
 JSON_USO = {"plan": {"windows": [

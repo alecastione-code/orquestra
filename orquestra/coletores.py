@@ -387,7 +387,7 @@ def coletar_tudo():
         c = codex_cota()
         d["codex_cota"] = c
         if c:
-            db.cota_registrar("codex", c["usado_pct"], c["renova_em"], fonte=c["fonte"])
+            db.cota_registrar("codex", c["usado_pct"], c["renova_em"], fonte=c["fonte"], janela_h=c["janela_min"] / 60.0, quando=c["lido_em"])
     except Exception as e:  # um coletor quebrado não derruba os outros
         d["erros"].append("codex_cota: %s" % e)
     for nome, fn in (("codex_processos", codex_processos), ("codex_sessoes", codex_sessoes), ("claude_sessoes", claude_sessoes),

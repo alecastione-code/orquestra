@@ -63,7 +63,8 @@ def cartao_codex(ret, cs):
             "ultima_execucao_s": int(time.time() - ultima) if ultima else None,
             "cota": ({"usado_pct": cota["usado_pct"], "disponivel_pct": cota["disponivel_pct"], "ritmo_atual": cota["ritmo_atual"],
                       "ritmo_unidade": cota["ritmo_unidade"], "previsao_fim_pct": cota["previsao_fim_pct"], "estoura": cota["estoura"],
-                      "desatualizada": cota["desatualizada"]} if cota else None),
+                      "desatualizada": cota["desatualizada"], "leitura_velha": cota["leitura_velha"], "idade_leitura_s": cota["idade_leitura_s"],
+                      "parado_sem_consumo": cota["parado_sem_consumo"]} if cota else None),
             "tokens_24h": {k: sum(c["tokens"].get(k, 0) for c in sess) for k in ("i", "o", "cr")},
             "pts_cota_24h": round(sum(c["cota_pts"] for c in sess), 1)}
 
@@ -74,14 +75,7 @@ def visao():
     cs = db.cotas()
     ts = db.tarefas()
     contagem = {e: sum(1 for t in ts if t["estado"] == e) for e in db.ESTADOS}
-    alertas = []
-    alertas.extend(cotas_mod.alertas(cs))
-    for c in cs:
-        if c["restante"] < 40 and c["agente"] == "codex":
-            alertas.append("Codex abaixo de 40%% de sobra (%.0f%%): no máximo 1 por vez, tarefas pequenas." % c["restante"])
-    cx = len(ret.get("codex_processos", []))   # só processos de verdade: sessões lidas dos rollouts não contam como "rodando"
-    if cx > 1 and any(c["agente"] == "codex" and c["restante"] < 40 for c in cs):
-        alertas.append("%d Codex rodando com cota baixa." % cx)
+    alertas = cotas_mod.alertas(cs, len(ret.get("codex_processos", [])))   # uma faixa por IA, só risco real de estouro
     return {"codex": cartao_codex(ret, cs), "agentes": ag, "vivos": sum(1 for a in ag if a["vivo"]), "cotas": cs, "alertas": alertas,
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),

@@ -227,7 +227,8 @@ def previsao(agora=None, tab=None, planos=None):
             "janelas": [{"agente": c["agente"], "nome": cotas_mod.nome(c["agente"]), "usado_pct": c["usado_pct"], "disponivel_pct": c["disponivel_pct"],
                          "renova_em": c["renova_em"], "horas_ate_renovar": c["horas_ate_renovar"], "ritmo_atual": c["ritmo_atual"],
                          "ritmo_permitido": c["ritmo_permitido"], "ritmo_unidade": c["ritmo_unidade"], "previsao_fim_pct": c["previsao_fim_pct"],
-                         "estoura": c["estoura"], "desatualizada": c["desatualizada"]} for c in cs]}
+                         "estoura": c["estoura"], "desatualizada": c["desatualizada"], "origem": c["origem"], "confirmado_pct": c["confirmado_pct"],
+                         "idade_leitura_s": c["idade_leitura_s"], "leitura_velha": c["leitura_velha"]} for c in cs]}
     c = next((x for x in cs if x["agente"] == "codex"), None)
     if c:
         r24, rciclo, extra = ritmo_codex(agora.timestamp())

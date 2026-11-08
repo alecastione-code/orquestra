@@ -63,15 +63,38 @@ def nome(agente):
     return agente
 
 
-def alertas(cs=None):
-    """Alertas só pela previsão contra a janela; leitura velha pede atualização à IA."""
-    out = []
+CURTO = {"claude-5h": "janela de 5 h", "claude-semanal": "semanal", "codex": "semanal"}
+
+
+def curto(agente):
+    if agente in CURTO:
+        return CURTO[agente]
+    return "semanal · " + agente[len("claude-semanal-"):].capitalize() if agente.startswith("claude-semanal-") else agente
+
+
+def ia_de(agente):
+    return "Claude" if agente.startswith("claude") else "Codex" if agente == "codex" else agente
+
+
+def idade_texto(s):
+    s = int(s)
+    return "%d min" % max(s // 60, 0) if s < 3600 else "%d h %02d min" % (s // 3600, s % 3600 // 60)
+
+
+def alertas(cs=None, codex_procs=0):
+    """Faixa vermelha só para risco real de estouro, calculado sobre o uso ESTIMADO quando houver. Uma faixa por IA (alertas
+    repetidos do mesmo agente viram uma só). Leitura velha NÃO é alerta: vira etiqueta cinza no cartão."""
+    por_ia = {}
     for c in (cs if cs is not None else db.cotas()):
-        if c["desatualizada"]:
-            out.append("%s: cota desatualizada, peça à IA para informar." % nome(c["agente"]))
+        ia = ia_de(c["agente"])
+        partes = por_ia.setdefault(ia, [])
+        est = " (estimado)" if c.get("origem") == "estimado" else ""
         if c["estoura"]:
             if c["janela_h"] <= 24:
-                out.append("%s: no ritmo da última hora (%.1f pts/h) a janela chega a %d%% antes de renovar." % (nome(c["agente"]), c["ritmo_atual"], c["previsao_fim_pct"]))
+                partes.append("%s%s: no ritmo da última hora (%.1f pts/h) chega a %d%% antes de renovar" % (curto(c["agente"]), est, c["ritmo_atual"], c["previsao_fim_pct"]))
             else:
-                out.append("%s: no ritmo das últimas 24 h (%.1f pts/dia) a cota chega a %d%% antes de renovar." % (nome(c["agente"]), c["ritmo_atual"], c["previsao_fim_pct"]))
-    return out
+                partes.append("%s%s: no ritmo das últimas 24 h (%.1f pts/dia) chega a %d%% antes de renovar" % (curto(c["agente"]), est, c["ritmo_atual"], c["previsao_fim_pct"]))
+        if c["agente"] == "codex" and c["restante"] < 40:
+            extra = "; %d Codex rodando agora" % codex_procs if codex_procs > 1 else ""
+            partes.append("sobra %.0f%% (abaixo de 40%%: no máximo 1 por vez, tarefas pequenas%s)" % (c["restante"], extra))
+    return ["%s — %s." % (ia, " · ".join(p)) for ia, p in por_ia.items() if p]

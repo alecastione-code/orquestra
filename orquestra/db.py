@@ -322,12 +322,12 @@ def janela_do_nome(agente):
     return float(m.group(1)) if m else 168.0
 
 
-def cota_registrar(agente, usado, renova=None, fonte="manual", janela_h=None):
+def cota_registrar(agente, usado, renova=None, fonte="manual", janela_h=None, quando=None):
     usado = float(usado)
     if not 0 <= usado <= 100:
         raise ValueError("usado deve estar entre 0 e 100")
     renova = parse_instante(renova)
-    t = agora()
+    t = quando or agora()          # `quando`: hora real da leitura (ex.: a do rollout do Codex), não a da coleta
     janela_h = janela_h or janela_do_nome(agente)
     with conectar() as con:
         ult = con.execute("SELECT * FROM cotas WHERE agente=? ORDER BY id DESC LIMIT 1", (agente,)).fetchone()
@@ -361,8 +361,20 @@ def _ritmo_atual(con, ag, u, t, janela_h):
     return por_h if janela_h <= 24 else por_h * 24.0
 
 
+LIMITE_LEITURA_S = {"curta": 3600, "semanal": 21600}   # leitura mais velha que isto ganha a etiqueta cinza "lido há …"
+
+
+def _leituras_do_ciclo(con, ag, u):
+    rows = con.execute("SELECT usado_pct, lido_em, confirmado_em, id FROM cotas WHERE agente=? AND ABS(COALESCE(renova_em,0)-?)<120 ORDER BY id",
+                       (ag, u["renova_em"] or 0)).fetchall()
+    out = [(r["lido_em"], r["usado_pct"]) for r in rows[:-1]]
+    if rows:
+        out.append((rows[-1]["confirmado_em"] or rows[-1]["lido_em"], rows[-1]["usado_pct"]))
+    return out
+
+
 def cotas(agora_=None):
-    """Última leitura de cada IA/janela: usado, disponível, renova, ritmo atual × permitido, previsão de estouro e frescor."""
+    """Última leitura de cada IA/janela: confirmado × estimado, disponível, renova, ritmo atual × permitido, previsão de estouro."""
     t = agora_ or agora()
     saida = []
     with conectar() as con:
@@ -372,6 +384,24 @@ def cotas(agora_=None):
             jh = d.get("janela_h") or janela_do_nome(ag)
             d["janela_h"] = jh
             curta = jh <= 24
+            d["confirmado"] = d["confirmado_em"] or d["lido_em"]
+            d["confirmado_pct"] = d["usado_pct"]
+            d["origem"], d["resetou"], d["fator"] = "confirmado", False, None
+            ritmo_est = None
+            est = None
+            if ag.startswith("claude-"):                 # janelas do plano Claude: estimativa calibrada pelos transcripts
+                try:
+                    from . import estimativa
+                    est = estimativa.estimar(ag, _leituras_do_ciclo(con, ag, u), d["renova_em"], jh, t)
+                except Exception:
+                    est = None
+            if est:
+                d.update(usado_pct=est["estimado_pct"], renova_em=est["renova_efetiva"], origem=est["origem"], resetou=est["resetou"], fator=est["fator"])
+                ritmo_est = est["ritmo"]
+            elif d["renova_em"] and d["renova_em"] <= t:   # sem estimativa (ex.: Codex): a janela renovou, zera sozinha
+                per = jh * 3600.0
+                d["renova_em"] += (int((t - d["renova_em"]) // per) + 1) * per
+                d.update(usado_pct=0.0, origem="zerou na renovação", resetou=True)
             ini_dia = datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
             base = con.execute("SELECT usado_pct FROM cotas WHERE agente=? AND lido_em<? ORDER BY id DESC LIMIT 1", (ag, ini_dia)).fetchone()
             if not base:
@@ -383,10 +413,15 @@ def cotas(agora_=None):
             horas = (d["renova_em"] - t) / 3600.0 if d["renova_em"] and d["renova_em"] > t else None
             d["horas_ate_renovar"] = round(horas, 2) if horas is not None else None
             d["ritmo_unidade"] = "pts/h" if curta else "pts/dia"
-            at = _ritmo_atual(con, ag, d, t, jh)
-            if ag == "codex" and not curta:
-                ext = _ritmo_externo()
-                at = ext if ext is not None else at
+            if ritmo_est is not None:
+                at = ritmo_est
+            elif d["resetou"]:
+                at = 0.0
+            else:
+                at = _ritmo_atual(con, ag, d, t, jh)
+                if ag == "codex" and not curta:
+                    ext = _ritmo_externo()
+                    at = ext if ext is not None else at
             d["ritmo_atual"] = round(at, 1)
             if horas:
                 d["ritmo_permitido"] = round(d["restante"] / (horas if curta else horas / 24.0), 1)
@@ -395,8 +430,11 @@ def cotas(agora_=None):
                 d["ritmo_permitido"] = d["previsao_fim_pct"] = None
             d["estoura"] = bool(d["previsao_fim_pct"] is not None and d["previsao_fim_pct"] > 100)
             d["acima_ritmo"] = d["estoura"]          # o alerta só dispara pela previsão contra a janela
-            d["confirmado"] = d["confirmado_em"] or d["lido_em"]
-            d["desatualizada"] = (t - d["confirmado"]) > STALE_S
+            d["idade_leitura_s"] = int(t - d["confirmado"])
+            # leitura velha é só uma etiqueta cinza; o que é estimado nunca fica "desatualizado"
+            d["leitura_velha"] = d["idade_leitura_s"] > LIMITE_LEITURA_S["curta" if curta else "semanal"]
+            d["desatualizada"] = bool(d["leitura_velha"] and d["origem"] == "confirmado")
+            d["parado_sem_consumo"] = bool(ag == "codex" and d["idade_leitura_s"] > 1800)
             d["texto_ritmo"] = "ritmo %s %s (permitido %s), previsão %s%% ao renovar" % (
                 d["ritmo_atual"], d["ritmo_unidade"], d["ritmo_permitido"], d["previsao_fim_pct"])
             saida.append(d)

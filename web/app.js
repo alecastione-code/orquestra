@@ -47,16 +47,23 @@ function confirmar(titulo, texto) {
 // ---------- telas
 const NOME_COTA = (a) => a === "claude-5h" ? "Claude · janela de 5 h" : a === "claude-semanal" ? "Claude · semanal (todos os modelos)" : a.startsWith("claude-semanal-") ? "Claude · semanal · " + a.slice(15).replace(/^./, (x) => x.toUpperCase()) : a === "codex" ? "Codex · semanal" : a;
 function quando(t) { return t ? new Date(t * 1000).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—"; }
+function idadeTxt(seg) { return seg < 3600 ? Math.max(Math.round(seg / 60), 0) + " min" : Math.floor(seg / 3600) + " h " + String(Math.floor((seg % 3600) / 60)).padStart(2, "0") + " min"; }
+function horaTxt(t) { return t ? new Date(t * 1000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : "—"; }
 function cotaCard(c) {
-  const est = c.estoura, curta = c.janela_h <= 24;
+  const est = c.estoura, curta = c.janela_h <= 24, estimado = c.origem === "estimado";
+  // "15% confirmado há 3 min" ou "≈ 22% estimado (confirmado 15% às 23:20)"; zerou sozinho na renovação também é estimativa
+  const leitura = c.origem === "zerou na renovação" ? "≈ 0% (a janela renovou; recomeçou a contar)"
+    : estimado ? "≈ " + Math.round(c.usado_pct) + "% estimado (confirmado " + c.confirmado_pct + "% às " + horaTxt(c.confirmado) + (c.resetou ? "; a janela renovou" : "") + ")"
+    : Math.round(c.usado_pct) + "% confirmado há " + idadeTxt(c.idade_leitura_s);
   return h("div", { class: "cota" },
     h("div", { class: "linha" }, h("div", {}, h("b", {}, NOME_COTA(c.agente)), h("br"),
       h("small", {}, "renova " + quando(c.renova_em) + (c.horas_ate_renovar != null ? " · em " + (c.horas_ate_renovar < 48 ? c.horas_ate_renovar.toFixed(1) + " h" : (c.horas_ate_renovar / 24).toFixed(1) + " dias") : ""))),
-      h("big", {}, Math.round(c.usado_pct) + "%")),
+      h("big", {}, (estimado || c.resetou ? "≈" : "") + Math.round(c.usado_pct) + "%")),
     h("div", { class: "barra" + (est ? " alta" : "") }, h("div", { style: "width:" + Math.min(100, c.usado_pct) + "%" })),
-    h("small", {}, "usado " + c.usado_pct + "% · disponível " + c.disponivel_pct + "% · ritmo " + c.ritmo_atual + " " + c.ritmo_unidade + " (permitido " + (c.ritmo_permitido != null ? c.ritmo_permitido : "—") + ") · previsão " + (c.previsao_fim_pct != null ? c.previsao_fim_pct + "% ao renovar" : "—")),
-    est ? h("div", { class: "alerta", style: "margin-top:10px" }, "Vai estourar antes de renovar" + (curta ? " (ritmo da última hora)" : " (ritmo das últimas 24 h)") + " — só nível 0–1 e urgentes.") : null,
-    c.desatualizada ? h("div", { class: "alerta", style: "margin-top:10px;background:rgba(245,197,66,.12);border-color:rgba(245,197,66,.4);color:#f5e3a0" }, "Desatualizada (última confirmação " + quando(c.confirmado) + "): peça à IA para informar.") : null);
+    h("small", {}, leitura + " · disponível " + c.disponivel_pct + "% · ritmo " + c.ritmo_atual + " " + c.ritmo_unidade + " (permitido " + (c.ritmo_permitido != null ? c.ritmo_permitido : "—") + ") · previsão " + (c.previsao_fim_pct != null ? c.previsao_fim_pct + "% ao renovar" : "—")),
+    c.parado_sem_consumo ? h("small", { class: "etq" }, "parado, sem consumo desde " + horaTxt(c.confirmado)) : null,
+    c.leitura_velha && !estimado ? h("small", { class: "etq" }, "lido há " + idadeTxt(c.idade_leitura_s)) : null,    // etiqueta cinza discreta, não alerta
+    est ? h("div", { class: "alerta", style: "margin-top:10px" }, "Vai estourar antes de renovar" + (estimado ? " (estimado)" : "") + (curta ? " — ritmo da última hora" : " — ritmo das últimas 24 h") + " · só nível 0–1 e urgentes.") : null);
 }
 function agenteLinha(a) {
   const rot = { orquestrador: "Orquestrador", claude: "Sessão Claude", codex: "Codex" }[a.tipo];
@@ -73,7 +80,7 @@ function cartaoCodex(x) {
   return h("section", { class: "card c7" }, h("h2", {}, "Codex", h("em", {}, rodando ? x.rodando + " rodando" : "parado")),
     h("p", { class: "ef", style: "font-size:15px" }, h("strong", {}, rodando ? "Rodando agora" : "Parado"), " · " + quanto +
       (c ? " · cota " + Math.round(c.usado_pct) + "% (ritmo " + c.ritmo_atual + " " + c.ritmo_unidade + ", previsão " + (c.previsao_fim_pct != null ? c.previsao_fim_pct + "%" : "—") + " ao renovar" + (c.estoura ? " ⚠" : "") + ")" : " · cota sem leitura")),
-    h("p", { class: "ef" }, x.sessoes_24h + " sessão(ões) nas últimas 24 h · " + mi(x.tokens_24h.i + x.tokens_24h.o) + " tokens (sem cache) · " + x.pts_cota_24h + " pts da cota semanal" + (c && c.desatualizada ? " · cota desatualizada" : "")));
+    h("p", { class: "ef" }, x.sessoes_24h + " sessão(ões) nas últimas 24 h · " + mi(x.tokens_24h.i + x.tokens_24h.o) + " tokens (sem cache) · " + x.pts_cota_24h + " pts da cota semanal" + (c && c.leitura_velha ? " · lido há " + idadeTxt(c.idade_leitura_s) : "")));
 }
 function telaVisao() {
   const d = V, c = d.tarefas_contagem;
@@ -287,7 +294,7 @@ function telaCustos() {
     h("section", { class: "card c7" }, h("h2", {}, "Por dia"), barrasDia(d.por_dia)),
     h("section", { class: "card c5" }, h("h2", {}, "Janelas das IAs (informadas por elas)"),
       h("p", { class: "ef" }, h("strong", {}, "Claude: "), "R$ " + pv.claude.gasto_mes_equivalente_api.toLocaleString("pt-BR", { minimumFractionDigits: 2 }) + " no mês, equivalente a preço de API (não é limite nem cobrança)."),
-      pv.janelas.length ? pv.janelas.map((j) => h("p", { class: "ef", style: j.estoura ? "color:#ffb4b4" : "" }, h("strong", {}, j.nome + ": "), j.usado_pct + "% usado · " + j.disponivel_pct + "% disponível · ritmo " + j.ritmo_atual + " " + j.ritmo_unidade + " (permitido " + (j.ritmo_permitido != null ? j.ritmo_permitido : "—") + ") → " + (j.previsao_fim_pct != null ? j.previsao_fim_pct + "%" : "—") + " ao renovar" + (j.estoura ? " ⚠" : "") + (j.desatualizada ? " · desatualizada, peça à IA para informar" : "")))
+      pv.janelas.length ? pv.janelas.map((j) => h("p", { class: "ef", style: j.estoura ? "color:#ffb4b4" : "" }, h("strong", {}, j.nome + ": "), (j.origem === "estimado" ? "≈ " + j.usado_pct + "% estimado (confirmado " + j.confirmado_pct + "%)" : j.usado_pct + "% " + (j.origem === "confirmado" ? "confirmado" : j.origem)) + " · " + j.disponivel_pct + "% disponível · ritmo " + j.ritmo_atual + " " + j.ritmo_unidade + " (permitido " + (j.ritmo_permitido != null ? j.ritmo_permitido : "—") + ") → " + (j.previsao_fim_pct != null ? j.previsao_fim_pct + "%" : "—") + " ao renovar" + (j.estoura ? " ⚠" : "") + (j.leitura_velha && j.origem === "confirmado" ? " · lido há " + idadeTxt(j.idade_leitura_s) : "")))
         : h("p", { class: "vazio" }, "Nenhuma janela informada ainda.")),
     h("section", { class: "card c7" }, h("h2", {}, "Por " + d.por),
       h("div", { class: "tok", style: "grid-template-columns:1fr auto auto auto auto" }, ["", "R$", "entrada", "saída", "cache leit./esc."].map((x) => h("span", {}, x)),
