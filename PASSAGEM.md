@@ -15,9 +15,10 @@ v1/v2, cotas estimadas, v3 (tarefa por executor, custo por papel, Esperando voc�
       - >30 min no 1º estado sem sessão nova: "<chat> não passou a vez; abra o chat e clique no card" com link para o chat (único caso que pede o dono).
    b) "N gate(s) falhando" é alarme falso (runs de PR fora da vez #285/#286/#287: release-gate recusa com "exige a suíte completa: rotule o PR com fila:vez"). `sellerturbo.gates_falhos`: contar só quando Release tests 1/2 ou 2/2 falharam (conclusion failure) ou o run é de PR com rótulo fila:vez; ignorar cancelled e as recusas "exige a suíte completa".
    c) Testes dos 3 estados e do filtro de gates; instalar; commit; reportar.
-2. Aguardar resposta do Orquestrador do painel sobre quem arquiva (o Orquestra só lista `arquivar` e registra com `orq arquivada`); o quadro de trabalhos (commit 2d88068) já corrigiu PR por ramo/`gh pr create`, etapas pela fonte, sem proteção por modelo e regra de terminado por repositório.
-3. Conferir `orq ponte` contra o painel real quando o PR qa/orquestra-whatsapp estiver no ar e o token estiver no Keychain (serviço orquestra-ponte).
-4. Markdown cru nas "últimas frases" (** e [](...)) na Visão: limpar na exibição.
-5. Diálogos do app Swift e a Visão nunca foram vistos na tela real (Mac com tela apagada).
+2. PEDIDO DO DONO (08/11 03:30, via `local_c0d2098c…`): o arquivamento virou função do Orquestra. Tarefa agendada `orquestra-arquivador` (a cada 30 min; `~/.claude/scheduled-tasks/orquestra-arquivador/SKILL.md`) lê `arquivar` do `orq status --json`, chama archive_session, roda `orq arquivada` e arquiva a própria rodada. Para o Orquestra: (a) cartão "Arquivador" no painel: última rodada (hora), arquivadas, puladas com motivo, próxima rodada, alerta se >70 min sem rodada; subcomando `orq arquivador-erro "<linha>"` (a tarefa chama quando o status falha); (b) sessões das rodadas do arquivador (título da tarefa) não entram no quadro nem em "Esperando você"; (c) medir e mostrar no painel o tempo do `orq status --json` (meta < 1 s); toda rodada da skill auto-melhoria deve ler o log de arquivadas/puladas, o tempo do status e os falsos "esperando dono" e propor ajustes de regra. Testar, commitar e responder ao `local_c0d2098c…`.
+3. Aguardar resposta do Orquestrador do painel sobre quem arquiva (o Orquestra só lista `arquivar` e registra com `orq arquivada`); o quadro de trabalhos (commit 2d88068) já corrigiu PR por ramo/`gh pr create`, etapas pela fonte, sem proteção por modelo e regra de terminado por repositório.
+4. Conferir `orq ponte` contra o painel real quando o PR qa/orquestra-whatsapp estiver no ar e o token estiver no Keychain (serviço orquestra-ponte).
+5. Markdown cru nas "últimas frases" (** e [](...)) na Visão: limpar na exibição.
+6. Diálogos do app Swift e a Visão nunca foram vistos na tela real (Mac com tela apagada).
 
 Diário/registro: git log do repo; relatórios nas mensagens para Ferramentas.
