@@ -61,6 +61,23 @@ launchctl bootout "gui/$(id -u)/com.orquestra.servidor" 2>/dev/null || true
 for i in 1 2 3 4 5 6 7 8; do launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null && break; sleep 1; done
 launchctl kickstart -k "gui/$(id -u)/com.orquestra.servidor"
 
+echo "→ LaunchAgent com.orquestra.ponte (a cada 5 min; sem token no Keychain não faz nada)"
+PONTE="$HOME/Library/LaunchAgents/com.orquestra.ponte.plist"
+cat > "$PONTE" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.orquestra.ponte</string>
+<key>ProgramArguments</key><array><string>$RUN/bin/orq</string><string>ponte</string></array>
+<key>StartInterval</key><integer>300</integer>
+<key>RunAtLoad</key><true/>
+<key>StandardErrorPath</key><string>$CASA/logs/ponte.log</string>
+</dict></plist>
+PL
+launchctl bootout "gui/$(id -u)/com.orquestra.ponte" 2>/dev/null || true
+sleep 1
+launchctl bootstrap "gui/$(id -u)" "$PONTE" 2>/dev/null || true
+
 for i in 1 2 3 4 5 6 7 8; do curl -fs http://127.0.0.1:4747/api/visao >/dev/null && break; sleep 1; done
 curl -fs http://127.0.0.1:4747/api/visao >/dev/null && echo "✓ servidor no ar em http://127.0.0.1:4747" || echo "✗ servidor não respondeu (veja $CASA/logs/servidor.log)"
 echo "✓ app: $APP   ·   orq: $HOME/.local/bin/orq (garanta ~/.local/bin no PATH)"

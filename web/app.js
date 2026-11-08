@@ -97,7 +97,12 @@ function esperandoCard(ws) {
 }
 function contextoFaixas(cs) {
   if (!cs || !cs.length) return null;
-  return h("div", { class: "c12" }, cs.map((c) => h("div", { class: "alerta " + (c.nivel === "amarelo" ? "amarela" : "") }, c.texto)));
+  const copiar = async (c, ev) => {
+    try { const r = await api("/api/passagem?id=" + encodeURIComponent(c.sessao)); await navigator.clipboard.writeText(r.texto); ev.target.textContent = "Passagem copiada ✓"; }
+    catch (e) { alert("Não consegui copiar a passagem: " + e.message); }
+  };
+  return h("div", { class: "c12" }, cs.map((c) => h("div", { class: "alerta " + (c.nivel === "amarelo" ? "amarela" : "") }, c.texto,
+    h("button", { class: "sec", style: "margin-left:10px;padding:3px 12px;font-size:12px", onclick: (ev) => copiar(c, ev) }, "Copiar passagem"))));
 }
 function irPara(destino) { const b = document.querySelector('#abas button[data-aba="' + destino + '"]'); if (b) b.click(); }
 function pendencias(d) {

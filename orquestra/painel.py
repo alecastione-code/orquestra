@@ -31,6 +31,25 @@ def alertas_contexto(itens):
     return sorted(out, key=lambda a: -a["contexto"])
 
 
+def passagem(itens, sessao):
+    """Texto para colar numa sessão nova: de onde continuar. Só o que o painel sabe (título, pasta, etapa, tarefas abertas)."""
+    i = next((x for x in itens if x.get("id") == sessao), None)
+    if not i:
+        raise KeyError("sessão %s não encontrada" % sessao)
+    abertas = [t for t in db.tarefas() if t["estado"] in ("pega", "nova", "aguardando", "bloqueada") and not t.get("auto")][:8]
+    L = ["PASSAGEM de sessão — continue de onde a anterior parou.", "",
+         "Sessão anterior: %s (id %s, %s)" % (i["nome"], (i.get("id_completo") or sessao)[:36], i.get("modelo", "?")),
+         "Projeto/pasta: %s" % (i.get("detalhe") or "—"),
+         "Contexto anterior: %s tokens (grande demais; por isso a passagem)." % (_mil(i["contexto"]) if i.get("contexto") else "?"),
+         "Última ação: %s" % (i.get("ultima_frase") or i.get("etapa") or "—"), ""]
+    if abertas:
+        L.append("Tarefas abertas no quadro:")
+        L += ["- #%d [%s] %s" % (t["id"], t["estado"], t["titulo"]) for t in abertas]
+        L.append("")
+    L += ["Antes de agir: leia o diário/CLAUDE.md do projeto, confira `git status` e o quadro (`orq fila`), e confirme comigo o que já está feito."]
+    return "\n".join(L)
+
+
 def esperando(itens):
     """Sessões em ESPERANDO_DONO, da mais velha (parada há mais tempo) para a mais nova. Some sozinha quando a sessão volta a rodar."""
     ws = [i for i in _sessoes_claude(itens) if i.get("estado") == "esperando_dono"]

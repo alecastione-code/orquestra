@@ -104,6 +104,7 @@ def montar():
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     ex = s.add_parser("executores"); ex.add_argument("--json", action="store_true"); ex.add_argument("--limite", type=int, default=15)
+    s.add_parser("ponte").add_argument("--json", action="store_true")
     rd = s.add_parser("resumo-dia"); rd.add_argument("--json", action="store_true")
     es = s.add_parser("esperando"); es.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
@@ -292,6 +293,18 @@ def main(argv=None, out=None):
                 for r in db.placar_executores(_t.time() - 7 * 86400):
                     P("executores (7 d) %-22s %-28s %3d tarefas · %d feitas · %d bloqueadas · %d rodando · ≈ R$ %.2f" % (
                         r["modelo"] or "?", r["executor"] or "—", r["total"], r["feitas"] or 0, r["bloqueadas"] or 0, r["rodando"] or 0, r["brl"] or 0))
+        elif a.cmd == "ponte":
+            from . import ponte
+            r = ponte.sincronizar()
+            if r is None:
+                return 0                      # sem token no Keychain: não faz nada e sai calado
+            if a.json:
+                P(json.dumps(r, ensure_ascii=False))
+            elif r["erro"]:
+                print("orq ponte: %s" % r["erro"], file=sys.stderr)
+                return 1
+            else:
+                P("ponte: foto enviada, %d comando(s) aplicado(s)" % r["comandos"])
         elif a.cmd == "executores":
             from . import executores
             r = executores.sincronizar()
