@@ -1,4 +1,5 @@
 """Ao vivo: processo, CPU, memória, energia, etapa e estado (ativa/travada/pausada/…) de cada tarefa. Sem privilégio de administrador."""
+import glob
 import json
 import os
 import re
@@ -7,7 +8,7 @@ import threading
 import time
 from collections import deque
 
-from . import coletores, db
+from . import config, coletores, db
 
 ATIVA_CPU = 1.0          # % acima disso = ativa
 LOG_ATIVO = 120          # log mudou há menos de 2 min = ativa
@@ -68,6 +69,21 @@ def energia_top(pids=None, timeout=12):
         if m:
             mapa[int(m[1])] = float(m[2])
     return mapa or None
+
+
+def _fora_do_quadro():
+    """cliSessionId das sessões do app que não são trabalho vivo: arquivadas e rodadas do arquivador. A rodada termina
+    em archive_session("self") sem resultado no transcript, e sem isso o cartão virava "Travada" por até 2 h."""
+    fora = set()
+    for p in glob.glob(os.path.join(config.sessoes_app(), "*", "*", "local_*.json")):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("cliSessionId") and (d.get("isArchived") or d.get("scheduledTaskId") == "orquestra-arquivador"):
+            fora.add(d["cliSessionId"])
+    return fora
 
 
 # ------------------------------------------------------------ classificação
@@ -256,9 +272,10 @@ class Amostrador:
             itens.append(it)
 
         # --- sessões Claude (transcript; sem PID conhecido)
+        fora = _fora_do_quadro()
         for s in (sessoes if sessoes is not None else coletores.retrato().get("claude_sessoes", [])):
             arq = s.get("arquivo")
-            if not arq or not os.path.exists(arq):
+            if not arq or not os.path.exists(arq) or s.get("id_completo") in fora:
                 continue
             idade = int(agora - os.path.getmtime(arq))
             e = etapa_claude(arq)

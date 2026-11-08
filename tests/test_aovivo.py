@@ -149,3 +149,28 @@ class TestAmostrador(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSessaoArquivada(Base):
+    """Sessão arquivada no app não vira cartão: a rodada do arquivador termina em archive_session("self") sem resultado
+    e a Queima Neem parou numa ferramenta; ambas apareciam "Travada" por até 2 h (08/11)."""
+
+    def _sessao(self, cli, app=None):
+        linha = json.dumps({"message": {"role": "assistant", "stop_reason": "tool_use", "content": [
+            {"type": "tool_use", "id": "t1", "name": "mcp__ccd_session_mgmt__archive_session", "input": {}}]}})
+        arq = self.escreve("claude/projects/p/%s.jsonl" % cli, linha + "\n")
+        antigo = time.time() - 30 * 60
+        os.utime(arq, (antigo, antigo))
+        if app is not None:
+            self.escreve("app/a/b/local_%s.json" % cli[:6], json.dumps(dict(app, cliSessionId=cli)))
+        return {"id": cli[:8], "titulo": cli, "projeto": "p", "arquivo": arq, "id_completo": cli, "modelo": "claude-opus-5-5", "nivel": 3}
+
+    def test_arquivada_e_rodada_do_arquivador_ficam_fora_e_viva_continua(self):
+        sessoes = [self._sessao("aaaaaaaa-arquivada", {"isArchived": True}),
+                   self._sessao("bbbbbbbb-arquivador", {"isArchived": False, "scheduledTaskId": "orquestra-arquivador"}),
+                   self._sessao("cccccccc-viva", {"isArchived": False}),
+                   self._sessao("dddddddd-sem-app")]
+        r = aovivo.Amostrador().amostrar("", sessoes=sessoes, buscar_energia=False)
+        ids = sorted(i["id_completo"] for i in r["itens"] if i.get("id_completo"))
+        self.assertEqual(ids, ["cccccccc-viva", "dddddddd-sem-app"])
+        self.assertTrue(all(i["estado"] == "travada" for i in r["itens"]))
