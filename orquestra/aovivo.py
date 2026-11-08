@@ -305,7 +305,10 @@ class Amostrador:
         for chave, ult in list(self.vistos.items()):
             if chave not in vivos and chave not in self.finalizados and not chave.startswith("claude:"):
                 cod = _codigo_saida(ult.get("log"))
-                tarefa = db.tarefa(ult["tarefa_id"]) if ult.get("tarefa_id") else None
+                try:
+                    tarefa = db.tarefa(ult["tarefa_id"]) if ult.get("tarefa_id") else None
+                except KeyError:           # a tarefa foi removida/trocada de banco: não derruba a visão inteira
+                    tarefa = None
                 if tarefa and tarefa["estado"] in ("feita", "aguardando") and cod is None:
                     cod = 0
                 estado, motivo = classificar(False, 0, None, "", "", False, cod)

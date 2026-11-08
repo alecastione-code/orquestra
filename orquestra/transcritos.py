@@ -14,6 +14,7 @@ PERGUNTA = re.compile(r"\b(e a[ií]|eai|como t[aá]|como est[aá]|j[aá] termino
 RE_SKILL_PATH = re.compile(r"/skills/([^/]+)/(SKILL\.md|references/.+|scripts/.+)$")
 RE_CMD = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
 BYTES_POR_TOKEN = 3.5
+VERSAO_CLAUDE = 2  # 2: guarda baldes de 10 min por modelo para estimar o uso das janelas do plano
 VERSAO_CODEX = 4   # 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
 
 
@@ -69,7 +70,11 @@ def analisar_claude(caminho):
                 u = m.get("usage") if isinstance(m.get("usage"), dict) else None
                 mid = m.get("id") or o.get("uuid")
                 if u and m.get("model") and not str(m["model"]).startswith("<"):
-                    reg = {"modelo": m["model"], "dia": dia, "i": int(u.get("input_tokens") or 0), "o": int(u.get("output_tokens") or 0),
+                    try:
+                        ts_ep = datetime.fromisoformat(str(o.get("timestamp")).replace("Z", "+00:00")).timestamp()
+                    except ValueError:
+                        ts_ep = os.path.getmtime(caminho)
+                    reg = {"ts": ts_ep, "modelo": m["model"], "dia": dia, "i": int(u.get("input_tokens") or 0), "o": int(u.get("output_tokens") or 0),
                            "cr": int(u.get("cache_read_input_tokens") or 0), "cw": int(u.get("cache_creation_input_tokens") or 0)}
                     if mid in ids:
                         recs[ids[mid]][1] = reg  # streaming repete a mensagem: vale a última
@@ -103,7 +108,7 @@ def analisar_claude(caminho):
 
 
 def _consolidar(caminho, cwd, recs, perguntas):
-    dias, skills_ev, atual, lidos = {}, [], None, {}
+    dias, skills_ev, atual, lidos, baldes = {}, [], None, {}, {}
     for r in recs:
         if r[0] == "asst":
             g = r[1]
@@ -111,6 +116,9 @@ def _consolidar(caminho, cwd, recs, perguntas):
             d["n"] += 1
             for k in ("i", "o", "cr", "cw"):
                 d[k] += g[k]
+            b = baldes.setdefault("%d|%s" % (int(g["ts"] // 600) * 600, g["modelo"]), [0, 0, 0, 0])
+            for n_, k in enumerate(("i", "o", "cr", "cw")):
+                b[n_] += g[k]
             if atual:
                 a = atual["g"].setdefault(g["modelo"], {"i": 0, "o": 0, "cr": 0, "cw": 0})
                 for k in ("i", "o", "cr", "cw"):
@@ -144,7 +152,7 @@ def _consolidar(caminho, cwd, recs, perguntas):
     for d in dias.values():
         for m, v in d.items():
             modelos[m] = modelos.get(m, 0) + v["o"]
-    return {"sessao": os.path.splitext(os.path.basename(caminho))[0], "subagente": "/subagents/" in caminho,
+    return {"v": VERSAO_CLAUDE, "baldes": baldes, "sessao": os.path.splitext(os.path.basename(caminho))[0], "subagente": "/subagents/" in caminho,
             "cwd": cwd or "", "projeto": os.path.basename((cwd or "").rstrip("/")) or os.path.basename(os.path.dirname(caminho)),
             "modelo": max(modelos, key=modelos.get) if modelos else "?", "dias": dias, "skills": skills_ev,
             "repetidos": repetidos, "perguntas": perguntas}
@@ -211,6 +219,11 @@ def analisar_codex(caminho):
 
 
 # ------------------------------------------------------------------ cache e varredura
+def _versao_ok(fonte, dados):
+    v = VERSAO_CODEX if fonte == "codex" else VERSAO_CLAUDE
+    return '"v": %d' % v in dados[:60]
+
+
 def _cache(con, caminho):
     return con.execute("SELECT mtime,tam,dados FROM analise_transcript WHERE arquivo=?", (caminho,)).fetchone()
 
@@ -232,7 +245,7 @@ def atualizar(dias=35, maximo=None):
                 continue
             total += 1
             c = _cache(con, p)
-            if c and c[0] == st.st_mtime and c[1] == st.st_size and (fonte != "codex" or '"v": %d' % VERSAO_CODEX in c[2][:60]):
+            if c and c[0] == st.st_mtime and c[1] == st.st_size and _versao_ok(fonte, c[2]):
                 continue
             if maximo is not None and n >= maximo:
                 continue
@@ -257,7 +270,7 @@ def dados_arquivo(caminho, fonte="codex"):
     st = os.stat(caminho)
     with db.conectar() as con:
         c = _cache(con, caminho)
-        if c and c[0] == st.st_mtime and c[1] == st.st_size and (fonte != "codex" or '"v": %d' % VERSAO_CODEX in c[2][:60]):
+        if c and c[0] == st.st_mtime and c[1] == st.st_size and _versao_ok(fonte, c[2]):
             return json.loads(c[2])
         d = analisar_claude(caminho) if fonte == "claude" else analisar_codex(caminho)
         con.execute("INSERT OR REPLACE INTO analise_transcript(arquivo,fonte,mtime,tam,dados) VALUES (?,?,?,?,?)",

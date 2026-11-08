@@ -362,7 +362,7 @@ async function carregar() {
     if (aba === "projetos") cachePrj = await api("/api/projetos");
     if (aba === "skills") cacheSkills = await api("/api/skills");
     desenhar();
-  } catch (e) { $("#pulso").classList.add("off"); $("#pulso span").textContent = "sem conexão com o servidor"; }
+  } catch (e) { console.error("falha ao atualizar o painel:", e); $("#pulso").classList.add("off"); $("#pulso span").textContent = "sem conexão com o servidor"; }
 }
 $("#abas").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;

@@ -21,6 +21,9 @@ class Base(unittest.TestCase):
         }
         self._antigo = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
+        from orquestra import aovivo, coletores
+        aovivo.AMOSTRADOR.__init__()                     # o amostrador é um singleton: nada de estado de outro teste
+        coletores._ultimo.update(quando=0, dados={})
         for d in ("codex", "claude/skills", "logs"):
             os.makedirs(os.path.join(self.tmp, d))
 

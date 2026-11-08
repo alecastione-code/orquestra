@@ -128,6 +128,16 @@ class TestAmostrador(Base):
         self.assertTrue(r["itens"][0]["eta_texto"].startswith("em ~") or r["itens"][0]["eta_texto"] == "passou da média")
         self.assertEqual(r["itens"][0]["tarefa_id"], t)
 
+    def test_tarefa_que_sumiu_do_banco_nao_derruba_a_coleta(self):
+        am = aovivo.Amostrador()
+        self.escreve("logs/T9.log", "exec\nls\n\nT9 exit 0\n")
+        t = db.tarefa_nova("x"); db.tarefa_pegar(t, "T9")
+        am.amostrar(PS % "30.0", sessoes=[], buscar_energia=False)
+        with db.conectar() as con:
+            con.execute("DELETE FROM tarefas")
+        r = am.amostrar("", sessoes=[], buscar_energia=False)       # o processo sumiu e a tarefa também
+        self.assertEqual(r["itens"][0]["estado"], "terminou")
+
     def test_tarefa_pausada_pelo_agente(self):
         t = db.tarefa_nova("x")
         db.tarefa_pegar(t, "T9")
