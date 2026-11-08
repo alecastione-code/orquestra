@@ -13,7 +13,8 @@ from urllib.parse import urlparse
 from . import aovivo, custos, db, melhorias
 from .segredos import ocultar
 
-BASE = "https://painel-ecommerce-production.up.railway.app"
+# Endereço do painel: ORQUESTRA_PONTE_URL ou o arquivo `ponte_url.txt` na casa do Orquestra (fora do repositório).
+ARQ_URL = "ponte_url.txt"
 LIMITE_FOTO = 60_000     # o servidor aceita até 64 KB
 TIMEOUT = 15
 
@@ -33,7 +34,17 @@ def token():
 
 
 def base_url():
-    b = os.environ.get("ORQUESTRA_PONTE_URL", BASE).rstrip("/")
+    b = os.environ.get("ORQUESTRA_PONTE_URL") or ""
+    if not b:
+        try:
+            from . import config
+            with open(os.path.join(config.casa_orquestra(), ARQ_URL)) as f:
+                b = f.read().strip()
+        except OSError:
+            b = ""
+    if not b:
+        raise ValueError("sem endereço da ponte: defina ORQUESTRA_PONTE_URL ou ponte_url.txt na casa do Orquestra")
+    b = b.rstrip("/")
     u = urlparse(b)
     if u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost"):
         raise ValueError("a ponte só fala https (ou localhost nos testes)")
