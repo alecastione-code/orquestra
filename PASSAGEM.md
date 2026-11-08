@@ -4,13 +4,13 @@ Papel: construir e manter o Orquestra (Python 3.9 stdlib, painel web em 127.0.0.
 Reporta ao chat-mãe Ferramentas (`local_6da0d1c8…`, arquivada — repassar via Ferramentas (continuação) `local_700be089…`) e ao Orquestrador do painel Seller Turbo (`local_c0d2098c…`).
 Regras: só stdlib; commits com `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; testes isolados (tests/base.py); instalar com `bash scripts/instalar.sh`; capturas por Chrome headless (tela do Mac apagada); nunca ler credencial/keychain/token do dono.
 
-## Pronto (último commit: ver git log, 248 testes)
+## Pronto (último commit: ver git log, 250 testes)
 v1/v2, cotas estimadas, v3 (tarefa por executor, custo por papel, Esperando você, resumo do dia, WKUIDelegate alert/prompt), `orq ponte` (WhatsApp; token só no Keychain), quadro de trabalhos (`orq status --json`, /api/status, status.json, Concluídos hoje).
 08/11: aviso de passagem em 3 estados (criando / passou / não passou; `trabalhos.passagens`, sem botão de copiar nem /api/passagem); quem passou a vez entra em `arquivar` (motivo "passou a vez para <nova>", só depois do 1º turno da nova; detecção por spawnedFrom ou 1º prompt "Leia …PASSAGEM…" de pasta onde a velha trabalhou — cwd/originCwd/writtenRepositories; só fixada, turno rodando ou filha viva seguram) e sai de "Esperando você"; gate "fora da vez" (falha só do release-gate sem rótulo fila:vez não conta); cartão Arquivador (última/próxima rodada, arquivadas, puladas, atraso > 70 min, `orq arquivador-erro`, tempo do `orq status --json`); rodadas do arquivador fora do quadro; deploys numa consulta GraphQL (status 11,7 s → 0,6–0,8 s); skill auto-melhoria lê o cartão (item 7); `ocultar` tira markdown cru (**, `, [texto](url)) das frases exibidas.
 
 ## Pendente (em ordem)
 1. Trava de filha viva: nenhuma sessão entra em `arquivar` enquanto tiver filha não arquivada e sem `lineageDetached` (o detach_session marca `lineageDetached: true`; `spawnedFrom` fica). Quem arquiva: a tarefa `orquestra-arquivador`. "Seller Turbo continuação" está com estrela no app (isStarred) — o Orquestra não trata estrela como fixada; se o app recusar, decidir se estrela = fixada.
-2. Conferir `orq ponte` contra o painel real quando o PR #287 qa/orquestra-whatsapp estiver no ar (08/11 03:50: ainda OPEN) e o token estiver no Keychain (serviço orquestra-ponte).
+2. `orq ponte` aprovado pelo Ferramentas (id da fila ≤ 40, renovaEm "" e usadoPct numérico). Conferir contra o painel real quando o PR #287 qa/orquestra-whatsapp estiver no ar (08/11 03:50: ainda OPEN) e o token estiver no Keychain (serviço orquestra-ponte).
 3. Diálogos do app Swift e a Visão nunca foram vistos na tela real (Mac com tela apagada).
 
 Diário/registro: git log do repo; relatórios nas mensagens para Ferramentas.

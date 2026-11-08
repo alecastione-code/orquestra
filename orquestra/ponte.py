@@ -51,14 +51,14 @@ def foto(agora=None):
     for i in aovivo.fotografia()["itens"]:
         if i["estado"] in ("terminou",):
             continue
-        fila.append({"id": str(i["id"])[:60], "nome": ocultar(i.get("titulo") or i["nome"], 140), "executor": {"orquestrador": "Orquestrador", "claude": "Claude", "codex": "Codex", "agente": "Agente"}.get(i["tipo"], i["tipo"]),
+        fila.append({"id": str(i["id"])[:40], "nome": ocultar(i.get("titulo") or i["nome"], 140), "executor": {"orquestrador": "Orquestrador", "claude": "Claude", "codex": "Codex", "agente": "Agente"}.get(i["tipo"], i["tipo"]),
                      "modelo": str(i.get("modelo") or "?")[:40], "estado": i["estado"], "etapa": ocultar(i.get("etapa_agente") or i.get("etapa") or "", 140)})
     rel = custos.relatorio("dia", "modelo")
     cs = db.cotas()
     ml = melhorias.lista("sugerida")
     corpo = {"geradoEm": _iso(agora), "fila": fila[:40],
              "custosDia": {"totalBRL": rel["total_brl"], "porModelo": [{"modelo": a["chave"], "brl": a["brl"]} for a in rel["agrupado"][:8]], "economiaBRL": rel["economia_vs_orquestrador"]},
-             "cotas": [{"agente": c["agente"], "usadoPct": c["usado_pct"], "renovaEm": _iso(c["renova_em"])} for c in cs],
+             "cotas": [{"agente": c["agente"], "usadoPct": float(c["usado_pct"] or 0), "renovaEm": _iso(c["renova_em"]) or ""} for c in cs],
              "melhorias": [{"id": m["id"], "titulo": ocultar(m["problema"], 140), "risco": m["risco"] or "?", "estado": m["estado"]} for m in ml[:20]]}
     while len(json.dumps(corpo, ensure_ascii=False).encode()) > LIMITE_FOTO and corpo["fila"]:
         corpo["fila"].pop()

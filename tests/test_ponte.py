@@ -75,6 +75,20 @@ class TestPonte(Base):
         self.assertLessEqual(len(json.dumps(f).encode()), 64 * 1024)
         self.assertEqual(Falso.estado["auth"], ["Bearer tk-certo"])
 
+    def test_id_da_fila_cabe_nos_40_do_servidor(self):
+        from unittest import mock
+        item = {"id": "claude:" + "a" * 80, "nome": "x", "tipo": "claude", "estado": "rodando"}
+        with mock.patch("orquestra.aovivo.fotografia", return_value={"itens": [item]}):
+            (f,) = ponte.foto()["fila"]
+        self.assertEqual(len(f["id"]), 40)
+
+    def test_cota_sem_data_manda_texto_vazio_e_pct_numerico(self):
+        cs = [{"agente": "claude-5h", "usado_pct": None, "renova_em": None}]
+        from unittest import mock
+        with mock.patch("orquestra.db.cotas", return_value=cs):
+            (c,) = ponte.foto()["cotas"]
+        self.assertEqual((c["renovaEm"], c["usadoPct"]), ("", 0))
+
     def test_aplica_aprovar_e_recusar_e_responde_feito(self):
         a, b = self.melhoria("Aprovar esta"), self.melhoria("Recusar aquela")
         Falso.estado["comandos"] = [{"id": "c1", "tipo": "aprovar_melhoria", "alvo": a}, {"id": "c2", "tipo": "recusar_melhoria", "alvo": b},
