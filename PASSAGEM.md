@@ -15,3 +15,5 @@ v1/v2, cotas estimadas, v3 (tarefa por executor, custo por papel, Esperando voc�
 4. Diálogos do app Swift e a Visão nunca foram vistos na tela real (Mac com tela apagada).
 
 Diário/registro: git log do repo; relatórios nas mensagens para Ferramentas.
+
+- 08/11 (5aa6b21): quadro ao vivo pula sessões arquivadas e rodadas do `orquestra-arquivador` (eram 4 "Travada" falsas e 18 "esperando dono" falsas). O servidor roda a cópia em `~/Library/Application Support/Orquestra/runtime`: depois de mexer no código, `rsync` do arquivo para lá (ou `scripts/instalar.sh`) e `launchctl kickstart -k gui/$(id -u)/com.orquestra.servidor`.
