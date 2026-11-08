@@ -279,6 +279,7 @@ class Amostrador:
                             tarefa, "", None, [], None, None, nasc, e["etapa"], estado, motivo, idade, agora)
             it["log"] = arq
             it["contexto"] = e["contexto"]
+            it["pasta"] = s.get("pasta")
             it["id_completo"] = s.get("id_completo")
             it["app_id"] = coletores.id_app(s.get("id_completo") or "")
             it["ultima_frase"] = e["etapa"] if e["aguardando_dono"] else ""

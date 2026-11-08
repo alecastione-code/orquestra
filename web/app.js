@@ -98,7 +98,7 @@ function esperandoCard(ws) {
 function contextoFaixas(cs) {
   if (!cs || !cs.length) return null;
   const copiar = async (c, ev) => {
-    try { const r = await api("/api/passagem?id=" + encodeURIComponent(c.sessao)); await navigator.clipboard.writeText(r.texto); ev.target.textContent = "Passagem copiada ✓"; }
+    try { const r = await api("/api/passagem?id=" + encodeURIComponent(c.sessao)); await navigator.clipboard.writeText(r.texto); ev.target.textContent = r.existe ? "PASSAGEM.md copiada ✓" : "Copiado (sem PASSAGEM.md)"; }
     catch (e) { alert("Não consegui copiar a passagem: " + e.message); }
   };
   return h("div", { class: "c12" }, cs.map((c) => h("div", { class: "alerta " + (c.nivel === "amarelo" ? "amarela" : "") }, c.texto,

@@ -1,8 +1,11 @@
 """Faixas do topo da Visão geral: contexto das sessões, "Esperando você" e resumo do dia em 5 linhas."""
+import json
+import os
 import time
 from datetime import datetime
 
 from . import custos, db, executores
+from .segredos import SEGREDO
 
 CTX_AMARELO = 300_000
 CTX_VERMELHO = 600_000
@@ -19,11 +22,31 @@ def _sessoes_claude(itens):
     return [i for i in itens if i.get("tipo") in ("claude", "orquestrador") and i.get("id", "").startswith("claude:") and i.get("vivo", True)]
 
 
+def _estado_passar_vez():
+    """{id da sessão: tokens} lido de ~/.claude/passar-vez/<session_id>.json (gravado pelo hook global passar-vez-hook).
+    O Orquestra só LÊ: o detector é o hook; aqui não existe um segundo."""
+    pasta = os.environ.get("ORQUESTRA_PASSAR_VEZ") or os.path.expanduser("~/.claude/passar-vez")
+    out = {}
+    try:
+        nomes = os.listdir(pasta)
+    except OSError:
+        return out
+    for n in nomes:
+        if n.endswith(".json"):
+            try:
+                with open(os.path.join(pasta, n), encoding="utf-8") as f:
+                    out[n[:-5]] = int(json.load(f).get("tokens") or 0)
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+    return out
+
+
 def alertas_contexto(itens):
-    """Sessão Claude viva com contexto grande: amarela > 300 mil tokens, vermelha > 600 mil. Ordena do maior para o menor."""
-    out = []
+    """Faixa amarela a partir de 300 mil tokens, vermelha a partir de 600 mil, para sessões Claude vivas (mexeram nas últimas 2 h).
+    O tamanho vem do arquivo de estado do hook passar-vez; o hook avisa a partir de 300k, então abaixo disso não há arquivo."""
+    est, out = _estado_passar_vez(), []
     for i in _sessoes_claude(itens):
-        ctx = i.get("contexto") or 0
+        ctx = est.get(i.get("id_completo") or "", 0)
         if ctx < CTX_AMARELO or (i.get("ultimo_movimento_s") or 0) > VIVA_S:
             continue
         out.append({"nivel": "vermelho" if ctx >= CTX_VERMELHO else "amarelo", "sessao": i["id"], "titulo": i["nome"], "contexto": ctx,
@@ -32,22 +55,22 @@ def alertas_contexto(itens):
 
 
 def passagem(itens, sessao):
-    """Texto para colar numa sessão nova: de onde continuar. Só o que o painel sabe (título, pasta, etapa, tarefas abertas)."""
+    """Texto da PASSAGEM para colar num chat novo: o PASSAGEM.md da raiz do projeto da sessão (regra "Passar a vez").
+    Sem o arquivo, devolve um resumo mínimo avisando que falta."""
     i = next((x for x in itens if x.get("id") == sessao), None)
     if not i:
         raise KeyError("sessão %s não encontrada" % sessao)
+    arq = os.path.join(i.get("pasta") or "", "PASSAGEM.md")
+    try:
+        with open(arq, encoding="utf-8", errors="replace") as f:
+            return {"texto": SEGREDO.sub("[oculto]", f.read(20000)), "arquivo": arq, "existe": True}
+    except OSError:
+        pass
     abertas = [t for t in db.tarefas() if t["estado"] in ("pega", "nova", "aguardando", "bloqueada") and not t.get("auto")][:8]
-    L = ["PASSAGEM de sessão — continue de onde a anterior parou.", "",
-         "Sessão anterior: %s (id %s, %s)" % (i["nome"], (i.get("id_completo") or sessao)[:36], i.get("modelo", "?")),
-         "Projeto/pasta: %s" % (i.get("detalhe") or "—"),
-         "Contexto anterior: %s tokens (grande demais; por isso a passagem)." % (_mil(i["contexto"]) if i.get("contexto") else "?"),
-         "Última ação: %s" % (i.get("ultima_frase") or i.get("etapa") or "—"), ""]
-    if abertas:
-        L.append("Tarefas abertas no quadro:")
-        L += ["- #%d [%s] %s" % (t["id"], t["estado"], t["titulo"]) for t in abertas]
-        L.append("")
-    L += ["Antes de agir: leia o diário/CLAUDE.md do projeto, confira `git status` e o quadro (`orq fila`), e confirme comigo o que já está feito."]
-    return "\n".join(L)
+    L = ["(sem PASSAGEM.md em %s — peça ao chat para criá-la; resumo mínimo abaixo)" % (i.get("pasta") or "?"), "",
+         "Sessão anterior: %s (%s)" % (i["nome"], i.get("modelo", "?")), "Última ação: %s" % (i.get("ultima_frase") or i.get("etapa") or "—")]
+    L += ["- #%d [%s] %s" % (t["id"], t["estado"], t["titulo"]) for t in abertas]
+    return {"texto": "\n".join(L), "arquivo": arq, "existe": False}
 
 
 def esperando(itens):

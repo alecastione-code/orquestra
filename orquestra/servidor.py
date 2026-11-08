@@ -128,7 +128,7 @@ def api_get(caminho, q):
         executores.sincronizar()
         return [t for t in db.tarefas() if t.get("auto")]
     if caminho == "/api/passagem":
-        return {"texto": painel.passagem(aovivo.fotografia()["itens"], (q.get("id") or [""])[0])}
+        return painel.passagem(aovivo.fotografia()["itens"], (q.get("id") or [""])[0])
     if caminho == "/api/resumo-dia":
         return painel.resumo_dia(aovivo.fotografia()["itens"])
     if caminho == "/api/custos":

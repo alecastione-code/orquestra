@@ -99,16 +99,6 @@ class TestPonte(Base):
         os.environ["ORQUESTRA_PONTE_TOKEN"] = "tk-certo"
         self.assertIn("https", ponte.sincronizar()["erro"])
 
-    def test_passagem_da_sessao(self):
-        itens = [{"id": "claude:abc12345", "nome": "Chat velho", "modelo": "claude-opus-5-5", "detalhe": "proj · main", "contexto": 650000,
-                  "ultima_frase": "Posso seguir?", "id_completo": "abc12345-0000"}]
-        db.tarefa_nova("Fazer X", 2, "p")
-        t = painel.passagem(itens, "claude:abc12345")
-        for trecho in ("PASSAGEM", "Chat velho", "650 mil", "Posso seguir?", "Fazer X"):
-            self.assertIn(trecho, t)
-        with self.assertRaises(KeyError):
-            painel.passagem(itens, "claude:nao")
-
 
 if __name__ == "__main__":
     unittest.main()

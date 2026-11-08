@@ -136,14 +136,31 @@ class TestContextoEEspera(Corpo):
         aovivo.AMOSTRADOR.__init__()
         return aovivo.AMOSTRADOR.amostrar("", sessoes=coletores.claude_sessoes(), buscar_energia=False)["itens"]
 
-    def test_faixa_amarela_e_vermelha_pelo_tamanho_do_contexto(self):
-        self.mae([user("a", 900), asst("ok", i=10, cr=340_000, cw=5_000, usa_ferramenta=True, stop="tool_use")], "amarela0-1111-2222-3333-444444444444")
-        self.mae([user("a", 900), asst("ok", i=10, cr=640_000, cw=5_000, usa_ferramenta=True, stop="tool_use")], "vermelha-1111-2222-3333-444444444444")
-        self.mae([user("a", 900), asst("ok", i=10, cr=100_000, cw=5_000, usa_ferramenta=True, stop="tool_use")], "pequena0-1111-2222-3333-444444444444")
+    def test_faixa_amarela_e_vermelha_le_o_estado_do_hook_passar_vez(self):
+        os.environ["ORQUESTRA_PASSAR_VEZ"] = os.path.join(self.tmp, "pv")
+        self.addCleanup(os.environ.pop, "ORQUESTRA_PASSAR_VEZ", None)
+        for sid, tok in (("amarela0", 345_000), ("vermelha", 645_000), ("pequena0", 100_000)):
+            self.mae([user("a", 900), asst("ok", i=10, cr=1, usa_ferramenta=True, stop="tool_use")], sid + "-1111-2222-3333-444444444444")
+            self.escreve("pv/%s-1111-2222-3333-444444444444.json" % sid, json.dumps({"avisado": 300000, "tokens": tok}))
         al = painel.alertas_contexto(self.itens())
         self.assertEqual([a["nivel"] for a in al], ["vermelho", "amarelo"])
         self.assertIn("contexto 645 mil — passar a vez para sessão nova com resumo", al[0]["texto"])
         self.assertIn("contexto 345 mil", al[1]["texto"])
+
+    def test_sem_arquivo_do_hook_nao_ha_alerta_e_passagem_usa_o_passagem_md(self):
+        os.environ["ORQUESTRA_PASSAR_VEZ"] = os.path.join(self.tmp, "vazio")
+        self.addCleanup(os.environ.pop, "ORQUESTRA_PASSAR_VEZ", None)
+        self.mae([user("a", 900), asst("ok", i=10, cr=900_000, usa_ferramenta=True, stop="tool_use")])
+        itens = self.itens()
+        self.assertEqual(painel.alertas_contexto(itens), [])             # o Orquestra não tem detector próprio
+        sid = next(i["id"] for i in itens if i["id"].startswith("claude:"))
+        r = painel.passagem(itens, sid)
+        self.assertFalse(r["existe"])
+        self.escreve("a/seller-turbo-t9/PASSAGEM.md", "# Passagem\nPendente 1: X token=SEGREDO7")
+        item = next(i for i in itens if i["id"] == sid)
+        item["pasta"] = os.path.join(self.tmp, "a/seller-turbo-t9")
+        r = painel.passagem(itens, sid)
+        self.assertTrue(r["existe"]); self.assertIn("Pendente 1: X", r["texto"]); self.assertNotIn("SEGREDO7", r["texto"])
 
     def test_esperando_voce_ordem_link_e_some_ao_voltar_a_rodar(self):
         os.makedirs(os.path.join(self.tmp, "app", "x", "y"))
