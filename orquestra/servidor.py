@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, acoes, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, executores, painel, trabalhos, orcamento, coletores, config, db, skills
+from . import __version__, acoes, autopiloto, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, executores, painel, trabalhos, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -344,6 +344,15 @@ def coletar_em_loop():
         time.sleep(config.INTERVALO_COLETA)
 
 
+def autopiloto_em_loop():
+    while True:
+        try:
+            autopiloto.rodada()
+        except Exception as e:
+            print("autopiloto falhou:", e, file=sys.stderr)
+        time.sleep(60)
+
+
 def criar(porta=None):
     return ThreadingHTTPServer((config.HOST, porta if porta is not None else config.PORTA), H)
 
@@ -354,6 +363,7 @@ def main():
     threading.Thread(target=aovivo.loop, daemon=True).start()
     threading.Thread(target=vigias_em_loop, daemon=True).start()
     threading.Thread(target=status_em_loop, daemon=True).start()
+    threading.Thread(target=autopiloto_em_loop, daemon=True).start()
     print("Orquestra em http://%s:%d" % (config.HOST, config.PORTA), flush=True)
     try:
         srv.serve_forever()
