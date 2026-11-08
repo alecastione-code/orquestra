@@ -79,7 +79,7 @@ def visao():
     for c in cs:
         if c["restante"] < 40 and c["agente"] == "codex":
             alertas.append("Codex abaixo de 40%% de sobra (%.0f%%): no máximo 1 por vez, tarefas pequenas." % c["restante"])
-    cx = sum(1 for a in ag if a["tipo"] == "codex")
+    cx = len(ret.get("codex_processos", []))   # só processos de verdade: sessões lidas dos rollouts não contam como "rodando"
     if cx > 1 and any(c["agente"] == "codex" and c["restante"] < 40 for c in cs):
         alertas.append("%d Codex rodando com cota baixa." % cx)
     return {"codex": cartao_codex(ret, cs), "agentes": ag, "vivos": sum(1 for a in ag if a["vivo"]), "cotas": cs, "alertas": alertas,

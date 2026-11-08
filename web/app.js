@@ -77,7 +77,8 @@ function cartaoCodex(x) {
 }
 function telaVisao() {
   const d = V, c = d.tarefas_contagem;
-  const vivos = d.agentes.filter((a) => a.vivo), parados = d.agentes.filter((a) => !a.vivo).slice(0, 5);
+  const vivos = d.agentes.filter((a) => a.vivo), inativos = d.agentes.filter((a) => !a.vivo),
+    parados = [...inativos.filter((a) => a.tipo !== "codex").slice(0, 4), ...inativos.filter((a) => a.tipo === "codex").slice(0, 4)].sort((x, y) => x.ha_segundos - y.ha_segundos);   // Claude e Codex aparecem juntos
   const tok = Object.entries(d.tokens_hoje);
   // handlers buscam os campos no DOM vivo (#id): o patch mantém os nós antigos, então não podem capturar nós desta renderização
   const recomendar = async () => {

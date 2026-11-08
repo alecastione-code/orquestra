@@ -132,6 +132,13 @@ class TestCodexNoPainel(Base):
         x = servidor.visao()["codex"]
         self.assertEqual((x["estado"], x["ultima_execucao_s"], x["cota"]), ("parado", None, None))
 
+    def test_alerta_de_codex_com_cota_baixa_conta_so_processos_nao_sessoes_de_rollout(self):
+        for i in range(5):
+            self.rollout("aaaaaaaa-0000-0000-0000-00000000000%d" % i, idade_s=4 * 3600 + i, pct=(60.0, 65.0))
+        db.cota_registrar("codex", 70.0, time.time() + 3 * 86400, "codex:sessions")
+        alertas = servidor.visao()["alertas"]
+        self.assertEqual([a for a in alertas if "rodando com cota baixa" in a], [])   # 5 sessões antigas ≠ 5 Codex rodando
+
     def test_cartao_marca_rodando_quando_ha_sessao_ativa(self):
         self.rollout("aaaaaaaa-0000-0000-0000-000000000001", idade_s=20)
         coletores._ultima_exec.update(t=0, v=None)
