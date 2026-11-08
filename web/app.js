@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const NIVEL = ["N0 script", "N1 leitura", "N2 código", "N3 decisão"];
-let aba = "visao", cacheAV = null, cacheDia = null, cacheML = null, cacheST = null, V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
+let aba = "visao", cacheAV = null, cacheDia = null, cacheML = null, cacheCU = null, cacheMT = null, periodoCU = "semana", porCU = "modelo", cacheST = null, V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
 let digitando = false;
 
 function h(tag, attrs, ...filhos) {
@@ -138,7 +138,10 @@ function telaSkills() {
   const busca = h("input", { placeholder: "Filtrar skills…", oninput() { lista.replaceChildren(...linhas()); } });
   const linhas = () => cacheSkills.filter((s) => !busca.value || s.nome.includes(busca.value.toLowerCase())).map((s) =>
     h("div", { class: "skill" + (s.ativa ? "" : " off") },
-      h("div", {}, h("b", {}, s.nome), h("p", { class: "ef" }, h("strong", {}, s.ativa ? s.se_ativa.slice(0, 7) : s.se_desativada.slice(0, 11)), (s.ativa ? s.se_ativa : s.se_desativada).replace(/^(Ativa|Desativada):/, ""))),
+      h("div", {}, h("b", {}, s.nome), h("p", { class: "ef" }, h("strong", {}, s.ativa ? s.se_ativa.slice(0, 7) : s.se_desativada.slice(0, 11)), (s.ativa ? s.se_ativa : s.se_desativada).replace(/^(Ativa|Desativada):/, "")),
+        s.custo ? h("p", { class: "ef" }, h("strong", {}, "Custo (7 dias, estimativa): "), s.custo.usos + " usos · carregar " + brl(s.custo.brl_carregar) + " + trabalho guiado " + brl(s.custo.brl_guiado) + " (" + s.custo.pct_gasto + "% do gasto) · "
+          + (s.custo.custo_por_resultado != null ? brl(s.custo.custo_por_resultado) + " por resultado" : "sem resultado associado") + " · recomendação: " + s.custo.acao + " — " + s.custo.porque,
+          s.custo.acao === "otimizar" || s.custo.acao === "pausar" ? h("button", { class: "btn sec", style: "margin-left:8px;padding:3px 12px;font-size:12px", async onclick() { try { const r = await api("/api/skills/otimizar", { nome: s.nome }); alert("Proposta registrada em Melhorias: " + r.proposta); } catch (e) { alert(e.message); } } }, "Otimizar") : null) : h("p", { class: "ef" }, "Sem uso nos últimos 7 dias: custo zero (só ocupa a lista).")),
       h("button", { class: "chave" + (s.ativa ? " on" : ""), "aria-label": (s.ativa ? "Desativar " : "Ativar ") + s.nome, title: s.ativa ? "Desativar" : "Ativar", async onclick() {
         const ac = s.ativa ? "desativar" : "ativar";
         if (!(await confirmar((s.ativa ? "Desativar " : "Ativar ") + s.nome + "?", s.ativa ? "O link vai para ~/.claude/skills-desativadas/ (nada é apagado). " + s.se_desativada : "O link volta para ~/.claude/skills/. " + s.se_ativa))) return;
@@ -226,17 +229,70 @@ function telaMelhorias() {
   return h("section", { class: "card" }, h("h2", {}, "Melhorias sugeridas", h("em", {}, l.filter((m) => m.estado === "sugerida").length + " para decidir")),
     h("div", { class: "rec" }, h("button", { class: "btn", onclick: async () => { const r = await api("/api/melhorias", { acao: "analisar", periodo: "dia" }); alert(r.novas + " sugestão(ões) nova(s)."); await carregar(); } }, "Analisar agora (dia)"),
       h("button", { class: "btn sec", onclick: async () => { const r = await api("/api/melhorias", { acao: "analisar", periodo: "semana" }); alert(r.novas + " sugestão(ões) nova(s)."); await carregar(); } }, "Analisar a semana")),
-    h("p", { class: "vazio" }, "A rodada automática roda todo dia às 22:00. Nada muda sozinho: aprovar cria uma tarefa no quadro."),
+    h("p", { class: "vazio" }, "Rodada automática todo dia às 22:00. Risco baixo e reversível é aplicado sozinho (vira tarefa e avisa o orquestrador); dinheiro, produção, permissões, segredos, apagar ou desligar skill esperam o seu OK."),
+    l.filter((m) => m.estado === "aplicada").slice(0, 3).map((m) => h("div", { class: "resp", style: "margin-bottom:8px" }, h("b", {}, "Aplicada sozinha: "), m.problema + " → tarefa #" + m.tarefa_id)),
     l.length ? l.map((m) => h("div", { class: "skill" + (m.estado === "sugerida" ? "" : " off") },
-      h("div", {}, h("b", {}, m.problema), h("span", { class: "tag " + (m.estado === "sugerida" ? "" : "n0") }, m.estado), campo("Evidência", m.evidencia), campo("Proposta", m.proposta),
+      h("div", {}, h("b", {}, m.problema), h("span", { class: "tag " + (m.estado === "sugerida" ? "" : m.estado === "aplicada" ? "n1" : "n0") }, m.estado + " · risco " + m.risco), campo("Evidência", m.evidencia), campo("Proposta", m.proposta),
         h("p", { class: "ef" }, h("strong", {}, "Ganho: "), m.ganho + " · ", h("strong", {}, "Custo: "), m.custo + " · ", h("strong", {}, "Executor: "), m.executor + " · ", h("strong", {}, "Risco: "), m.risco),
         m.tarefa_id ? h("p", { class: "ef" }, "→ tarefa #" + m.tarefa_id) : null),
-      h("div", { class: "bt", style: "flex-direction:column" }, m.estado === "sugerida" ? [agir(m, "aprovar"), agir(m, "recusar")] : m.estado === "aprovada" ? [agir(m, "feita")] : null)))
+      h("div", { class: "bt", style: "flex-direction:column" }, m.estado === "sugerida" ? [agir(m, "aprovar"), agir(m, "recusar")] : m.estado === "aprovada" || m.estado === "aplicada" ? [agir(m, "feita"), agir(m, "recusar")] : null)))
       : h("div", { class: "vazio" }, "Nenhuma sugestão ainda. Clique em “Analisar agora”."));
 }
 
+const brl = (v) => "R$ " + (v || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function barrasDia(dias) {
+  const max = Math.max(1, ...dias.map((d) => d.total));
+  return h("div", { class: "barras" }, dias.map((d) => h("div", { class: "bcol", title: d.dia + " · " + brl(d.total) }, h("div", { class: "b", style: "height:" + Math.max(2, (d.total / max) * 100) + "%" }), h("small", {}, d.dia.slice(8)))));
+}
+function telaCustos() {
+  const d = cacheCU; if (!d) return h("div", { class: "vazio" }, "Calculando custos… (a primeira leitura dos transcripts pode levar alguns segundos)");
+  const sel = (op, atual, fn) => h("select", { onchange: (e) => fn(e.target.value), style: "width:auto" }, op.map(([v, n]) => h("option", { value: v, selected: v === atual }, n)));
+  const q = "?periodo=" + periodoCU + "&por=" + porCU;
+  const pv = d.previsao;
+  return h("div", { class: "grade" },
+    d.alertas.length ? h("div", { class: "c12" }, d.alertas.map((a) => h("div", { class: "alerta" }, a))) : null,
+    h("section", { class: "card c12" }, h("h2", {}, "Custos · ESTIMATIVA", h("em", {}, "preços de " + (d.precos_vigencia || "?") + " · planos de " + (d.planos_vigencia || "?"))),
+      h("div", { class: "rec" }, sel([["dia", "Hoje"], ["semana", "7 dias"], ["mes", "30 dias"]], periodoCU, (v) => { periodoCU = v; cacheCU = null; carregar(); }),
+        sel([["modelo", "por modelo"], ["projeto", "por projeto"], ["tarefa", "por tarefa"], ["agente", "por agente"]], porCU, (v) => { porCU = v; cacheCU = null; carregar(); }),
+        h("a", { class: "btn", href: "/api/custos.csv" + q, download: "custos.csv", style: "text-decoration:none" }, "CSV"),
+        h("a", { class: "btn", href: "/api/custos.md" + q, download: "custos.md", style: "text-decoration:none" }, "Markdown")),
+      h("div", { class: "kpis" },
+        h("div", { class: "kpi" }, h("b", {}, brl(d.total_brl)), h("span", {}, "total do período")),
+        h("div", { class: "kpi" }, h("b", {}, brl(d.partes.claude)), h("span", {}, "Claude (tokens × preço)")),
+        h("div", { class: "kpi" }, h("b", {}, brl(d.partes.codex)), h("span", {}, d.codex.cota_pct + "% da cota do Codex")),
+        h("div", { class: "kpi" }, h("b", {}, brl(d.partes.maquina + d.partes.ci)), h("span", {}, d.maquina.kwh + " kWh (máquina + CI)")),
+        h("div", { class: "kpi" }, h("b", { style: "color:var(--ok)" }, brl(d.economia_vs_orquestrador)), h("span", {}, "economia vs. tudo no orquestrador")),
+        h("div", { class: "kpi" }, h("b", {}, d.custo_por_pr != null ? brl(d.custo_por_pr) : "—"), h("span", {}, "por PR publicado")))),
+    h("section", { class: "card c7" }, h("h2", {}, "Por dia"), barrasDia(d.por_dia)),
+    h("section", { class: "card c5" }, h("h2", {}, "Previsão até o fim do ciclo"),
+      h("p", { class: "ef" }, h("strong", {}, "Claude: "), "gasto no mês " + brl(pv.claude.gasto_mes) + " → projeção " + brl(pv.claude.projecao_mes) + (pv.claude.limite ? " de " + brl(pv.claude.limite) + " (" + pv.claude.pct_do_limite + "%)" : " · defina limite_mensal_brl em config/planos.json")),
+      pv.codex ? h("p", { class: "ef" }, h("strong", {}, "Codex: "), Math.round(pv.codex.usado_pct) + "% usado, ritmo " + pv.codex.ritmo_recente_pts_dia + " pts/dia → " + pv.codex.projecao_fim_ciclo_pct + "% ao renovar" + (pv.codex.estoura ? " ⚠" : "")) : null),
+    h("section", { class: "card c7" }, h("h2", {}, "Por " + d.por),
+      h("div", { class: "tok", style: "grid-template-columns:1fr auto auto auto auto" }, ["", "R$", "entrada", "saída", "cache leit./esc."].map((x) => h("span", {}, x)),
+        d.agrupado.slice(0, 20).map((a) => [h("b", { style: "text-align:left;overflow-wrap:anywhere" }, a.chave), h("b", {}, brl(a.brl)), h("b", {}, mi(a.tin)), h("b", {}, mi(a.tout)), h("b", {}, mi(a.cache_leitura) + " / " + mi(a.cache_escrita))]))),
+    h("section", { class: "card c5" }, h("h2", {}, "10 tarefas mais caras"),
+      d.top_tarefas.length ? d.top_tarefas.map((t) => h("div", { class: "pj" }, h("span", {}, t.chave), h("b", {}, brl(t.brl)))) : h("div", { class: "vazio" }, "Nenhuma tarefa com custo atribuído ainda (use o hook de pulso: docs/HOOKS.md).")),
+    h("section", { class: "card c12" }, h("h2", {}, "Orquestrador à parte (por dia e por PR)"),
+      d.orquestrador.length ? d.orquestrador.map((o) => h("div", { class: "pj" }, h("span", {}, o.dia), h("span", { class: "tempo" }, (o.prs != null ? o.prs + " PR(s)" : "PRs: sem dado") + (o.brl_por_pr != null ? " · " + brl(o.brl_por_pr) + "/PR" : "")), h("b", {}, brl(o.brl)))) : h("div", { class: "vazio" }, "Sem uso de modelo de nível 3 no período.")),
+    d.sem_preco.length ? h("div", { class: "c12" }, h("div", { class: "alerta" }, "Sem preço na tabela para: " + d.sem_preco.join(", ") + " — acrescente em config/precos.json.")) : null);
+}
+const TEND = (s) => { const v = s.filter((x) => x != null); return v.length < 2 ? "→" : v[v.length - 1] > v[v.length - 2] ? "↗" : v[v.length - 1] < v[v.length - 2] ? "↘" : "→"; };
+function miniSerie(c) {
+  const v = c.serie, max = Math.max(1, ...v.map((x) => x || 0));
+  return h("div", { class: "barras mini" }, v.map((x, i) => h("div", { class: "bcol", title: (x == null ? "sem dado" : x + " " + c.unidade) }, h("div", { class: "b" + (i === v.length - 1 ? " atual" : ""), style: "height:" + (x == null ? 2 : Math.max(4, (x / max) * 100)) + "%" }))));
+}
+function telaMetricas() {
+  const d = cacheMT; if (!d) return h("div", { class: "vazio" }, "Carregando…");
+  return h("div", {}, h("p", { class: "vazio" }, "O que medir para melhorar sem fim — 4 semanas, a mais recente à direita. Metas da skill orquestrar (economia-e-qualidade.md)."),
+    h("div", { class: "avgrade" }, d.cartoes.map((c) => h("div", { class: "av" + (c.estado === "ruim" ? " mal" : "") },
+      h("div", { class: "av-topo" }, h("b", {}, c.titulo), h("span", { class: "est", style: "color:" + (c.estado === "ruim" ? "#ff5d5d" : c.estado === "ok" ? "#5fd39a" : "#a9aaa5") + ";border-color:currentColor" }, c.estado)),
+      h("div", { class: "av-nums", style: "grid-template-columns:1fr 1fr" }, h("div", {}, h("b", { style: "font-size:28px" }, c.atual == null ? "—" : c.atual), h("span", {}, c.unidade + " · " + TEND(c.serie))), h("div", {}, h("b", {}, c.meta), h("span", {}, "meta"))),
+      miniSerie(c), h("p", { class: "motivo" }, c.estado === "ruim" ? "Se piorar: " + c.dica : c.dica)))),
+    h("section", { class: "card", style: "margin-top:14px" }, h("h2", {}, "Retrabalho por nível"), h("div", { class: "kpis" }, [1, 2, 3].map((n) => h("div", { class: "kpi" }, h("b", {}, d.retrabalho_por_nivel[n] == null ? "—" : d.retrabalho_por_nivel[n] + "%"), h("span", {}, "nível " + n + " (meta ≤ 15%)"))))));
+}
+
 // ---------- ciclo
-const TELAS = { melhorias: telaMelhorias, dia: telaDia, seller: telaSeller, visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
+const TELAS = { custos: telaCustos, metricas: telaMetricas, melhorias: telaMelhorias, dia: telaDia, seller: telaSeller, visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
 function desenhar() {
   if (!V) return;
   $("#sub").textContent = V.vivos + " agentes ativos" + (V.cotas.find((c) => c.agente === "codex") ? " · Codex " + Math.round(V.cotas.find((c) => c.agente === "codex").usado_pct) + "%" : "");
@@ -247,6 +303,8 @@ async function carregar() {
   try {
     V = await api("/api/visao");
     if (aba === "aovivo") cacheAV = await api("/api/ao-vivo");
+    if (aba === "custos") cacheCU = await api("/api/custos?periodo=" + periodoCU + "&por=" + porCU);
+    if (aba === "metricas") cacheMT = await api("/api/metricas");
     if (aba === "melhorias") cacheML = await api("/api/melhorias");
     if (aba === "dia") cacheDia = await api("/api/linha-do-tempo");
     if (aba === "seller") cacheST = await api("/api/seller-turbo");
