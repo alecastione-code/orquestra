@@ -342,8 +342,15 @@ class Amostrador:
                 estado, motivo = "quieta", "sem pulso nem processo para conferir"
             if t["projeto"] == "vigia":
                 estado, motivo = "ativa", "rodada do vigia em execução (nível 0)"
+            arv = arvore(rows, pid) if pid else []
+            cpu = round(sum(r["cpu"] for r in arv), 1) if arv else None
+            rss = sum(r["rss_kb"] for r in arv) // 1024 if arv else None
+            raiz = next((r for r in arv if r["pid"] == pid), {})
             it = self._item("tarefa:%d" % t["id"], "agente", t["agente"], t["modelo"] or "?", t["nivel"], t, "", pid,
-                            [pid] if pid else [], None, None, None, (pl or {}).get("nota", ""), estado, motivo, idade, agora)
+                            [r["pid"] for r in arv], cpu, rss, raiz.get("etime"), (pl or {}).get("nota", ""), estado, motivo, idade, agora)
+            if arv:
+                self.hist.setdefault(it["id"], deque(maxlen=HIST_MAX)).append((agora, cpu))
+                it["cpu_hist"] = self._hist(it["id"])
             itens.append(it)
             vivos.add(it["id"])
 

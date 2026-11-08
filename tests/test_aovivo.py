@@ -199,3 +199,17 @@ class TestSessaoClaudeComProcesso(Base):
         self.assertIsNone(it[parada]["cpu"])
         self.assertTrue(it[parada]["sem_processo"])
         self.assertFalse(it[viva].get("sem_processo"))
+
+
+class TestTarefaComPid(Base):
+    """Tarefa "pega" com PID vinculado (ex.: rodada do vigia) mostrava CPU e memória "—" com o processo vivo (08/11)."""
+
+    def test_cpu_e_memoria_da_arvore_do_pid_vinculado(self):
+        t = db.tarefa_nova("rodada", nivel=0, projeto="script")
+        db.tarefa_pegar(t, "script-x")
+        db.tarefa_vincular(t, pid=800)
+        ps = "  800     1  7.0 51200  00:02:00 S    node --test a.js\n" \
+             "  801   800  3.0 51200  00:01:00 S    node filho\n"
+        r = aovivo.Amostrador().amostrar(ps, sessoes=[], buscar_energia=False)
+        it = next(i for i in r["itens"] if i["tarefa_id"] == t)
+        self.assertEqual((it["pid"], it["cpu"], it["rss_mb"], it["processos"]), (800, 10.0, 100, 2))
