@@ -16,7 +16,7 @@ ln -sf "$RUN/bin/orq" "$HOME/.local/bin/orq"
 
 echo "→ compilando o app (swiftc)"
 TMP="$(mktemp -d)"
-swiftc -O -sdk "$SDK" "$RAIZ/app/Orquestra.swift" -o "$TMP/Orquestra"
+swiftc -O -target "$(uname -m)-apple-macos13.0" -sdk "$SDK" "$RAIZ/app/Orquestra.swift" -o "$TMP/Orquestra"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$TMP/Orquestra" "$APP/Contents/MacOS/Orquestra"
