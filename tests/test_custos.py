@@ -218,7 +218,7 @@ class TestRevisaoDaTelaDeCustos(BaseCustos):
         # uso alto no começo do ciclo (10% → 67% em 3 dias) e só ~3 pts nas últimas 24 h
         self.escreve("codex/sessions/2026/11/07/rollout-a.jsonl", rollout_serie(renova, [(5 * 86400, 10.0), (3 * 86400, 40.0), (26 * 3600, 67.0), (3600, 70.0)]))
         transcritos.atualizar()
-        r24, rciclo = custos.ritmo_codex()
+        r24, rciclo, _ = custos.ritmo_codex()
         self.assertAlmostEqual(r24, 3.0 * 86400 / (25 * 3600), delta=0.3)   # ≈ 2,9 pts/dia
         self.assertGreater(rciclo, 10)                                     # a média do ciclo é alta e engana
         rel = custos.relatorio("semana")

@@ -176,14 +176,19 @@ def ritmo_codex(agora_ts=None):
     amostras = sorted((a for d in transcritos.carregar("codex") if d.get("janela") == atual for a in d.get("serie", []) if a[2] == atual),
                       key=lambda a: a[0])
     if len(amostras) < 2:
-        return None, None
+        return None, None, {}
     fim = amostras[-1]
     ref = next((a for a in reversed(amostras) if a[0] <= agora_ts - 86400), amostras[0])
     span = max(fim[0] - ref[0], 3600.0)
     r24 = max(0.0, fim[1] - ref[1]) * 86400.0 / span
     ini = amostras[0]
     ciclo = max(0.0, fim[1] - ini[1]) * 86400.0 / max(fim[0] - ini[0], 3600.0)
-    return round(r24, 1), round(ciclo, 1)
+    ref6 = next((a for a in reversed(amostras) if a[0] <= agora_ts - 6 * 3600), amostras[0])
+    r6 = max(0.0, fim[1] - ref6[1]) * 86400.0 / max(fim[0] - ref6[0], 3600.0)
+    ultimo_aumento = next((a for a in reversed(amostras) if a[1] < fim[1]), None)
+    extra = {"ritmo_6h_pts_dia": round(r6, 1), "pts_24h": round(max(0.0, fim[1] - ref[1]), 1),
+             "horas_sem_consumo": round((agora_ts - (amostras[amostras.index(ultimo_aumento) + 1][0] if ultimo_aumento else amostras[0][0])) / 3600, 1)}
+    return round(r24, 1), round(ciclo, 1), extra
 
 
 def previsao(agora=None, tab=None, planos=None):
@@ -213,12 +218,12 @@ def previsao(agora=None, tab=None, planos=None):
             alertas.append("Projeção do mês R$ %.0f passa do limite do plano (R$ %.0f)." % (proj, limite))
     c = next((x for x in db.cotas() if x["agente"] == "codex"), None)
     if c:
-        r24, rciclo = ritmo_codex(agora.timestamp())
+        r24, rciclo, extra = ritmo_codex(agora.timestamp())
         dias_ate = c["dias_ate_renovar"] or 0
         base = r24 if r24 is not None else (c["consumo_hoje"] or 0.0)
         fim = c["usado_pct"] + base * dias_ate
         prev["codex"] = {"usado_pct": c["usado_pct"], "ritmo_24h_pts_dia": r24, "ritmo_ciclo_pts_dia": rciclo, "ritmo_permitido_pts_dia": c["ritmo_dia"],
-                         "projecao_fim_ciclo_pct": round(fim), "dias_ate_renovar": dias_ate, "estoura": fim > 100}
+                         "projecao_fim_ciclo_pct": round(fim), "dias_ate_renovar": dias_ate, "estoura": fim > 100, **extra}
         if fim > 100:  # só o ritmo das últimas 24 h alerta; a média do ciclo é só informação
             alertas.append("Codex: no ritmo das últimas 24 h (%.1f pts/dia) a cota chega a %.0f%% antes de renovar." % (base, fim))
         if c["acima_ritmo"]:
