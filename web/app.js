@@ -104,6 +104,16 @@ function contextoFaixas(cs) {
   return h("div", { class: "c12" }, cs.map((c) => h("div", { class: "alerta " + (c.nivel === "amarelo" ? "amarela" : "") }, c.texto,
     h("button", { class: "sec", style: "margin-left:10px;padding:3px 12px;font-size:12px", onclick: (ev) => copiar(c, ev) }, "Copiar passagem"))));
 }
+const ROT_ETAPA = { pr_aberto: "PR aberto", na_fila: "na fila", mesclado: "mesclado", no_ar: "no ar", conferido: "conferido", terminado: "terminado" };
+function concluidosHoje(t) {
+  if (!t) return null;
+  const lista = t.concluidos_hoje || [];
+  return h("section", { class: "card c12" }, h("h2", {}, "Concluídos hoje", h("em", {}, lista.length + " · atualizado " + horaTxt(Date.parse(t.gerado_em) / 1000))),
+    lista.length ? lista.map((x) => h("div", { class: "espera-i" },
+      h("div", {}, x.pr && x.pr.url ? h("a", { class: "lk", href: x.pr.url }, x.titulo) : h("b", {}, x.titulo), h("small", {}, x.pr ? " · PR #" + x.pr.numero : "")),
+      h("small", {}, Object.entries(x.etapas).filter(([k]) => ROT_ETAPA[k]).map(([k, v]) => ROT_ETAPA[k] + " " + horaTxt(Date.parse(v) / 1000) + (k === "conferido" && x.conferido_por ? " (" + x.conferido_por + ")" : "")).join(" → ")),
+      x.ultima_frase ? h("small", { class: "frase" }, x.ultima_frase) : null)) : h("div", { class: "vazio" }, "Nada concluído ainda hoje."));
+}
 function irPara(destino) { const b = document.querySelector('#abas button[data-aba="' + destino + '"]'); if (b) b.click(); }
 function pendencias(d) {
   const it = [];
@@ -143,7 +153,7 @@ function telaVisao() {
   const recOut = h("div", {}, r ? h("div", { class: "resp" }, h("b", {}, "Nível " + r.nivel + " · " + r.executor), " (" + r.modelo + ")" + (r.dono ? " · precisa do dono" : ""), h("br"), r.porque,
     r.alternativa ? h("div", { style: "margin-top:6px;color:var(--mudo)" }, "Alternativa: " + r.alternativa) : null) : null);
   return h("div", { class: "grade" },
-    resumoDiaCard(d.resumo_dia), esperandoCard(d.esperando), contextoFaixas(d.contexto), pendencias(d),
+    resumoDiaCard(d.resumo_dia), esperandoCard(d.esperando), concluidosHoje(d.trabalhos), contextoFaixas(d.contexto), pendencias(d),
     d.economia_dia && d.economia_dia.tarefas ? h("div", { class: "c12" }, h("div", { class: "resp" }, h("b", {}, "Economia estimada hoje: R$ " + d.economia_dia.valor.toFixed(2)), " em " + d.economia_dia.tarefas + " tarefa(s) vs. executar no modelo do orquestrador (estimativa por tokens × config/precos.json).")) : null,
     d.desperdicio && d.desperdicio.length ? h("div", { class: "c12" }, d.desperdicio.map((x) => h("div", { class: "alerta" }, h("b", {}, "Desperdício · " + x.projeto + " (" + x.modelo + "): "), x.sugestao))) : null,
     d.alertas.length ? h("div", { class: "c12" }, d.alertas.map((a) => h("div", { class: "alerta" }, a))) : null,

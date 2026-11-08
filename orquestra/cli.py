@@ -104,6 +104,8 @@ def montar():
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     ex = s.add_parser("executores"); ex.add_argument("--json", action="store_true"); ex.add_argument("--limite", type=int, default=15)
+    st_ = s.add_parser("status"); st_.add_argument("--json", action="store_true"); st_.add_argument("--fixadas", default="", help="ids (local_… ou CLI) das sessões fixadas, separados por vírgula")
+    ar_ = s.add_parser("arquivada"); ar_.add_argument("sessao"); ar_.add_argument("--motivo", default="")
     s.add_parser("ponte").add_argument("--json", action="store_true")
     rd = s.add_parser("resumo-dia"); rd.add_argument("--json", action="store_true")
     es = s.add_parser("esperando"); es.add_argument("--json", action="store_true")
@@ -293,6 +295,19 @@ def main(argv=None, out=None):
                 for r in db.placar_executores(_t.time() - 7 * 86400):
                     P("executores (7 d) %-22s %-28s %3d tarefas · %d feitas · %d bloqueadas · %d rodando · ≈ R$ %.2f" % (
                         r["modelo"] or "?", r["executor"] or "—", r["total"], r["feitas"] or 0, r["bloqueadas"] or 0, r["rodando"] or 0, r["brl"] or 0))
+        elif a.cmd == "status":
+            from . import trabalhos
+            r = trabalhos.status(fixadas=set(x for x in a.fixadas.split(",") if x))
+            if a.json:
+                P(json.dumps(r, ensure_ascii=False, indent=1))
+            else:
+                P("  ".join("%s %d" % (k.replace("_", " "), v) for k, v in r["contagem"].items() if v))
+                for t in r["trabalhos"]:
+                    P("%-15s %-6s %s%s" % (t["estado"].upper(), ("#%d" % t["pr"]["numero"]) if t["pr"] else "—", t["titulo"][:70], "  [arquivar: %s]" % t["arquivar_motivo"] if t["arquivar"] else ""))
+        elif a.cmd == "arquivada":
+            from . import trabalhos
+            trabalhos.registrar_arquivada(a.sessao, a.motivo)
+            P("registrado")
         elif a.cmd == "ponte":
             from . import ponte
             r = ponte.sincronizar()

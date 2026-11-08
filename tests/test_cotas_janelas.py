@@ -114,9 +114,9 @@ class TestLeituraVelhaEEtiqueta(Base):
 
 
 JSON_USO = {"plan": {"windows": [
-    {"label": "5-hour limit", "percentUsed": 12, "resetsAt": "2026-11-08T05:50:00Z"},
-    {"label": "Weekly · all models", "percentUsed": 7, "resetsAt": "2026-11-14T23:00:00Z"},
-    {"label": "Weekly · Fable 5.1", "percentUsed": 9, "resetsAt": "2026-11-14T23:00:00Z"},
+    {"label": "5-hour limit", "percentUsed": 12, "resetsAt": "2030-11-08T05:50:00Z"},
+    {"label": "Weekly · all models", "percentUsed": 7, "resetsAt": "2030-11-14T23:00:00Z"},
+    {"label": "Weekly · Fable 5.1", "percentUsed": 9, "resetsAt": "2030-11-14T23:00:00Z"},
 ]}}
 
 
@@ -137,24 +137,24 @@ class TestInformarEmLote(Base):
         self.assertEqual(set(por), {"claude-5h", "claude-semanal", "claude-semanal-fable"})
         self.assertEqual((por["claude-5h"]["usado_pct"], por["claude-5h"]["janela_h"]), (12.0, 5.0))
         self.assertEqual(por["claude-semanal-fable"]["usado_pct"], 9.0)
-        self.assertEqual(por["claude-semanal"]["renova_em"], datetime(2026, 11, 14, 23, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(por["claude-semanal"]["renova_em"], datetime(2030, 11, 14, 23, tzinfo=timezone.utc).timestamp())
         self.assertEqual(por["claude-semanal"]["fonte"], "claude:informado")
 
     def test_stdin_e_cota_json_e_formatos_alternativos(self):
         self.assertEqual(orq("cotas-informar", "-", entrada=json.dumps(JSON_USO))[0], 0)
-        arq = self.escreve("b.json", json.dumps({"windows": [{"label": "5-hour limit", "percentUsed": 20, "resetsAt": "2026-11-08T05:50:00Z"}]}))
+        arq = self.escreve("b.json", json.dumps({"windows": [{"label": "5-hour limit", "percentUsed": 20, "resetsAt": "2030-11-08T05:50:00Z"}]}))
         self.assertEqual(orq("cota", "--json", arq)[0], 0)
         self.assertEqual({c["agente"]: c for c in db.cotas()}["claude-5h"]["usado_pct"], 20.0)
 
     def test_erros_nao_gravam_nada_pela_metade(self):
-        ruim = self.escreve("ruim.json", json.dumps({"plan": {"windows": [{"label": "5-hour limit", "percentUsed": 5, "resetsAt": "2026-11-08T05:50:00Z"},
+        ruim = self.escreve("ruim.json", json.dumps({"plan": {"windows": [{"label": "5-hour limit", "percentUsed": 5, "resetsAt": "2030-11-08T05:50:00Z"},
                                                                              {"label": "???", "percentUsed": 1}]}}))
         self.assertEqual(orq("cotas-informar", ruim)[0], 1)
         self.assertEqual(db.cotas(), [])   # a validação roda antes de gravar qualquer janela
         self.assertEqual(orq("cotas-informar", self.escreve("v.json", "[]"))[0], 1)
 
     def test_orq_cota_manual_continua_funcionando_com_janela(self):
-        orq("cota", "claude-5h", "--usado", "12", "--renova", "2026-11-08T05:50:00Z")
+        orq("cota", "claude-5h", "--usado", "12", "--renova", "2030-11-08T05:50:00Z")
         self.assertEqual(db.cotas()[0]["janela_h"], 5.0)
         orq("cota", "outra", "--usado", "10", "--janela-h", "24")
         self.assertEqual({c["agente"]: c for c in db.cotas()}["outra"]["janela_h"], 24.0)

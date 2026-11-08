@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, acoes, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, executores, painel, orcamento, coletores, config, db, skills
+from . import __version__, acoes, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, executores, painel, trabalhos, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -72,6 +72,15 @@ def cartao_codex(ret, cs):
             "pts_cota_24h": round(sum(c["cota_pts"] for c in sess), 1)}
 
 
+def trabalhos_resumo(st):
+    """Para a Visão: contagem por etapa e os concluídos de hoje com a hora de cada etapa."""
+    if not st:
+        return None
+    por = {t["sessao"]: t for t in st["trabalhos"]}
+    return {"contagem": st["contagem"], "gerado_em": st["gerado_em"], "concluidos_hoje": [{k: por[s][k] for k in ("titulo", "sessao", "pr", "etapas", "conferido_por", "ultima_frase")} for s in st["concluidos_hoje"] if s in por],
+            "arquivar": st["arquivar"], "arquivadas_24h": st["arquivadas_24h"]}
+
+
 def visao():
     ret = coletores.retrato()
     ag = agentes(ret)
@@ -80,12 +89,13 @@ def visao():
     contagem = {e: sum(1 for t in ts if t["estado"] == e) for e in db.ESTADOS}
     alertas = cotas_mod.alertas(cs, len(ret.get("codex_processos", [])))   # uma faixa por IA, só risco real de estouro
     itens_av = aovivo.fotografia()["itens"]
+    st = trabalhos.ultimo()
     return {"codex": cartao_codex(ret, cs), "agentes": ag, "vivos": sum(1 for a in ag if a["vivo"]), "cotas": cs, "alertas": alertas,
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
             "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])) + desperdicio.executores_caros(),
-            "contexto": painel.alertas_contexto(itens_av), "esperando": painel.esperando(itens_av), "resumo_dia": painel.resumo_dia(itens_av, cs), "placar_auto": db.placar_executores(time.time() - 86400 * 7), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
+            "contexto": painel.alertas_contexto(itens_av), "esperando": painel.esperando(itens_av, st), "resumo_dia": painel.resumo_dia(itens_av, cs, status=st), "trabalhos": trabalhos_resumo(st), "placar_auto": db.placar_executores(time.time() - 86400 * 7), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
 
 
 class Erro(Exception):
@@ -129,6 +139,8 @@ def api_get(caminho, q):
         return [t for t in db.tarefas() if t.get("auto")]
     if caminho == "/api/passagem":
         return painel.passagem(aovivo.fotografia()["itens"], (q.get("id") or [""])[0])
+    if caminho == "/api/status":
+        return trabalhos.status()
     if caminho == "/api/resumo-dia":
         return painel.resumo_dia(aovivo.fotografia()["itens"])
     if caminho == "/api/custos":
@@ -313,6 +325,16 @@ def vigias_em_loop():
         time.sleep(30)
 
 
+def status_em_loop():
+    """Situação dos trabalhos a cada ≤ 60 s (arquivo status.json e Visão)."""
+    while True:
+        try:
+            trabalhos.gravar_json()
+        except Exception as e:
+            print("status falhou:", e, file=sys.stderr)
+        time.sleep(30)
+
+
 def coletar_em_loop():
     while True:
         try:
@@ -333,6 +355,7 @@ def main():
     threading.Thread(target=coletar_em_loop, daemon=True).start()
     threading.Thread(target=aovivo.loop, daemon=True).start()
     threading.Thread(target=vigias_em_loop, daemon=True).start()
+    threading.Thread(target=status_em_loop, daemon=True).start()
     print("Orquestra em http://%s:%d" % (config.HOST, config.PORTA), flush=True)
     try:
         srv.serve_forever()

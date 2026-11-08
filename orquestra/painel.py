@@ -73,9 +73,12 @@ def passagem(itens, sessao):
     return {"texto": "\n".join(L), "arquivo": arq, "existe": False}
 
 
-def esperando(itens):
+def esperando(itens, status=None):
     """Sessões em ESPERANDO_DONO, da mais velha (parada há mais tempo) para a mais nova. Some sozinha quando a sessão volta a rodar."""
     ws = [i for i in _sessoes_claude(itens) if i.get("estado") == "esperando_dono"]
+    if status is not None:       # só pergunta real (resumo do turno com ask/blocked); relatório de fim de turno não conta
+        reais = {t["cli"] for t in status["trabalhos"] if t["estado"] == "esperando_dono"}
+        ws = [i for i in ws if i.get("id_completo") in reais]
     ws.sort(key=lambda i: -(i.get("ultimo_movimento_s") or 0))
     return [{"id": i["id"], "titulo": i["nome"], "parada_s": i.get("ultimo_movimento_s") or 0, "frase": i.get("ultima_frase") or i.get("etapa") or "",
              "link": (LINK_APP + i["app_id"]) if i.get("app_id") else None, "projeto": i.get("detalhe", "")} for i in ws]
@@ -85,7 +88,7 @@ def _dur(s):
     return "%d min" % (s // 60) if s < 3600 else "%d h %02d min" % (s // 3600, s % 3600 // 60) if s < 86400 else "%d d" % (s // 86400)
 
 
-def resumo_dia(itens=None, cotas=None, agora=None, max_idade=45):
+def resumo_dia(itens=None, cotas=None, agora=None, max_idade=45, status=None):
     """5 linhas: gasto por papel, tarefas feitas, gate de 1ª, o que espera o dono e as cotas."""
     if not itens and _cache["v"] and time.time() - _cache["t"] < max_idade and agora is None:
         return _cache["v"]
@@ -99,7 +102,7 @@ def resumo_dia(itens=None, cotas=None, agora=None, max_idade=45):
     auto = [t for t in feitas if t.get("auto")]
     rev = [t for t in feitas if t["entrega"]]
     gate = "%d%% (%d de %d revisadas)" % (round(100 * sum(1 for t in rev if t["entrega"] == "primeira") / len(rev)), sum(1 for t in rev if t["entrega"] == "primeira"), len(rev)) if rev else "sem tarefa revisada hoje"
-    espera = esperando(itens or [])
+    espera = esperando(itens or [], status)
     cs = cotas if cotas is not None else db.cotas()
     pedaco = lambda c: "%s %s%%%s" % ({"claude-5h": "5 h", "claude-semanal": "semanal", "codex": "Codex"}.get(c["agente"], c["agente"].replace("claude-semanal-", "semanal ")),
                                        round(c["usado_pct"]), " ⚠" if c["estoura"] else "")

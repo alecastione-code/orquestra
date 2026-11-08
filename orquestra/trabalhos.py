@@ -1,0 +1,289 @@
+"""Quadro de trabalhos com situação detectada sozinha, sem o dono validar nada.
+rodando → esperando dono → PR aberto → na fila → mesclado → no ar → conferido → terminado.
+Fontes (todas só leitura): metadados do app (`local_*.json`), transcript (PR citado), `gh pr view`, deployments do GitHub
+(o Railway publica o SUCCESS do commit lá; o CLI do Railway não está ligado a um projeto nesta máquina), `fila-unica.out` e o diário.
+O Orquestra NÃO arquiva sessão: só diz quais podem ser arquivadas (`arquivar`) e registra o que foi arquivado (`orq arquivada`)."""
+import glob
+import json
+import os
+import re
+import time
+from datetime import datetime
+
+from . import config, coletores, db, sellerturbo
+
+REPO = "alecastione-code/seller-turbo-painel"
+ETAPAS = ("rodando", "esperando_dono", "pr_aberto", "na_fila", "mesclado", "no_ar", "conferido", "terminado")
+RE_PR = re.compile(r"alecastione-code/seller-turbo-painel/pull/(\d+)")
+PROTEGIDA = re.compile(r"continua[cç][aã]o|orquestrador|chat-m[aã]e|ferramentas|painel seller turbo", re.I)
+RODANDO_S = 180          # transcript mexeu há menos de 3 min
+RECENTE_S = 1200         # não arquivar o que mexeu nos últimos 20 min
+_cache = {"pr": {}, "deploys": (0, [])}
+
+
+def _raiz_lote():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "claude-lote-consertos-20261018")
+
+
+def fila_path():
+    return os.environ.get("ORQUESTRA_FILA_UNICA") or os.path.join(_raiz_lote(), "fila-unica.out")
+
+
+def diario_path():
+    return os.environ.get("ORQUESTRA_DIARIO") or os.path.join(_raiz_lote(), "PASSAGEM-2026-10-31.md")
+
+
+def _ler(p, n=3_000_000):
+    try:
+        with coletores._abrir(p, encoding="utf-8", errors="replace") as f:
+            return f.read(n)
+    except (OSError, PermissionError):
+        return ""
+
+
+# ---------------------------------------------------------------- fontes
+def fila_eventos(agora=None):
+    """{PR: (epoch, texto)} do último evento de cada PR em fila-unica.out. As linhas só têm HH:MM: as datas saem de trás para frente."""
+    agora = agora or time.time()
+    linhas = [l for l in _ler(fila_path()).splitlines() if re.match(r"^\d\d:\d\d ", l)]
+    dia, ant, out = datetime.fromtimestamp(agora).replace(hour=0, minute=0, second=0, microsecond=0), None, {}
+    for l in reversed(linhas):
+        h, m = int(l[:2]), int(l[3:5])
+        if ant is not None and (h, m) > ant:      # o relógio "pulou" para a frente: é do dia anterior
+            dia = datetime.fromtimestamp(dia.timestamp() - 86400)
+        ant = (h, m)
+        mm = re.search(r"#(\d+)\s+(.*)", l)
+        if mm and int(mm.group(1)) not in out:
+            out[int(mm.group(1))] = (dia.replace(hour=h, minute=m).timestamp(), mm.group(2).strip())
+    return out
+
+
+def conferencias(agora=None):
+    """{PR: (epoch, quem)} das linhas do diário com `#N` e "conferid…"."""
+    ano = datetime.fromtimestamp(agora or time.time()).year
+    out = {}
+    for l in _ler(diario_path()).splitlines():
+        m = re.match(r"^- (\d\d)/(\d\d) (\d\d):(\d\d)\s", l)
+        if not m or not re.search(r"conferid", l, re.I):
+            continue
+        quem = re.search(r"conferid\w*\s+(?:por|pelo|pela)\s+([\wÀ-ú ]{2,30})", l, re.I)
+        t = datetime(ano, int(m.group(2)), int(m.group(1)), int(m.group(3)), int(m.group(4))).timestamp()
+        for n in re.findall(r"#(\d+)", l):
+            out[int(n)] = (t, (quem.group(1).strip() if quem else "orquestrador (diário)"))
+    return out
+
+
+def pr_info(numero, agora=None):
+    """{estado, mesclado_em, commit, url, rascunho} via `gh pr view`; mesclado/fechado fica em cache; None sem gh."""
+    agora = agora or time.time()
+    c = _cache["pr"].get(numero)
+    if c and (c[1]["estado"] != "OPEN" or agora - c[0] < 60):
+        return c[1]
+    try:
+        d = sellerturbo._rodar(["pr", "view", str(numero), "--repo", os.environ.get("ORQUESTRA_REPO", REPO),
+                                "--json", "state,mergedAt,mergeCommit,isDraft,url,title"])
+    except Exception:
+        return c[1] if c else None
+    info = {"estado": d.get("state"), "rascunho": d.get("isDraft"), "url": d.get("url"), "titulo": d.get("title"),
+            "commit": ((d.get("mergeCommit") or {}).get("oid") or "")[:40],
+            "mesclado_em": db.parse_instante(d["mergedAt"]) if d.get("mergedAt") else None}
+    _cache["pr"][numero] = (agora, info)
+    return info
+
+
+def deploys(agora=None):
+    """[(sha, epoch do SUCCESS)] dos deployments do GitHub (onde o Railway registra o resultado)."""
+    agora = agora or time.time()
+    if agora - _cache["deploys"][0] < 60:
+        return _cache["deploys"][1]
+    out = []
+    try:
+        repo = os.environ.get("ORQUESTRA_REPO", REPO)
+        for d in sellerturbo._rodar(["api", "repos/%s/deployments?per_page=30" % repo])[:30]:
+            sts = sellerturbo._rodar(["api", "repos/%s/deployments/%s/statuses" % (repo, d["id"])])
+            ok = [s for s in sts if s.get("state") == "success"]
+            if ok:
+                out.append((d["sha"], db.parse_instante(ok[-1]["created_at"])))
+    except Exception:
+        return _cache["deploys"][1]
+    _cache["deploys"] = (agora, out)
+    return out
+
+
+# ---------------------------------------------------------------- sessões do app
+def sessoes_app():
+    out = []
+    for p in glob.glob(os.path.join(config.sessoes_app(), "*", "*", "local_*.json")):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("cliSessionId") and not d.get("isArchived"):
+            out.append(d)
+    return out
+
+
+def _transcript(cli):
+    for p in glob.glob(os.path.join(config.claude_home(), "projects", "*", cli + ".jsonl")):
+        return p
+    return None
+
+
+def pergunta_real(d):
+    """Só conta como "esperando dono" a sessão que parou perguntando ou bloqueada (resumo do turno); relatório final não conta.
+    O resumo precisa ser do último turno."""
+    ps = d.get("postTurnSummary") if isinstance(d.get("postTurnSummary"), dict) else {}
+    if d.get("postTurnSummaryFor") and d.get("lastAssistantUuid") and d["postTurnSummaryFor"] != d["lastAssistantUuid"]:
+        return False
+    return bool(d.get("interruptedAwaitingPerson")) or ps.get("status_category") == "blocked" or bool(str(ps.get("needs_action") or "").strip())
+
+
+def ultima_frase(d):
+    ps = d.get("postTurnSummary") if isinstance(d.get("postTurnSummary"), dict) else {}
+    w = d.get("turnWrapUp") if isinstance(d.get("turnWrapUp"), dict) else {}
+    from .segredos import ocultar
+    return ocultar(w.get("description") or ps.get("status_detail") or "", 300)
+
+
+def pr_da_sessao(cli):
+    p = _transcript(cli)
+    if not p:
+        return None
+    achados = RE_PR.findall(coletores._cauda_texto(p, 400_000))
+    return int(achados[-1]) if achados else None
+
+
+# ---------------------------------------------------------------- regra de estado e de arquivamento
+def classificar(rodando, pergunta, pr=None, na_fila=False, noar=None, conferido=None):
+    """→ estado. `pr`: dict de pr_info ou None. A ordem é a do ciclo; rodando e pergunta real têm prioridade enquanto não há PR aberto."""
+    if rodando:
+        return "rodando"
+    if pr and pr.get("estado") == "OPEN":
+        return "na_fila" if na_fila else "pr_aberto"
+    if pergunta:
+        return "esperando_dono"
+    if pr and pr.get("estado") == "MERGED":
+        return "terminado" if conferido else "no_ar" if noar else "mesclado"
+    return "terminado"
+
+
+def arquivavel(t, fixadas=(), agora=None):
+    """(sim/não, motivo). Nunca: fixada, rodando, com PR aberto, esperando dono, orquestrador/mãe, ou mexida nos últimos 20 min."""
+    agora = agora or time.time()
+    if t["estado"] != "terminado":
+        return False, "não terminou (%s)" % t["estado"]
+    if t["sessao"] in fixadas or t["cli"] in fixadas:
+        return False, "fixada"
+    if t.get("pr") and t["pr"].get("estado") == "OPEN":
+        return False, "PR aberto"
+    if t.get("protegida"):
+        return False, "orquestrador/mãe"
+    if agora - (t.get("ultima_atividade") or 0) < RECENTE_S:
+        return False, "mexeu há menos de 20 min"
+    motivo = "PR #%d mesclado%s" % (t["pr"]["numero"], " e conferido" if t["etapas"].get("conferido") else "") if t.get("pr") else "terminada sem PR aberto"
+    return True, motivo
+
+
+# ---------------------------------------------------------------- varredura
+def _salvar(con, sessao, etapas):
+    con.execute("CREATE TABLE IF NOT EXISTS trabalhos_etapas (sessao TEXT PRIMARY KEY, etapas TEXT NOT NULL)")
+    antigo = con.execute("SELECT etapas FROM trabalhos_etapas WHERE sessao=?", (sessao,)).fetchone()
+    visto = json.loads(antigo[0]) if antigo else {}
+    for k, v in etapas.items():
+        visto.setdefault(k, v)                      # a primeira vez que se viu a etapa; fontes com hora própria já vêm com ela
+    con.execute("INSERT OR REPLACE INTO trabalhos_etapas(sessao,etapas) VALUES (?,?)", (sessao, json.dumps(visto)))
+    return visto
+
+
+def varrer(agora=None, fixadas=()):
+    agora = agora or time.time()
+    fila, conf, deps = fila_eventos(agora), conferencias(agora), deploys(agora)
+    out = []
+    with db.conectar() as con:
+        for d in sessoes_app():
+            cli = d["cliSessionId"]
+            arq = _transcript(cli)
+            ult = os.path.getmtime(arq) if arq else (int(d.get("lastActivityAt") or 0) / 1000.0)
+            rodando = agora - ult < RODANDO_S
+            n = pr_da_sessao(cli)
+            pr = None
+            if n:
+                pr = pr_info(n, agora)
+                if pr is not None:
+                    pr = dict(pr, numero=n)
+            na_fila = bool(n and n in fila and re.search(r"fila|reenfileirad|enfileirad|revisado", fila[n][1], re.I) and not re.search(r"MERGED|conflito|falhou", fila[n][1], re.I))
+            noar = next((t for sha, t in deps if pr and pr.get("commit") and sha.startswith(pr["commit"][:7])), None)
+            cf = conf.get(n) if n else None
+            perg = pergunta_real(d)
+            estado = classificar(rodando, perg, pr, na_fila, noar, cf)
+            etapas = {}
+            if pr:
+                etapas["pr_aberto"] = ult
+                if pr.get("mesclado_em"):
+                    etapas["mesclado"] = pr["mesclado_em"]
+                if noar:
+                    etapas["no_ar"] = noar
+                if cf:
+                    etapas["conferido"] = cf[0]
+            etapas[estado] = agora if estado in ("rodando", "esperando_dono", "na_fila", "terminado") else etapas.get(estado, agora)
+            etapas = _salvar(con, d["sessionId"], etapas)
+            t = {"titulo": d.get("title") or "(sem título)", "sessao": d["sessionId"], "cli": cli, "estado": estado, "ultima_atividade": ult,
+                 "pr": ({"numero": n, "estado": pr["estado"], "url": pr.get("url"), "rascunho": pr.get("rascunho")} if pr else ({"numero": n, "estado": None} if n else None)),
+                 "etapas": {k: v for k, v in etapas.items() if k in ETAPAS}, "conferido_por": cf[1] if cf else None,
+                 "ultima_frase": ultima_frase(d),
+                 "protegida": bool(PROTEGIDA.search(d.get("title") or "")) or any(x in (d.get("model") or "") for x in ("opus", "fable"))}
+            t["arquivar"], t["arquivar_motivo"] = arquivavel(t, fixadas, agora)
+            out.append(t)
+    return out
+
+
+def _iso(t):
+    return datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+
+
+def status(agora=None, fixadas=()):
+    agora = agora or time.time()
+    ts = varrer(agora, fixadas)
+    hoje = datetime.fromtimestamp(agora).strftime("%Y-%m-%d")
+    dia = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d")
+    for t in ts:
+        t["etapas"] = {k: _iso(v) for k, v in t["etapas"].items()}
+        t["ultima_atividade"] = _iso(t["ultima_atividade"])
+    conc = [t for t in ts if t["estado"] == "terminado" and t["ultima_atividade"][:10] == hoje]
+    with db.conectar() as con:
+        con.execute("CREATE TABLE IF NOT EXISTS arquivamentos (id INTEGER PRIMARY KEY AUTOINCREMENT, quando REAL NOT NULL, sessao TEXT NOT NULL, motivo TEXT DEFAULT '')")
+        arq = [dict(r) for r in con.execute("SELECT quando,sessao,motivo FROM arquivamentos WHERE quando>=? ORDER BY quando DESC", (agora - 86400,))]
+    contagem = {e: sum(1 for t in ts if t["estado"] == e) for e in ETAPAS}
+    return {"gerado_em": _iso(agora), "contagem": contagem, "trabalhos": ts, "concluidos_hoje": [t["sessao"] for t in conc],
+            "arquivar": [{"sessao": t["sessao"], "titulo": t["titulo"], "motivo": t["arquivar_motivo"]} for t in ts if t["arquivar"]],
+            "arquivadas_24h": [{"hora": _iso(a["quando"]), "sessao": a["sessao"], "motivo": a["motivo"]} for a in arq]}
+
+
+def registrar_arquivada(sessao, motivo=""):
+    """Linha de log (hora, sessão, motivo) de uma sessão que quem tem o poder de arquivar (list_sessions/archive_session) arquivou."""
+    with db.conectar() as con:
+        con.execute("CREATE TABLE IF NOT EXISTS arquivamentos (id INTEGER PRIMARY KEY AUTOINCREMENT, quando REAL NOT NULL, sessao TEXT NOT NULL, motivo TEXT DEFAULT '')")
+        con.execute("INSERT INTO arquivamentos(quando,sessao,motivo) VALUES (?,?,?)", (time.time(), sessao, motivo))
+        db.evento(con, "arquivada", "%s: %s" % (sessao, motivo))
+
+
+_ultimo = {"status": None}
+
+
+def ultimo():
+    """Último status calculado pelo servidor (None antes da primeira varredura)."""
+    return _ultimo["status"]
+
+
+def gravar_json(agora=None):
+    """Arquivo ~/Library/Application Support/Orquestra/status.json (atualizado a cada ≤ 60 s pelo servidor)."""
+    s = status(agora)
+    p = os.environ.get("ORQUESTRA_STATUS_JSON") or os.path.join(config.casa_orquestra(), "status.json")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(s, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+    _ultimo["status"] = s
+    return s

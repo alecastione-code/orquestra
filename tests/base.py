@@ -18,6 +18,11 @@ class Base(unittest.TestCase):
             "ORQUESTRA_LOGS_CODEX": os.path.join(self.tmp, "logs"),
             "ORQUESTRA_SEM_GH": "1",
             "ORQUESTRA_SEM_TOP": "1",
+            "ORQUESTRA_PS": "",
+            "ORQUESTRA_STATUS_JSON": os.path.join(self.tmp, "home", "status.json"),
+            "ORQUESTRA_FILA_UNICA": os.path.join(self.tmp, "fila-unica.out"),
+            "ORQUESTRA_DIARIO": os.path.join(self.tmp, "diario.md"),
+            "ORQUESTRA_APP_SESSIONS": os.path.join(self.tmp, "app"),
         }
         self._antigo = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)

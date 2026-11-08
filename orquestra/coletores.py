@@ -72,6 +72,8 @@ def _titulo_processo(cmd):
 
 
 def _ps():
+    if "ORQUESTRA_PS" in os.environ:      # testes: nenhum processo real entra na conta
+        return os.environ["ORQUESTRA_PS"]
     try:
         return subprocess.run(["ps", "-axww", "-o", "pid=,etime=,command="], capture_output=True, text=True,
                               timeout=10).stdout
