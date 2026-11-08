@@ -14,7 +14,7 @@ from . import config, coletores, db, sellerturbo
 
 REPO = "alecastione-code/seller-turbo-painel"
 ETAPAS = ("rodando", "esperando_dono", "pr_aberto", "na_fila", "mesclado", "no_ar", "conferido", "terminado")
-RE_PR = re.compile(r"alecastione-code/seller-turbo-painel/pull/(\d+)")
+RE_PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 PROTEGIDA = re.compile(r"continua[cç][aã]o|orquestrador|chat-m[aã]e|ferramentas|painel seller turbo", re.I)
 RODANDO_S = 180          # transcript mexeu há menos de 3 min
 RECENTE_S = 1200         # não arquivar o que mexeu nos últimos 20 min
@@ -73,21 +73,21 @@ def conferencias(agora=None):
     return out
 
 
-def pr_info(numero, agora=None):
+def pr_info(numero, agora=None, repo=None):
     """{estado, mesclado_em, commit, url, rascunho} via `gh pr view`; mesclado/fechado fica em cache; None sem gh."""
     agora = agora or time.time()
-    c = _cache["pr"].get(numero)
+    repo = repo or os.environ.get("ORQUESTRA_REPO", REPO)
+    c = _cache["pr"].get((repo, numero))
     if c and (c[1]["estado"] != "OPEN" or agora - c[0] < 60):
         return c[1]
     try:
-        d = sellerturbo._rodar(["pr", "view", str(numero), "--repo", os.environ.get("ORQUESTRA_REPO", REPO),
-                                "--json", "state,mergedAt,mergeCommit,isDraft,url,title"])
+        d = sellerturbo._rodar(["pr", "view", str(numero), "--repo", repo, "--json", "state,mergedAt,createdAt,mergeCommit,isDraft,url,title"])
     except Exception:
         return c[1] if c else None
-    info = {"estado": d.get("state"), "rascunho": d.get("isDraft"), "url": d.get("url"), "titulo": d.get("title"),
+    info = {"repo": repo, "criado_em": db.parse_instante(d["createdAt"]) if d.get("createdAt") else None, "estado": d.get("state"), "rascunho": d.get("isDraft"), "url": d.get("url"), "titulo": d.get("title"),
             "commit": ((d.get("mergeCommit") or {}).get("oid") or "")[:40],
             "mesclado_em": db.parse_instante(d["mergedAt"]) if d.get("mergedAt") else None}
-    _cache["pr"][numero] = (agora, info)
+    _cache["pr"][(repo, numero)] = (agora, info)
     return info
 
 
@@ -130,6 +130,14 @@ def _transcript(cli):
     return None
 
 
+def _turno_aberto(d, agora):
+    """Mensagem do dono depois da última borda de turno e atividade recente: o turno ainda está em andamento (isRunning do app)."""
+    try:
+        return int(d.get("latestUserFrameAt") or 0) > int(d.get("lastTurnEdgeAt") or 0) and agora - int(d.get("lastActivityAt") or 0) / 1000.0 < 1800
+    except (TypeError, ValueError):
+        return False
+
+
 def pergunta_real(d):
     """Só conta como "esperando dono" a sessão que parou perguntando ou bloqueada (resumo do turno); relatório final não conta.
     O resumo precisa ser do último turno."""
@@ -146,16 +154,58 @@ def ultima_frase(d):
     return ocultar(w.get("description") or ps.get("status_detail") or "", 300)
 
 
-def pr_da_sessao(cli):
+def _ramo(cli):
     p = _transcript(cli)
     if not p:
         return None
-    achados = RE_PR.findall(coletores._cauda_texto(p, 400_000))
-    return int(achados[-1]) if achados else None
+    info = coletores._ler_transcript(p, os.path.getmtime(p), os.path.getsize(p))
+    return info.get("branch")
+
+
+def pr_criado_no_transcript(cli):
+    """(repo, número) do último PR que a sessão criou com `gh pr create` (lê o resultado da ferramenta); None se nunca criou."""
+    p = _transcript(cli)
+    if not p:
+        return None
+    criando, achado = set(), None
+    for linha in _ler(p, 6_000_000).splitlines():
+        if "gh pr create" not in linha and not criando:
+            continue
+        try:
+            o = json.loads(linha)
+        except ValueError:
+            continue
+        c = (o.get("message") or {}).get("content")
+        for x in c if isinstance(c, list) else []:
+            if x.get("type") == "tool_use" and "gh pr create" in str((x.get("input") or {}).get("command", "")):
+                criando.add(x.get("id"))
+            elif x.get("type") == "tool_result" and x.get("tool_use_id") in criando:
+                txt = x.get("content") if isinstance(x.get("content"), str) else " ".join(str(y.get("text", "")) for y in (x.get("content") or []) if isinstance(y, dict))
+                m = RE_PR_URL.findall(txt)
+                if m:
+                    achado = (m[-1][0], int(m[-1][1]))
+    return achado
+
+
+def pr_da_sessao(cli, titulo=""):
+    """PR próprio da sessão: o PR cujo headRefName é o branch dela, ou o que ela criou com `gh pr create`.
+    Orquestrador/mãe não tem PR próprio (só revisa). Devolve (repo, número) ou None."""
+    if PROTEGIDA.search(titulo or ""):
+        return None
+    ramo = _ramo(cli)
+    repo = os.environ.get("ORQUESTRA_REPO", REPO)
+    if ramo and ramo not in ("main", "master", "HEAD"):
+        try:
+            prs = sellerturbo._rodar(["pr", "list", "--repo", repo, "--head", ramo, "--state", "all", "--json", "number", "--limit", "1"])
+        except Exception:
+            prs = []
+        if prs:
+            return repo, prs[0]["number"]
+    return pr_criado_no_transcript(cli)
 
 
 # ---------------------------------------------------------------- regra de estado e de arquivamento
-def classificar(rodando, pergunta, pr=None, na_fila=False, noar=None, conferido=None):
+def classificar(rodando, pergunta, pr=None, na_fila=False, noar=None, conferido=None, outro_repo=False):
     """→ estado. `pr`: dict de pr_info ou None. A ordem é a do ciclo; rodando e pergunta real têm prioridade enquanto não há PR aberto."""
     if rodando:
         return "rodando"
@@ -164,6 +214,8 @@ def classificar(rodando, pergunta, pr=None, na_fila=False, noar=None, conferido=
     if pergunta:
         return "esperando_dono"
     if pr and pr.get("estado") == "MERGED":
+        if outro_repo:           # só o PR do painel Seller Turbo exige conferência registrada no diário
+            return "terminado"
         return "terminado" if conferido else "no_ar" if noar else "mesclado"
     return "terminado"
 
@@ -186,14 +238,20 @@ def arquivavel(t, fixadas=(), agora=None):
 
 
 # ---------------------------------------------------------------- varredura
+OBSERVADAS = ("rodando", "esperando_dono", "na_fila", "terminado")
+
+
 def _salvar(con, sessao, etapas):
+    """Guarda só as etapas que o quadro OBSERVOU (hora da 1ª vez que viu). As que têm hora de fonte (PR criado, mesclado, no ar,
+    conferido) vêm sempre da fonte e nunca ficam gravadas: assim um PR atribuído errado não deixa rastro."""
     con.execute("CREATE TABLE IF NOT EXISTS trabalhos_etapas (sessao TEXT PRIMARY KEY, etapas TEXT NOT NULL)")
     antigo = con.execute("SELECT etapas FROM trabalhos_etapas WHERE sessao=?", (sessao,)).fetchone()
-    visto = json.loads(antigo[0]) if antigo else {}
-    for k, v in etapas.items():
-        visto.setdefault(k, v)                      # a primeira vez que se viu a etapa; fontes com hora própria já vêm com ela
+    visto = {k: v for k, v in (json.loads(antigo[0]) if antigo else {}).items() if k in OBSERVADAS}
+    for k in OBSERVADAS:
+        if k in etapas:
+            visto.setdefault(k, etapas[k])
     con.execute("INSERT OR REPLACE INTO trabalhos_etapas(sessao,etapas) VALUES (?,?)", (sessao, json.dumps(visto)))
-    return visto
+    return {**visto, **{k: v for k, v in etapas.items() if k not in OBSERVADAS}}
 
 
 def varrer(agora=None, fixadas=()):
@@ -205,34 +263,39 @@ def varrer(agora=None, fixadas=()):
             cli = d["cliSessionId"]
             arq = _transcript(cli)
             ult = os.path.getmtime(arq) if arq else (int(d.get("lastActivityAt") or 0) / 1000.0)
-            rodando = agora - ult < RODANDO_S
-            n = pr_da_sessao(cli)
+            rodando = agora - ult < RODANDO_S or _turno_aberto(d, agora)
+            achado = pr_da_sessao(cli, d.get("title") or "")
+            repo_pr, n = achado if achado else (None, None)
             pr = None
             if n:
-                pr = pr_info(n, agora)
+                pr = pr_info(n, agora, repo_pr)
                 if pr is not None:
                     pr = dict(pr, numero=n)
-            na_fila = bool(n and n in fila and re.search(r"fila|reenfileirad|enfileirad|revisado", fila[n][1], re.I) and not re.search(r"MERGED|conflito|falhou", fila[n][1], re.I))
+            outro = bool(repo_pr and repo_pr != os.environ.get("ORQUESTRA_REPO", REPO))
+            na_fila = bool(n and not outro and n in fila and re.search(r"fila|reenfileirad|enfileirad|revisado", fila[n][1], re.I) and not re.search(r"MERGED|conflito|falhou", fila[n][1], re.I))
             noar = next((t for sha, t in deps if pr and pr.get("commit") and sha.startswith(pr["commit"][:7])), None)
-            cf = conf.get(n) if n else None
+            cf = conf.get(n) if n and not outro else None
             perg = pergunta_real(d)
-            estado = classificar(rodando, perg, pr, na_fila, noar, cf)
+            estado = classificar(rodando, perg, pr, na_fila, noar, cf, outro)
             etapas = {}
             if pr:
-                etapas["pr_aberto"] = ult
+                etapas["pr_aberto"] = pr.get("criado_em") or ult
                 if pr.get("mesclado_em"):
                     etapas["mesclado"] = pr["mesclado_em"]
                 if noar:
                     etapas["no_ar"] = noar
                 if cf:
                     etapas["conferido"] = cf[0]
-            etapas[estado] = agora if estado in ("rodando", "esperando_dono", "na_fila", "terminado") else etapas.get(estado, agora)
+            if estado in OBSERVADAS:
+                etapas[estado] = agora
             etapas = _salvar(con, d["sessionId"], etapas)
+            if estado == "terminado":      # PR de outro repositório termina ao mesclar; sem PR, na hora do fim do turno; do painel, ao conferir
+                etapas["terminado"] = (pr or {}).get("mesclado_em") if outro and pr else cf[0] if cf else ult if not pr else etapas.get("terminado")
             t = {"titulo": d.get("title") or "(sem título)", "sessao": d["sessionId"], "cli": cli, "estado": estado, "ultima_atividade": ult,
                  "pr": ({"numero": n, "estado": pr["estado"], "url": pr.get("url"), "rascunho": pr.get("rascunho")} if pr else ({"numero": n, "estado": None} if n else None)),
                  "etapas": {k: v for k, v in etapas.items() if k in ETAPAS}, "conferido_por": cf[1] if cf else None,
                  "ultima_frase": ultima_frase(d),
-                 "protegida": bool(PROTEGIDA.search(d.get("title") or "")) or any(x in (d.get("model") or "") for x in ("opus", "fable"))}
+                 "protegida": bool(PROTEGIDA.search(d.get("title") or ""))}
             t["arquivar"], t["arquivar_motivo"] = arquivavel(t, fixadas, agora)
             out.append(t)
     return out
