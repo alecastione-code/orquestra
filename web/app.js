@@ -97,12 +97,20 @@ function esperandoCard(ws) {
 }
 function contextoFaixas(cs) {
   if (!cs || !cs.length) return null;
-  const copiar = async (c, ev) => {
-    try { const r = await api("/api/passagem?id=" + encodeURIComponent(c.sessao)); await navigator.clipboard.writeText(r.texto); ev.target.textContent = r.existe ? "PASSAGEM.md copiada ✓" : "Copiado (sem PASSAGEM.md)"; }
-    catch (e) { alert("Não consegui copiar a passagem: " + e.message); }
-  };
-  return h("div", { class: "c12" }, cs.map((c) => h("div", { class: "alerta " + (c.nivel === "amarelo" ? "amarela" : "") }, c.texto,
-    h("button", { class: "sec", style: "margin-left:10px;padding:3px 12px;font-size:12px", onclick: (ev) => copiar(c, ev) }, "Copiar passagem"))));
+  const COR = { criando: "alerta amarela", passou: "alerta ok", nao_passou: "alerta" };
+  return h("div", { class: "c12" }, cs.map((c) => h("div", { class: COR[c.estado] || "alerta" },
+    c.link ? h("a", { class: "lk", href: c.link, title: c.estado === "passou" ? "Abrir a sessão nova" : "Abrir o chat" }, c.texto) : c.texto)));
+}
+function arquivadorCard(a) {
+  if (!a) return null;
+  const t = a.tempo_status_s;
+  return h("section", { class: "card c12" + (a.atrasado ? " espera" : "") }, h("h2", {}, "Arquivador",
+      h("em", {}, a.ultima ? "última rodada " + horaTxt(a.ultima) + " · próxima " + horaTxt(a.proxima) : "nenhuma rodada ainda")),
+    a.atrasado ? h("div", { class: "alerta" }, "Mais de 70 min sem rodada do arquivador (tarefa agendada orquestra-arquivador).") : null,
+    a.erro ? h("div", { class: "alerta" }, "Erro na rodada " + horaTxt(a.erro.quando) + ": " + a.erro.texto) : null,
+    h("p", { class: "ef" }, "Arquivadas nesta rodada: " + (a.arquivadas.length ? a.arquivadas.map((x) => x.sessao + " (" + x.motivo.replace(" (arquivador automático)", "") + ")").join(" · ") : "nenhuma")),
+    h("p", { class: "ef" }, "Puladas: " + (a.puladas.length ? a.puladas.map((x) => x.titulo + " — " + x.motivo).join(" · ") : "nenhuma")),
+    h("p", { class: "ef" }, "orq status --json: " + (t == null ? "ainda não medido" : t.toFixed(2).replace(".", ",") + " s" + (t < 1 ? " (meta < 1 s ✓)" : " ⚠ acima da meta de 1 s"))));
 }
 const ROT_ETAPA = { pr_aberto: "PR aberto", na_fila: "na fila", mesclado: "mesclado", no_ar: "no ar", conferido: "conferido", terminado: "terminado" };
 function concluidosHoje(t) {
@@ -153,7 +161,7 @@ function telaVisao() {
   const recOut = h("div", {}, r ? h("div", { class: "resp" }, h("b", {}, "Nível " + r.nivel + " · " + r.executor), " (" + r.modelo + ")" + (r.dono ? " · precisa do dono" : ""), h("br"), r.porque,
     r.alternativa ? h("div", { style: "margin-top:6px;color:var(--mudo)" }, "Alternativa: " + r.alternativa) : null) : null);
   return h("div", { class: "grade" },
-    resumoDiaCard(d.resumo_dia), esperandoCard(d.esperando), concluidosHoje(d.trabalhos), contextoFaixas(d.contexto), pendencias(d),
+    resumoDiaCard(d.resumo_dia), esperandoCard(d.esperando), concluidosHoje(d.trabalhos), contextoFaixas(d.contexto), arquivadorCard(d.arquivador), pendencias(d),
     d.economia_dia && d.economia_dia.tarefas ? h("div", { class: "c12" }, h("div", { class: "resp" }, h("b", {}, "Economia estimada hoje: R$ " + d.economia_dia.valor.toFixed(2)), " em " + d.economia_dia.tarefas + " tarefa(s) vs. executar no modelo do orquestrador (estimativa por tokens × config/precos.json).")) : null,
     d.desperdicio && d.desperdicio.length ? h("div", { class: "c12" }, d.desperdicio.map((x) => h("div", { class: "alerta" }, h("b", {}, "Desperdício · " + x.projeto + " (" + x.modelo + "): "), x.sugestao))) : null,
     d.alertas.length ? h("div", { class: "c12" }, d.alertas.map((a) => h("div", { class: "alerta" }, a))) : null,
@@ -305,7 +313,7 @@ function telaDia() {
       i.tipo === "tarefa" ? [h("b", {}, "#" + i.id + " " + i.titulo), h("small", {}, (i.duracao_s ? dur(i.duracao_s) + " · " : "") + i.custo + (i.resultado ? " · " + i.resultado : ""))] : i.titulo))
       : h("div", { class: "vazio" }, "Nada registrado neste dia."));
 }
-const GATE = { falhou: ["Gate falhou", "#ff5d5d"], pendente: ["Rodando", "#f5c542"], ok: ["Gate ok", "#5fd39a"], "sem checks": ["Sem checks", "#a9aaa5"] };
+const GATE = { falhou: ["Gate falhou", "#ff5d5d"], pendente: ["Rodando", "#f5c542"], ok: ["Gate ok", "#5fd39a"], "sem checks": ["Sem checks", "#a9aaa5"], "fora da vez": ["Fora da vez", "#a9aaa5"] };
 function telaSeller() {
   const d = cacheST; if (!d) return h("div", { class: "vazio" }, "Carregando…");
   return h("div", { class: "grade" },

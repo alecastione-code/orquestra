@@ -95,7 +95,7 @@ def visao():
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
             "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])) + desperdicio.executores_caros(),
-            "contexto": painel.alertas_contexto(itens_av), "esperando": painel.esperando(itens_av, st), "resumo_dia": painel.resumo_dia(itens_av, cs, status=st), "trabalhos": trabalhos_resumo(st), "placar_auto": db.placar_executores(time.time() - 86400 * 7), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
+            "contexto": painel.alertas_contexto(itens_av), "esperando": painel.esperando(itens_av, st), "resumo_dia": painel.resumo_dia(itens_av, cs, status=st), "trabalhos": trabalhos_resumo(st), "arquivador": trabalhos.arquivador(st=st) if st else None, "placar_auto": db.placar_executores(time.time() - 86400 * 7), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
 
 
 class Erro(Exception):
@@ -137,8 +137,6 @@ def api_get(caminho, q):
     if caminho == "/api/executores":
         executores.sincronizar()
         return [t for t in db.tarefas() if t.get("auto")]
-    if caminho == "/api/passagem":
-        return painel.passagem(aovivo.fotografia()["itens"], (q.get("id") or [""])[0])
     if caminho == "/api/status":
         return trabalhos.status()
     if caminho == "/api/resumo-dia":

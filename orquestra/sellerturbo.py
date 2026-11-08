@@ -44,6 +44,14 @@ def gate(rollup):
     return "ok", []
 
 
+SUITE = re.compile(r"^Release tests \d/\d$")
+
+
+def gate_de_verdade(falhos, rotulos):
+    """Fora da vez (sem rótulo fila:vez) o release-gate recusa com "exige a suíte completa": só conta se a suíte (Release tests N/2) falhou."""
+    return "fila:vez" in rotulos or any(SUITE.match(f or "") for f in falhos)
+
+
 def resumir_prs(prs):
     saida = []
     for p in prs:
@@ -51,6 +59,8 @@ def resumir_prs(prs):
         if not PREFIXOS.match(ramo):
             continue
         g, falhos = gate(p.get("statusCheckRollup"))
+        if g == "falhou" and not gate_de_verdade(falhos, {r.get("name") for r in p.get("labels") or []}):
+            g = "fora da vez"
         saida.append({"numero": p["number"], "titulo": p.get("title", ""), "ramo": ramo, "rascunho": p.get("isDraft", False),
                       "gate": g, "falhos": falhos, "atualizado": p.get("updatedAt"), "url": p.get("url")})
     return sorted(saida, key=lambda x: x["numero"], reverse=True)
@@ -86,7 +96,7 @@ def atualizar(repo=None):
     d = {"repo": repo, "quando": time.time(), "prs": [], "deploys": [], "fila_unica": fila_unica(), "erro": None}
     try:
         d["prs"] = resumir_prs(_rodar(["pr", "list", "--repo", repo, "--state", "open", "--limit", "60", "--json",
-                                       "number,title,headRefName,statusCheckRollup,updatedAt,isDraft,url"]))
+                                       "number,title,headRefName,statusCheckRollup,updatedAt,isDraft,url,labels"]))
         d["deploys"] = resumir_deploys(_rodar(["run", "list", "--repo", repo, "--limit", "8", "--json",
                                                "databaseId,displayTitle,status,conclusion,workflowName,createdAt,headBranch,url"]))
     except Exception as e:  # sem rede / gh deslogado: o painel mostra o erro, nada quebra

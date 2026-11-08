@@ -106,6 +106,7 @@ def montar():
     ex = s.add_parser("executores"); ex.add_argument("--json", action="store_true"); ex.add_argument("--limite", type=int, default=15)
     st_ = s.add_parser("status"); st_.add_argument("--json", action="store_true"); st_.add_argument("--fixadas", default="", help="ids (local_… ou CLI) das sessões fixadas, separados por vírgula")
     ar_ = s.add_parser("arquivada"); ar_.add_argument("sessao"); ar_.add_argument("--motivo", default="")
+    s.add_parser("arquivador-erro", help="anota o erro de uma rodada do arquivador (aparece no cartão Arquivador)").add_argument("linha")
     s.add_parser("ponte").add_argument("--json", action="store_true")
     rd = s.add_parser("resumo-dia"); rd.add_argument("--json", action="store_true")
     es = s.add_parser("esperando"); es.add_argument("--json", action="store_true")
@@ -296,8 +297,11 @@ def main(argv=None, out=None):
                     P("executores (7 d) %-22s %-28s %3d tarefas · %d feitas · %d bloqueadas · %d rodando · ≈ R$ %.2f" % (
                         r["modelo"] or "?", r["executor"] or "—", r["total"], r["feitas"] or 0, r["bloqueadas"] or 0, r["rodando"] or 0, r["brl"] or 0))
         elif a.cmd == "status":
+            import time as _t
             from . import trabalhos
+            t0 = _t.perf_counter()
             r = trabalhos.status(fixadas=set(x for x in a.fixadas.split(",") if x))
+            trabalhos.registrar_tempo_status(_t.perf_counter() - t0)       # meta < 1 s; aparece no cartão Arquivador
             if a.json:
                 P(json.dumps(r, ensure_ascii=False, indent=1))
             else:
@@ -308,6 +312,10 @@ def main(argv=None, out=None):
             from . import trabalhos
             trabalhos.registrar_arquivada(a.sessao, a.motivo)
             P("registrado")
+        elif a.cmd == "arquivador-erro":
+            from . import trabalhos
+            trabalhos.registrar_erro_arquivador(a.linha)
+            P("erro anotado")
         elif a.cmd == "ponte":
             from . import ponte
             r = ponte.sincronizar()
