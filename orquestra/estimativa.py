@@ -31,7 +31,7 @@ def _chave_indice():
 
 
 def _indice():
-    """Lista ordenada de (início do balde de 10 min, modelo, tokens ponderados sem o peso do modelo)."""
+    """Lista ordenada de (início do balde de 1 min, modelo, tokens ponderados sem o peso do modelo)."""
     k = _chave_indice()
     if _idx["k"] == k:
         return _idx["ts"], _idx["linhas"]
@@ -47,10 +47,10 @@ def _indice():
 
 
 def tokens_ponderados(t_ini, t_fim, filtro=None):
-    """Σ peso_do_modelo × tokens ponderados com o balde (ponto médio) em [t_ini, t_fim). `filtro`: só modelos cujo id contém o texto."""
+    """Σ peso_do_modelo × tokens ponderados com o balde de 1 min (ponto médio) em [t_ini, t_fim). `filtro`: só modelos cujo id contém o texto."""
     ts, linhas = _indice()
     p = pesos()
-    a, b = bisect.bisect_left(ts, int(t_ini) - 300), bisect.bisect_left(ts, int(t_fim) - 300)
+    a, b = bisect.bisect_left(ts, int(t_ini) - 30), bisect.bisect_left(ts, int(t_fim) - 30)
     total = 0.0
     for _, modelo, w in linhas[a:b]:
         if filtro and filtro not in modelo.lower():
@@ -96,9 +96,12 @@ def estimar(agente, leituras, renova_em, janela_h, agora=None):
         ref_t, base, resetou = renova - periodo, 0.0, True
     w = tokens_ponderados(ref_t, agora, filtro)
     est = min(100.0, base + (f * w if f else 0.0))
-    span = 3600.0 if janela_h <= 24 else 86400.0     # ritmo: pts/h na janela curta, pts/dia na semanal
-    decorrido = max(min(span, agora - ref_t), 60.0)   # janela que começou há pouco: extrapola só o que já passou
-    ritmo = (f or 0.0) * tokens_ponderados(max(agora - span, ref_t), agora, filtro) * (span / decorrido)
+    # ritmo: pts/h na janela curta (última hora), pts/dia na semanal (últimas 24 h). Janela jovem extrapola só o que já passou,
+    # com um piso (15 min / 6 h) para uma rajada curta não virar "ritmo do dia" absurdo.
+    span = 3600.0 if janela_h <= 24 else 86400.0
+    inicio_ef = renova - periodo if renova else ref_t
+    decorrido = max(min(span, agora - inicio_ef), 900.0 if janela_h <= 24 else 21600.0)
+    ritmo = (f or 0.0) * tokens_ponderados(max(agora - span, inicio_ef), agora, filtro) * (span / decorrido)
     return {"estimado_pct": round(est, 1), "base_pct": u0, "confirmado_t": t0, "fator": f, "tokens_ponderados": w, "resetou": resetou,
             "renova_efetiva": renova, "ritmo": round(ritmo, 2) if f else None,   # sem fator, o ritmo vem das leituras reais
             "origem": "estimado" if (resetou or est - u0 >= 0.5) else "confirmado"}

@@ -14,7 +14,7 @@ PERGUNTA = re.compile(r"\b(e a[ií]|eai|como t[aá]|como est[aá]|j[aá] termino
 RE_SKILL_PATH = re.compile(r"/skills/([^/]+)/(SKILL\.md|references/.+|scripts/.+)$")
 RE_CMD = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
 BYTES_POR_TOKEN = 3.5
-VERSAO_CLAUDE = 2  # 2: guarda baldes de 10 min por modelo para estimar o uso das janelas do plano
+VERSAO_CLAUDE = 3  # 3: baldes de 1 min por modelo para estimar o uso das janelas do plano
 VERSAO_CODEX = 4   # 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
 
 
@@ -116,7 +116,7 @@ def _consolidar(caminho, cwd, recs, perguntas):
             d["n"] += 1
             for k in ("i", "o", "cr", "cw"):
                 d[k] += g[k]
-            b = baldes.setdefault("%d|%s" % (int(g["ts"] // 600) * 600, g["modelo"]), [0, 0, 0, 0])
+            b = baldes.setdefault("%d|%s" % (int(g["ts"] // 60) * 60, g["modelo"]), [0, 0, 0, 0])
             for n_, k in enumerate(("i", "o", "cr", "cw")):
                 b[n_] += g[k]
             if atual:

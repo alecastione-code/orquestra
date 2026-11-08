@@ -179,8 +179,8 @@ def main(argv=None, out=None):
                     cotas_mod.nome(c["agente"]), c["usado_pct"], c["disponivel_pct"], _quando(c["renova_em"]), c["horas_ate_renovar"],
                     c["ritmo_atual"], c["ritmo_unidade"], c["ritmo_permitido"], c["previsao_fim_pct"],
                     "  ⚠ VAI ESTOURAR" if c["estoura"] else "",
-                    "  [%s: confirmado %s%% há %s%s]" % ("estimado" if c["origem"] == "estimado" else c["origem"], c["confirmado_pct"], cotas_mod.idade_texto(c["idade_leitura_s"]),
-                                                    ", leitura velha" if c["leitura_velha"] else "")))
+                    "  [%sconfirmado %s%% há %s%s]" % ("estimado; " if c["origem"] == "estimado" else "zerou na renovação; " if c["resetou"] else "", c["confirmado_pct"],
+                                                  cotas_mod.idade_texto(c["idade_leitura_s"]), ", leitura velha" if c["leitura_velha"] else "")))
         elif a.cmd == "pulso":
             db.pulso(a.agente or _eu(), a.nota); P("pulso de %s" % (a.agente or _eu()))
         elif a.cmd == "projeto":

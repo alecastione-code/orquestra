@@ -1,6 +1,7 @@
 import http.server
 import json
 import os
+import signal
 import stat
 import subprocess
 import threading
@@ -25,7 +26,11 @@ class TestAcoes(Base):
         time.sleep(0.4)
 
     def tearDown(self):
-        self.p.kill(); self.p.wait()
+        try:
+            os.killpg(self.p.pid, signal.SIGKILL)       # o script + o `sleep 60` filho (sem deixar órfãos)
+        except ProcessLookupError:
+            pass
+        self.p.wait()
         super().tearDown()
 
     def test_pausar_retomar_encerrar_com_registro(self):
