@@ -306,10 +306,12 @@ def classificar(rodando, pergunta, pr=None, na_fila=False, noar=None, conferido=
 
 
 def arquivavel(t, fixadas=(), agora=None):
-    """(sim/não, motivo). Quem passou a vez sai (menos fixada ou no meio de um turno). Fora isso, nunca: fixada, rodando, com PR aberto, esperando dono, orquestrador/mãe, ou mexida nos últimos 20 min."""
+    """(sim/não, motivo). Com filha viva (não arquivada nem desligada) nunca. Quem passou a vez sai (menos fixada ou no meio de um turno). Fora isso, nunca: fixada, rodando, com PR aberto, esperando dono, orquestrador/mãe, ou mexida nos últimos 20 min."""
     agora = agora or time.time()
     if t["sessao"] in fixadas or t["cli"] in fixadas:
         return False, "fixada"
+    if t.get("filha_viva"):             # arquivar a mãe arquiva junto as filhas paradas: espera elas se desligarem (detach) ou serem arquivadas
+        return False, "sessão filha viva: %s" % t["filha_viva"]
     if t.get("passou_vez") and t["estado"] != "rodando":     # passou a vez: sai mesmo protegida por papel ou com PR (a sessão nova segue o trabalho)
         return True, "passou a vez para %s" % t["passou_vez"]
     if t["estado"] != "terminado":
@@ -346,6 +348,8 @@ def varrer(agora=None, fixadas=()):
     fila, conf, deps = fila_eventos(agora), conferencias(agora), deploys(agora)
     todas = sessoes_app(todas=True)
     passou = {p["sessao"]: p["nova_titulo"] for p in passagens(agora, todas) if p["estado"] == "passou" and p["nova_turnos"] >= 1}   # a nova já respondeu 1 turno
+    filhas = {(f.get("spawnedFrom") or {}).get("sessionId"): f.get("title") or f["sessionId"]
+              for f in todas if not f.get("isArchived") and not f.get("lineageDetached")}
     out = []
     with db.conectar() as con:
         for d in todas:
@@ -386,7 +390,7 @@ def varrer(agora=None, fixadas=()):
                  "pr": ({"numero": n, "estado": pr["estado"], "url": pr.get("url"), "rascunho": pr.get("rascunho")} if pr else ({"numero": n, "estado": None} if n else None)),
                  "etapas": {k: v for k, v in etapas.items() if k in ETAPAS}, "conferido_por": cf[1] if cf else None,
                  "ultima_frase": ultima_frase(d),
-                 "protegida": bool(PROTEGIDA.search(d.get("title") or "")), "passou_vez": passou.get(d["sessionId"])}
+                 "protegida": bool(PROTEGIDA.search(d.get("title") or "")), "passou_vez": passou.get(d["sessionId"]), "filha_viva": filhas.get(d["sessionId"])}
             t["arquivar"], t["arquivar_motivo"] = arquivavel(t, fixadas, agora)
             out.append(t)
     return out

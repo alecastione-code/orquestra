@@ -51,7 +51,7 @@ class TestPassagem(Sessoes):
         self.aviso(VELHO, 433_914, 3600)
         criado = time.time() - 3500
         self.app("c0d2098c-1111-2222-3333-444444444444", "Orquestrador do painel (continuação)", criado=criado,
-                 spawnedFrom={"sessionId": "local_3ba59e0f"}, completedTurns=1)
+                 spawnedFrom={"sessionId": "local_3ba59e0f"}, completedTurns=1, lineageDetached=True)
         (a,) = painel.alertas_contexto()
         self.assertEqual(a["estado"], "passou")
         self.assertEqual(a["texto"], "Seller Turbo continuação passou a vez para Orquestrador do painel (continuação) às %s"
@@ -60,6 +60,23 @@ class TestPassagem(Sessoes):
         arq = {x["sessao"]: x["motivo"] for x in trabalhos.status()["arquivar"]}
         self.assertEqual(arq.get("local_3ba59e0f"), "passou a vez para Orquestrador do painel (continuação)")
         self.assertNotIn("local_3ba59e0f", {x["sessao"] for x in trabalhos.status(fixadas={"local_3ba59e0f"})["arquivar"]})
+
+    def test_filho_vivo_segura_o_pai_e_filho_desligado_libera(self):
+        self.app(VELHO, "Seller Turbo continuação")
+        self.aviso(VELHO, 433_914, 3600)
+        self.app("c0d2098c-1111-2222-3333-444444444444", "Nova", criado=time.time() - 3500, spawnedFrom={"sessionId": "local_3ba59e0f"}, completedTurns=3)
+        self.app("dddd0000-1111-2222-3333-444444444444", "Terminada com filha", )
+        self.app("eeee0000-1111-2222-3333-444444444444", "Filha arquivada", spawnedFrom={"sessionId": "local_dddd0000"}, isArchived=True)
+        self.app("ffff0000-1111-2222-3333-444444444444", "Filha viva", spawnedFrom={"sessionId": "local_dddd0000"})
+        st = trabalhos.status()
+        arq = {x["sessao"] for x in st["arquivar"]}
+        self.assertNotIn("local_3ba59e0f", arq)
+        self.assertNotIn("local_dddd0000", arq)
+        mot = {t["sessao"]: t["arquivar_motivo"] for t in st["trabalhos"]}
+        self.assertEqual(mot["local_3ba59e0f"], "sessão filha viva: Nova")
+        self.app("c0d2098c-1111-2222-3333-444444444444", "Nova", criado=time.time() - 3500, spawnedFrom={"sessionId": "local_3ba59e0f"}, completedTurns=3,
+                 lineageDetached=True)                                       # detach_session "self" da nova
+        self.assertIn("local_3ba59e0f", {x["sessao"] for x in trabalhos.status()["arquivar"]})
 
     def test_so_arquiva_a_velha_depois_do_primeiro_turno_da_nova(self):
         self.app(VELHO, "Seller Turbo continuação")
