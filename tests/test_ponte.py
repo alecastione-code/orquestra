@@ -85,7 +85,8 @@ class TestPonte(Base):
     def test_cota_sem_data_manda_texto_vazio_e_pct_numerico(self):
         cs = [{"agente": "claude-5h", "usado_pct": None, "renova_em": None}]
         from unittest import mock
-        with mock.patch("orquestra.db.cotas", return_value=cs):
+        rel = {"total_brl": 0, "agrupado": [], "economia_vs_orquestrador": 0}
+        with mock.patch("orquestra.db.cotas", return_value=cs), mock.patch("orquestra.custos.relatorio", return_value=rel):
             (c,) = ponte.foto()["cotas"]
         self.assertEqual((c["renovaEm"], c["usadoPct"]), ("", 0))
 
