@@ -236,6 +236,33 @@ def avisos_passar_vez():
     return out
 
 
+RE_LEIA = re.compile(r"Leia\s+`?([^`\s]*PASSAGEM[^`\s]*)")
+_prompts = {}
+
+
+def pasta_da_passagem(cli):
+    """Pasta da PASSAGEM citada no 1º prompt "Leia …PASSAGEM…" da sessão (None se não começou assim). Não muda: fica em cache."""
+    if cli not in _prompts:
+        p = _transcript(cli)
+        m = RE_LEIA.search(_ler(p, 40_000)) if p else None
+        _prompts[cli] = os.path.dirname(m.group(1)) if m else None
+    return _prompts[cli]
+
+
+def _pastas(d):
+    return {x for x in [d.get("cwd"), d.get("originCwd")] + list(d.get("writtenRepositories") or []) if x}   # shellFolders não: só abriu a pasta
+
+
+def _e_nova_de(f, d):
+    """0 = não continua a d; 2 = começou com "Leia …PASSAGEM…" de uma pasta onde a d trabalhou; 1 = só aberta por ela."""
+    if f["sessionId"] == d["sessionId"]:
+        return 0
+    pasta = pasta_da_passagem(f["cliSessionId"])
+    if pasta and pasta in _pastas(d):
+        return 2
+    return 1 if (f.get("spawnedFrom") or {}).get("sessionId") == d["sessionId"] else 0
+
+
 def passagens(agora=None, todas=None):
     """Aviso de passagem em 3 estados para cada sessão aberta que passou de 300 mil:
     criando (o hook já mandou o chat criar a nova) → passou (existe sessão nova aberta por ela) → nao_passou (30 min sem nova: pede o dono)."""
@@ -247,11 +274,12 @@ def passagens(agora=None, todas=None):
         if d.get("isArchived") or tok < CTX_PASSAGEM:
             continue
         nome = d.get("title") or "(sem título)"
-        filhas = [f for f in todas if (f.get("spawnedFrom") or {}).get("sessionId") == d["sessionId"] and _criado(f) >= quando - JANELA_FILHA_S]
+        filhas = [f for f in todas if _criado(f) >= max(quando - JANELA_FILHA_S, _criado(d)) and _e_nova_de(f, d)]
         a = {"sessao": d["sessionId"], "titulo": nome, "contexto": tok, "nova": None, "link": None}
         if filhas:
-            n = max(filhas, key=_criado)
-            a.update(estado="passou", nova=n["sessionId"], link=LINK_APP + n["sessionId"],
+            n = min(filhas, key=lambda f: (-_e_nova_de(f, d), _criado(f)))     # prompt de passagem primeiro; depois a 1ª criada
+            a.update(estado="passou", nova=n["sessionId"], nova_titulo=n.get("title") or n["sessionId"], link=LINK_APP + n["sessionId"],
+                     nova_turnos=int(n.get("completedTurns") or 0),
                      texto="%s passou a vez para %s às %s" % (nome, n.get("title") or n["sessionId"], datetime.fromtimestamp(_criado(n)).strftime("%H:%M")))
         elif agora - quando > NAO_PASSOU_S:
             a.update(estado="nao_passou", link=LINK_APP + d["sessionId"], texto="%s não passou a vez; abra o chat e clique no card" % nome)
@@ -283,7 +311,7 @@ def arquivavel(t, fixadas=(), agora=None):
     if t["sessao"] in fixadas or t["cli"] in fixadas:
         return False, "fixada"
     if t.get("passou_vez") and t["estado"] != "rodando":     # passou a vez: sai mesmo protegida por papel ou com PR (a sessão nova segue o trabalho)
-        return True, "passou a vez"
+        return True, "passou a vez para %s" % t["passou_vez"]
     if t["estado"] != "terminado":
         return False, "não terminou (%s)" % t["estado"]
     if t.get("pr") and t["pr"].get("estado") == "OPEN":
@@ -317,7 +345,7 @@ def varrer(agora=None, fixadas=()):
     agora = agora or time.time()
     fila, conf, deps = fila_eventos(agora), conferencias(agora), deploys(agora)
     todas = sessoes_app(todas=True)
-    passou = {p["sessao"] for p in passagens(agora, todas) if p["estado"] == "passou"}
+    passou = {p["sessao"]: p["nova_titulo"] for p in passagens(agora, todas) if p["estado"] == "passou" and p["nova_turnos"] >= 1}   # a nova já respondeu 1 turno
     out = []
     with db.conectar() as con:
         for d in todas:
@@ -358,7 +386,7 @@ def varrer(agora=None, fixadas=()):
                  "pr": ({"numero": n, "estado": pr["estado"], "url": pr.get("url"), "rascunho": pr.get("rascunho")} if pr else ({"numero": n, "estado": None} if n else None)),
                  "etapas": {k: v for k, v in etapas.items() if k in ETAPAS}, "conferido_por": cf[1] if cf else None,
                  "ultima_frase": ultima_frase(d),
-                 "protegida": bool(PROTEGIDA.search(d.get("title") or "")), "passou_vez": d["sessionId"] in passou}
+                 "protegida": bool(PROTEGIDA.search(d.get("title") or "")), "passou_vez": passou.get(d["sessionId"])}
             t["arquivar"], t["arquivar_motivo"] = arquivavel(t, fixadas, agora)
             out.append(t)
     return out
