@@ -13,6 +13,7 @@ PERGUNTA = re.compile(r"\b(e a[ií]|eai|como t[aá]|como est[aá]|j[aá] termino
 RE_SKILL_PATH = re.compile(r"/skills/([^/]+)/(SKILL\.md|references/.+|scripts/.+)$")
 RE_CMD = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
 BYTES_POR_TOKEN = 3.5
+VERSAO_CODEX = 2   # 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
 
 
 def _dia(ts, padrao):
@@ -157,6 +158,7 @@ def analisar_codex(caminho):
     base_dia = datetime.fromtimestamp(os.path.getmtime(caminho)).strftime("%Y-%m-%d")
     primeiro = ultimo = None
     ultimo_tc, modelo, inicio, cwd = None, None, None, None
+    serie = []
     with coletores._abrir(caminho, encoding="utf-8", errors="replace") as f:
         for n, linha in enumerate(f):
             if n == 0:
@@ -168,8 +170,14 @@ def analisar_codex(caminho):
                 m = RE_MODELO.search(linha)
                 modelo = m.group(1) if m else None
             if '"used_percent"' in linha:
+                tm = re.search(r'"timestamp":"([^"]+)"', linha)
                 for m in RE_USO.finditer(linha):
                     v = (float(m.group(1)), int(m.group(3)))
+                    if tm and (not serie or serie[-1][1] != v[0] or serie[-1][2] != v[1]) and len(serie) < 400:
+                        try:
+                            serie.append([datetime.fromisoformat(tm.group(1).replace("Z", "+00:00")).timestamp(), v[0], v[1]])
+                        except ValueError:
+                            pass
                     if primeiro is None or v[1] != primeiro[1]:
                         primeiro = v          # janela nova: recomeça (vale só a última janela)
                     ultimo = v
@@ -185,7 +193,7 @@ def analisar_codex(caminho):
         except (ValueError, KeyError, TypeError):
             pass
     delta = round(max(0.0, ultimo[0] - primeiro[0]), 2) if primeiro and ultimo else 0.0
-    return {"janela": primeiro[1] if primeiro else None, "p_ini": primeiro[0] if primeiro else None, "p_fim": ultimo[0] if ultimo else None,
+    return {"v": VERSAO_CODEX, "serie": serie, "janela": primeiro[1] if primeiro else None, "p_ini": primeiro[0] if primeiro else None, "p_fim": ultimo[0] if ultimo else None,
             "sessao": os.path.basename(caminho)[:-6], "cwd": cwd or "", "projeto": os.path.basename((cwd or "").rstrip("/")), "modelo": modelo or "gpt-6-sol",
             "dia": _dia(inicio, base_dia), "inicio": inicio, "pct": delta, "tokens": tok}
 
@@ -212,7 +220,7 @@ def atualizar(dias=35, maximo=None):
                 continue
             total += 1
             c = _cache(con, p)
-            if c and c[0] == st.st_mtime and c[1] == st.st_size:
+            if c and c[0] == st.st_mtime and c[1] == st.st_size and (fonte != "codex" or '"v": %d' % VERSAO_CODEX in c[2][:60]):
                 continue
             if maximo is not None and n >= maximo:
                 continue

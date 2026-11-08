@@ -69,7 +69,7 @@ def linhas(dias_set, tab=None):
         v = d["tokens"]
         out.append({"fonte": "codex", "dia": d["dia"], "sessao": d["sessao"], "agente": "codex:" + d["sessao"][-8:], "projeto": d["projeto"],
                     "subagente": False, "tarefa_id": None, "tarefa": None, "modelo": d["modelo"], "tin": v["i"], "tout": v["o"],
-                    "cache_leitura": v["cr"], "cache_escrita": v["cw"], "cota_pct": d["pct"],
+                    "cache_leitura": v["cr"], "cache_escrita": v["cw"], "cota_pct": d["pct"], "janela": d.get("janela"),
                     "brl": round(d["pct"] / 100.0 * semanal, 2), "tokens_brl_ref": custo.custo_brl(d["modelo"], v["i"], v["o"], v["cr"], tab, v["cw"]),
                     "orquestrador": False, "sem_preco": False})
     en = custo.carregar_config("energia.json", {"watts_por_nucleo": 10.0, "watts_runner": 60.0, "tarifa_kwh_brl": 0.95})
@@ -143,12 +143,47 @@ def relatorio(periodo="dia", por="modelo", agora=None):
            "orquestrador": orquestrador, "custo_por_pr": round(total / sum(prs.get(d, 0) for d in dias), 2) if prs and sum(prs.get(d, 0) for d in dias) else None,
            "maquina": {"kwh": round(sum(r.get("kwh", 0) for r in rows if r["fonte"] in ("maquina", "ci")), 3),
                        "cpu_s": round(sum(r.get("cpu_s", 0) for r in rows if r["fonte"] == "maquina"))},
-           "codex": {"cota_pct": round(sum(r["cota_pct"] for r in rows if r["fonte"] == "codex"), 1), "brl": partes["codex"]},
+           "codex": _codex_resumo(rows, partes["codex"]),
+           "claude_equivalente_api": True,
+           "rotulo_claude": "equivalente a preço de API (o plano do dono não é cobrado assim)",
            "tokens": {k: sum(r[k] for r in rows if r["fonte"] in ("claude", "codex")) for k in ("tin", "tout", "cache_leitura", "cache_escrita")},
            "sem_preco": sorted({r["modelo"] for r in rows if r["sem_preco"]}),
            "precos_vigencia": tab.get("vigencia"), "planos_vigencia": planos.get("vigencia")}
     rel.update(previsao(agora_dt, tab, planos))
     return rel
+
+
+def _janela_atual(rows=None):
+    c = next((x for x in db.cotas() if x["agente"] == "codex"), None)
+    if c and c["renova_em"]:
+        return int(c["renova_em"])
+    js = [r.get("janela") for r in (rows or []) if r.get("janela")]
+    return max(js) if js else None
+
+
+def _codex_resumo(rows, brl):
+    """cota_pct = fatia do CICLO ATUAL (nunca passa de 100); pontos_periodo = soma de pontos de todos os ciclos, sem %."""
+    cx = [r for r in rows if r["fonte"] == "codex"]
+    atual = _janela_atual(cx)
+    return {"cota_pct": round(min(100.0, sum(r["cota_pct"] for r in cx if r.get("janela") == atual)), 1),
+            "pontos_periodo": round(sum(r["cota_pct"] for r in cx), 1), "brl": brl}
+
+
+def ritmo_codex(agora_ts=None):
+    """Pontos/dia nas últimas 24 h e na média do ciclo, pela série de leituras do ciclo atual (rollouts)."""
+    agora_ts = agora_ts or time.time()
+    atual = _janela_atual()
+    amostras = sorted((a for d in transcritos.carregar("codex") if d.get("janela") == atual for a in d.get("serie", []) if a[2] == atual),
+                      key=lambda a: a[0])
+    if len(amostras) < 2:
+        return None, None
+    fim = amostras[-1]
+    ref = next((a for a in reversed(amostras) if a[0] <= agora_ts - 86400), amostras[0])
+    span = max(fim[0] - ref[0], 3600.0)
+    r24 = max(0.0, fim[1] - ref[1]) * 86400.0 / span
+    ini = amostras[0]
+    ciclo = max(0.0, fim[1] - ini[1]) * 86400.0 / max(fim[0] - ini[0], 3600.0)
+    return round(r24, 1), round(ciclo, 1)
 
 
 def previsao(agora=None, tab=None, planos=None):
@@ -165,9 +200,10 @@ def previsao(agora=None, tab=None, planos=None):
     decorridos = agora.day
     limite = (planos.get("claude") or {}).get("limite_mensal_brl")
     proj = gasto_mes / decorridos * dias_mes if decorridos else 0.0
-    alertas, prev = [], {"claude": {"gasto_mes": round(gasto_mes, 2), "projecao_mes": round(proj, 2), "limite": limite,
+    alertas, prev = [], {"claude": {"gasto_mes_equivalente_api": round(gasto_mes, 2), "equivalente_api": True, "limite": limite,
                                     "pct_do_limite": round(proj / limite * 100) if limite else None}}
     if limite:
+        prev["claude"]["projecao_mes"] = round(proj, 2)
         restantes = max(dias_mes - decorridos + 1, 1)
         ritmo_dia = max(limite - (gasto_mes - gasto_hoje), 0) / restantes
         prev["claude"]["ritmo_dia_brl"] = round(ritmo_dia, 2)
@@ -177,13 +213,14 @@ def previsao(agora=None, tab=None, planos=None):
             alertas.append("Projeção do mês R$ %.0f passa do limite do plano (R$ %.0f)." % (proj, limite))
     c = next((x for x in db.cotas() if x["agente"] == "codex"), None)
     if c:
-        recentes = sum(r["cota_pct"] for r in linhas({(agora - timedelta(days=k)).strftime("%Y-%m-%d") for k in range(3)}) if r["fonte"] == "codex") / 3.0
+        r24, rciclo = ritmo_codex(agora.timestamp())
         dias_ate = c["dias_ate_renovar"] or 0
-        fim = c["usado_pct"] + recentes * dias_ate
-        prev["codex"] = {"usado_pct": c["usado_pct"], "ritmo_recente_pts_dia": round(recentes, 1), "projecao_fim_ciclo_pct": round(fim),
-                         "dias_ate_renovar": dias_ate, "estoura": fim > 100}
-        if fim > 100:
-            alertas.append("Codex: no ritmo atual (%.1f pts/dia) a cota chega a %.0f%% antes de renovar." % (recentes, fim))
+        base = r24 if r24 is not None else (c["consumo_hoje"] or 0.0)
+        fim = c["usado_pct"] + base * dias_ate
+        prev["codex"] = {"usado_pct": c["usado_pct"], "ritmo_24h_pts_dia": r24, "ritmo_ciclo_pts_dia": rciclo, "ritmo_permitido_pts_dia": c["ritmo_dia"],
+                         "projecao_fim_ciclo_pct": round(fim), "dias_ate_renovar": dias_ate, "estoura": fim > 100}
+        if fim > 100:  # só o ritmo das últimas 24 h alerta; a média do ciclo é só informação
+            alertas.append("Codex: no ritmo das últimas 24 h (%.1f pts/dia) a cota chega a %.0f%% antes de renovar." % (base, fim))
         if c["acima_ritmo"]:
             alertas.append("Codex acima do ritmo do dia (hoje %.0f pts > %.1f)." % (c["consumo_hoje"], c["ritmo_dia"]))
     return {"previsao": prev, "alertas": alertas}
@@ -206,8 +243,8 @@ def csv_texto(rel):
 
 def markdown(rel):
     L = ["# Custos — %s (estimativa)" % rel["periodo"], "",
-         "**Total: R$ %.2f** · Claude R$ %.2f · Codex R$ %.2f (%.1f%% da cota semanal) · máquina R$ %.2f · CI R$ %.2f" % (
-             rel["total_brl"], rel["partes"]["claude"], rel["partes"]["codex"], rel["codex"]["cota_pct"], rel["partes"]["maquina"], rel["partes"]["ci"]),
+         "**Total (equivalente a preço de API): R$ %.2f** · Claude R$ %.2f (%s) · Codex R$ %.2f (%.1f%% do ciclo atual; %.1f pts no período) · máquina R$ %.2f · CI R$ %.2f" % (
+             rel["total_brl"], rel["partes"]["claude"], rel["rotulo_claude"], rel["partes"]["codex"], rel["codex"]["cota_pct"], rel["codex"]["pontos_periodo"], rel["partes"]["maquina"], rel["partes"]["ci"]),
          "Economia vs. tudo no modelo do orquestrador: R$ %.2f" % rel["economia_vs_orquestrador"],
          "Preços vigentes desde %s; planos desde %s (edite `config/`)." % (rel["precos_vigencia"], rel["planos_vigencia"]), ""]
     for a in rel["alertas"]:
@@ -218,9 +255,10 @@ def markdown(rel):
     L += ["", "## 10 tarefas mais caras", ""]
     for a in rel["top_tarefas"]:
         L.append("- %s — R$ %.2f" % (a["chave"], a["brl"]))
-    L += ["", "## Previsão", "", "- Claude: gasto no mês R$ %.2f, projeção R$ %.2f%s" % (
-        rel["previsao"]["claude"]["gasto_mes"], rel["previsao"]["claude"]["projecao_mes"],
-        " (%s%% do limite)" % rel["previsao"]["claude"]["pct_do_limite"] if rel["previsao"]["claude"]["pct_do_limite"] else "")]
+    pc = rel["previsao"]["claude"]
+    L += ["", "## Previsão", "", "- Claude: equivalente a preço de API no mês R$ %.2f; %s" % (
+        pc["gasto_mes_equivalente_api"], "projeção %s%% do limite do plano" % pc["pct_do_limite"] if pc["pct_do_limite"] else "sem plano configurado: não projeto em R$ (defina limite_mensal_brl em config/planos.json)")]
     if "codex" in rel["previsao"]:
-        L.append("- Codex: %.0f%% usado, projeção no fim do ciclo %s%%" % (rel["previsao"]["codex"]["usado_pct"], rel["previsao"]["codex"]["projecao_fim_ciclo_pct"]))
+        x = rel["previsao"]["codex"]
+        L.append("- Codex: %.0f%% usado; 24 h: %s pts/dia · ciclo: %s pts/dia; projeção no fim do ciclo %s%%" % (x["usado_pct"], x["ritmo_24h_pts_dia"], x["ritmo_ciclo_pts_dia"], x["projecao_fim_ciclo_pct"]))
     return "\n".join(L) + "\n"

@@ -193,3 +193,77 @@ class TestCiEPrs(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def rollout_serie(janela, pontos, i=100_000, cr=50_000, o=10_000):
+    """pontos: [(segundos atrás, % usado)] — uma sessão com a série de leituras do ciclo."""
+    agora = time.time()
+    L = [json.dumps({"timestamp": datetime.fromtimestamp(agora - pontos[0][0], timezone.utc).isoformat().replace("+00:00", "Z"), "type": "session_meta", "payload": {"cwd": "/a/lote"}}),
+         json.dumps({"payload": {"model": "gpt-6-sol"}})]
+    for seg, pct in pontos:
+        ts = datetime.fromtimestamp(agora - seg, timezone.utc).isoformat().replace("+00:00", "Z")
+        L.append('{"timestamp":"%s","payload":{"rate_limits":{"primary":{"used_percent":%s,"window_minutes":10080,"resets_at":%d}}}}' % (ts, pct, janela))
+    L.append(json.dumps({"payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": i, "cached_input_tokens": cr, "cache_write_input_tokens": 0, "output_tokens": o}}}}, separators=(",", ":")))
+    return "\n".join(L) + "\n"
+
+
+class TestRevisaoDaTelaDeCustos(BaseCustos):
+    def cota(self, usado, dias=3.4):
+        renova = int(time.time() + dias * 86400)
+        db.cota_registrar("codex", usado, renova)
+        return renova
+
+    def test_ritmo_das_ultimas_24h_nao_alerta_quando_o_uso_ja_caiu(self):
+        renova = self.cota(70.0)
+        # uso alto no começo do ciclo (10% → 67% em 3 dias) e só ~3 pts nas últimas 24 h
+        self.escreve("codex/sessions/2026/11/07/rollout-a.jsonl", rollout_serie(renova, [(5 * 86400, 10.0), (3 * 86400, 40.0), (26 * 3600, 67.0), (3600, 70.0)]))
+        transcritos.atualizar()
+        r24, rciclo = custos.ritmo_codex()
+        self.assertAlmostEqual(r24, 3.0 * 86400 / (25 * 3600), delta=0.3)   # ≈ 2,9 pts/dia
+        self.assertGreater(rciclo, 10)                                     # a média do ciclo é alta e engana
+        rel = custos.relatorio("semana")
+        x = rel["previsao"]["codex"]
+        self.assertFalse(x["estoura"])
+        self.assertLess(x["projecao_fim_ciclo_pct"], 100)
+        self.assertEqual([a for a in rel["alertas"] if "Codex" in a and "ritmo das últimas 24 h" in a], [])
+        self.assertIsNotNone(x["ritmo_ciclo_pts_dia"])  # a média do ciclo aparece, mas só informa
+
+    def test_alerta_quando_o_ritmo_de_24h_estoura(self):
+        renova = self.cota(70.0)
+        self.escreve("codex/sessions/2026/11/07/rollout-a.jsonl", rollout_serie(renova, [(30 * 3600, 40.0), (3600, 70.0)]))
+        transcritos.atualizar()
+        rel = custos.relatorio("semana")
+        self.assertTrue(rel["previsao"]["codex"]["estoura"])
+        self.assertTrue([a for a in rel["alertas"] if "ritmo das últimas 24 h" in a])
+
+    def test_cota_do_card_e_so_do_ciclo_atual_e_nunca_passa_de_100(self):
+        atual = self.cota(60.0)
+        anterior = atual - 7 * 86400
+        self.escreve("codex/sessions/2026/11/05/rollout-velho.jsonl", rollout_serie(anterior, [(6 * 86400, 5.0), (5 * 86400, 65.0)]))
+        self.escreve("codex/sessions/2026/11/07/rollout-novo.jsonl", rollout_serie(atual, [(2 * 86400, 10.0), (3600, 60.0)]))
+        transcritos.atualizar()
+        c = custos.relatorio("semana")["codex"]
+        self.assertLessEqual(c["cota_pct"], 100)
+        self.assertAlmostEqual(c["cota_pct"], 50.0, delta=1)            # só o ciclo atual
+        self.assertAlmostEqual(c["pontos_periodo"], 110.0, delta=1)     # 60 + 50 pts de ciclos diferentes, sem %
+
+    def test_claude_sem_plano_e_rotulado_equivalente_api_e_nao_projeta_em_reais(self):
+        self.escreve("claude/projects/-p/s.jsonl", msg("a", "claude-sonnet-5-5", 2_000_000, 0))
+        transcritos.atualizar()
+        rel = custos.relatorio("dia")
+        self.assertTrue(rel["claude_equivalente_api"])
+        self.assertIn("equivalente a preço de API", rel["rotulo_claude"])
+        pc = rel["previsao"]["claude"]
+        self.assertNotIn("projecao_mes", pc)
+        self.assertIsNone(pc["pct_do_limite"])
+        self.assertEqual([a for a in rel["alertas"] if "R$" in a and "Claude" in a], [])
+        self.assertIn("equivalente a preço de API", custos.markdown(rel))
+        self.assertIn("não projeto em R$", custos.markdown(rel))
+
+    def test_com_plano_projeta_em_percentual_do_limite(self):
+        self.escreve("casa/config/planos.json", json.dumps({"vigencia": "x", "claude": {"limite_mensal_brl": 100.0}, "codex": {"valor_semanal_brl": 100.0}}))
+        self.escreve("claude/projects/-p/s.jsonl", msg("a", "claude-sonnet-5-5", 2_000_000, 0))
+        transcritos.atualizar()
+        pc = custos.relatorio("dia")["previsao"]["claude"]
+        self.assertIsNotNone(pc["pct_do_limite"])
+        self.assertTrue(pc["equivalente_api"])

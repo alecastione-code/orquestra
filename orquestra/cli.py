@@ -287,8 +287,8 @@ def main(argv=None, out=None):
             elif a.md:
                 P(custos.markdown(rel), end="")
             else:
-                P("Custos (%s) — ESTIMATIVA: R$ %.2f  · Claude %.2f · Codex %.2f (%.1f%% da cota) · máquina %.2f · CI %.2f" % (
-                    rel["periodo"], rel["total_brl"], rel["partes"]["claude"], rel["partes"]["codex"], rel["codex"]["cota_pct"], rel["partes"]["maquina"], rel["partes"]["ci"]))
+                P("Custos (%s) — ESTIMATIVA, equivalente a preço de API: R$ %.2f  · Claude %.2f · Codex %.2f (%.1f%% do ciclo atual; %.1f pts no período) · máquina %.2f · CI %.2f" % (
+                    rel["periodo"], rel["total_brl"], rel["partes"]["claude"], rel["partes"]["codex"], rel["codex"]["cota_pct"], rel["codex"]["pontos_periodo"], rel["partes"]["maquina"], rel["partes"]["ci"]))
                 P("economia vs. tudo no modelo do orquestrador: R$ %.2f" % rel["economia_vs_orquestrador"])
                 for g in rel["agrupado"][:12]:
                     P("  %-44s R$ %9.2f   in %-10d out %-9d cache-leit %-12d cache-esc %d" % (g["chave"][:44], g["brl"], g["tin"], g["tout"], g["cache_leitura"], g["cache_escrita"]))
