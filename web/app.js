@@ -82,6 +82,45 @@ function cartaoCodex(x) {
       (c ? " · cota " + Math.round(c.usado_pct) + "% (ritmo " + c.ritmo_atual + " " + c.ritmo_unidade + ", previsão " + (c.previsao_fim_pct != null ? c.previsao_fim_pct + "%" : "—") + " ao renovar" + (c.estoura ? " ⚠" : "") + ")" : " · cota sem leitura")),
     h("p", { class: "ef" }, x.sessoes_24h + " sessão(ões) nas últimas 24 h · " + mi(x.tokens_24h.i + x.tokens_24h.o) + " tokens (sem cache) · " + x.pts_cota_24h + " pts da cota semanal" + (c && c.leitura_velha ? " · lido há " + idadeTxt(c.idade_leitura_s) : "")));
 }
+const RS = (v) => v == null ? "—" : "R$ " + v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function resumoDiaCard(r) {
+  if (!r) return null;
+  return h("section", { class: "card c12 resumo" }, h("h2", {}, "Resumo do dia", h("em", {}, r.dia)), r.linhas.map((l) => h("p", { class: "ef" }, l)));
+}
+function esperandoCard(ws) {
+  if (!ws || !ws.length) return null;
+  return h("section", { class: "card c12 espera" }, h("h2", {}, "Esperando você", h("em", {}, ws.length + " sessão(ões), da mais antiga para a mais nova")),
+    ws.map((w) => h("div", { class: "espera-i" },
+      h("div", {}, w.link ? h("a", { class: "lk", href: w.link, title: "Abrir esta sessão no app Claude" }, w.titulo) : h("b", {}, w.titulo),
+        h("small", {}, " · parada há " + dur(w.parada_s) + (w.projeto ? " · " + w.projeto : ""))),
+      w.frase ? h("small", { class: "frase" }, "“" + w.frase + "”") : null)));
+}
+function contextoFaixas(cs) {
+  if (!cs || !cs.length) return null;
+  return h("div", { class: "c12" }, cs.map((c) => h("div", { class: "alerta " + (c.nivel === "amarelo" ? "amarela" : "") }, c.texto)));
+}
+function irPara(destino) { const b = document.querySelector('#abas button[data-aba="' + destino + '"]'); if (b) b.click(); }
+function pendencias(d) {
+  const it = [];
+  if (d.melhorias_sugeridas) it.push([d.melhorias_sugeridas + " melhoria(s) esperando sua decisão", "melhorias"]);
+  if (d.gates_falhos) it.push([d.gates_falhos + " gate(s) falhando no Seller Turbo", "seller"]);
+  if (d.fila_espera) it.push([d.fila_espera + " tarefa(s) esperando cota", "tarefas"]);
+  if (d.erros && d.erros.length) it.push(["coleta com erro: " + d.erros.join("; ").slice(0, 120), "visao"]);
+  if (!it.length) return null;
+  return h("div", { class: "c12 pend" }, it.map(([t, a]) => h("button", { class: "etq clic", onclick: () => irPara(a) }, t)));
+}
+function agendadasEEventos(d) {
+  return [h("section", { class: "card c6" }, h("h2", {}, "Tarefas agendadas", h("em", {}, (d.agendadas || []).length)),
+      (d.agendadas || []).length ? d.agendadas.slice(0, 12).map((x) => h("div", { class: "msg" }, h("b", {}, x.nome), h("small", {}, x.descricao || ""))) : h("div", { class: "vazio" }, "Nenhuma tarefa agendada encontrada.")),
+    h("section", { class: "card c6" }, h("h2", {}, "Últimos eventos"),
+      (d.eventos || []).length ? d.eventos.map((e) => h("div", { class: "msg" }, h("small", {}, hora(e.quando) + " · " + e.tipo), e.texto)) : h("div", { class: "vazio" }, "Sem eventos ainda."))];
+}
+function placarAuto(ps) {
+  return h("section", { class: "card c12" }, h("h2", {}, "Executores automáticos", h("em", {}, "subagentes e Codex · 7 dias")),
+    ps && ps.length ? h("div", { class: "tok", style: "grid-template-columns:1fr auto auto auto auto auto" }, ["modelo · executor", "tarefas", "feitas", "rodando", "bloqueadas", "custo equiv."].map((x) => h("span", {}, x)),
+      ps.map((r) => [h("b", { style: "text-align:left" }, (r.modelo || "?") + " · " + (r.executor || "—")), h("b", {}, r.total), h("b", {}, r.feitas || 0), h("b", {}, r.rodando || 0), h("b", {}, r.bloqueadas || 0), h("b", {}, RS(r.brl))]))
+      : h("div", { class: "vazio" }, "Nenhum subagente nem rollout do Codex nos últimos 7 dias."));
+}
 function telaVisao() {
   const d = V, c = d.tarefas_contagem;
   const vivos = d.agentes.filter((a) => a.vivo), inativos = d.agentes.filter((a) => !a.vivo),
@@ -99,6 +138,7 @@ function telaVisao() {
   const recOut = h("div", {}, r ? h("div", { class: "resp" }, h("b", {}, "Nível " + r.nivel + " · " + r.executor), " (" + r.modelo + ")" + (r.dono ? " · precisa do dono" : ""), h("br"), r.porque,
     r.alternativa ? h("div", { style: "margin-top:6px;color:var(--mudo)" }, "Alternativa: " + r.alternativa) : null) : null);
   return h("div", { class: "grade" },
+    resumoDiaCard(d.resumo_dia), esperandoCard(d.esperando), contextoFaixas(d.contexto), pendencias(d),
     d.economia_dia && d.economia_dia.tarefas ? h("div", { class: "c12" }, h("div", { class: "resp" }, h("b", {}, "Economia estimada hoje: R$ " + d.economia_dia.valor.toFixed(2)), " em " + d.economia_dia.tarefas + " tarefa(s) vs. executar no modelo do orquestrador (estimativa por tokens × config/precos.json).")) : null,
     d.desperdicio && d.desperdicio.length ? h("div", { class: "c12" }, d.desperdicio.map((x) => h("div", { class: "alerta" }, h("b", {}, "Desperdício · " + x.projeto + " (" + x.modelo + "): "), x.sugestao))) : null,
     d.alertas.length ? h("div", { class: "c12" }, d.alertas.map((a) => h("div", { class: "alerta" }, a))) : null,
@@ -113,6 +153,7 @@ function telaVisao() {
       d.placar && d.placar.length ? h("div", { class: "tok", style: "grid-template-columns:auto 1fr auto auto auto auto" }, ["nível", "modelo · tipo", "total", "1ª vez", "voltou", "quebrou"].map((x) => h("span", {}, x)),
         d.placar.map((r) => [h("b", { style: "text-align:left" }, "N" + r.nivel), h("b", { style: "text-align:left" }, (r.modelo || "?") + " · " + (r.tipo || "—")), h("b", {}, r.total), h("b", {}, Math.round(r.taxa_primeira * 100) + "%"), h("b", {}, r.voltou || 0), h("b", {}, r.quebrou || 0)]))
         : h("div", { class: "vazio" }, "Sem tarefas revisadas ainda — o placar nasce quando o orquestrador aprova ou devolve.")),
+    placarAuto(d.placar_auto), agendadasEEventos(d),
     h("section", { class: "card c7" }, h("h2", {}, "Tokens de hoje por modelo"),
       tok.length ? h("div", { class: "tok" }, h("span", {}, "modelo"), h("span", {}, "entrada/cache"), h("span", {}, "saída"),
         tok.sort((a, b) => b[1].saida - a[1].saida).map(([m, v]) => [h("b", { style: "text-align:left" }, m), h("b", {}, mi(v.entrada) + " / " + mi(v.cache)), h("b", {}, mi(v.saida))]))
@@ -130,7 +171,7 @@ function telaTarefas() {
   return h("div", {},
     h("div", { class: "form" }, tit, niv, prj, h("button", { class: "btn", onclick: criar }, "Nova tarefa")),
     h("div", { class: "quadro" }, Object.keys(nome).map((e) => {
-      const ts = cacheTar.filter((t) => t.estado === e);
+      const ts = cacheTar.filter((t) => t.estado === e && !t.auto);
       return h("div", { class: "col" }, h("h3", {}, nome[e], h("span", {}, ts.length)),
         ts.map((t) => h("div", { class: "tar" }, h("b", {}, "#" + t.id + " " + t.titulo), tagN(t.nivel),
           h("small", {}, [t.projeto, t.agente, t.resultado].filter(Boolean).join(" · ") || "—"),
@@ -143,7 +184,20 @@ function telaTarefas() {
             e === "aguardando" ? acao(t, "voltou", () => ({ motivo: prompt("Por que volta?") || "ajustar" })) : null,
             e === "bloqueada" ? null : acao(t, "bloqueada", () => ({ motivo: prompt("Motivo:") || "sem motivo" }))))),
         ts.length ? null : h("div", { class: "vazio" }, "—"));
-    })));
+    })), telaExecutores());
+}
+function tarefaAuto(t) {
+  const dur_ = t.iniciado && t.concluido ? dur(Math.round(t.concluido - t.iniciado)) : t.estado === "pega" ? "rodando há " + dur(Math.round(Date.now() / 1000 - t.iniciado)) : "—";
+  const tk = (t.tokens_in || 0) + (t.tokens_out || 0) + (t.tokens_cache || 0);
+  return h("div", { class: "tar auto" }, h("b", {}, t.titulo), tagN(t.nivel), h("span", { class: "tag n0" }, { feita: "feita", pega: "rodando", bloqueada: "parou" }[t.estado] || t.estado),
+    h("small", {}, [t.executor, t.projeto, t.sessao_mae ? "mãe " + t.sessao_mae.slice(0, 8) : "", hora(t.iniciado) + " → " + (t.concluido ? hora(t.concluido) : "…"), dur_, mi(tk) + " tokens", t.custo_brl != null ? "≈ " + RS(t.custo_brl) : ""].filter(Boolean).join(" · ")),
+    t.resultado ? h("small", { class: "frase" }, t.resultado) : null);
+}
+function telaExecutores() {
+  const as = cacheTar.filter((t) => t.auto);
+  return h("section", { class: "card", style: "margin-top:14px" }, h("h2", {}, "Tarefas automáticas dos executores", h("em", {}, as.length + " mais recentes")),
+    h("p", { class: "ef" }, "Cada subagente das sessões Claude e cada execução do Codex entra aqui sozinho, com título, modelo, sessão-mãe, tempo, tokens, custo equivalente e o resultado em 3 linhas."),
+    as.length ? as.map(tarefaAuto) : h("div", { class: "vazio" }, "Nenhum executor registrado ainda."));
 }
 function telaConversa() {
   const para = h("input", { id: "msg-para", placeholder: "Para (orquestrador, codex, …)", value: "orquestrador", onfocus() { digitando = true; }, onblur() { digitando = false; } });
@@ -151,6 +205,7 @@ function telaConversa() {
   const txt = h("input", { id: "msg-txt", placeholder: "Mensagem do dono", onfocus() { digitando = true; }, onblur() { digitando = false; }, onkeydown(e) { if (e.key === "Enter") enviar(); } });
   return h("section", { class: "card" }, h("h2", {}, "Conversa entre agentes"),
     h("div", { class: "form", style: "grid-template-columns:1fr 3fr auto" }, para, txt, h("button", { class: "btn", onclick: enviar }, "Enviar")),
+    cacheMsg.some((m) => !m.lida) ? h("div", { class: "rec" }, h("button", { class: "btn sec", onclick: async () => { await api("/api/mensagens", { acao: "lidas" }); await carregar(); } }, "Marcar todas como lidas")) : null,
     cacheMsg.length ? cacheMsg.map((m) => h("div", { class: "msg" + (m.de === "dono" ? " dono" : "") }, h("small", {}, m.de + " → " + m.para + " · " + hora(m.criado) + (m.lida ? "" : " · não lida")), m.texto))
       : h("div", { class: "vazio" }, "Sem mensagens. Agentes falam por `orq msg <para> \"texto\"`."));
 }

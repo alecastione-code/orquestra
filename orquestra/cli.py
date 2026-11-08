@@ -103,6 +103,9 @@ def montar():
     mn.add_argument("--ganho", default=""); mn.add_argument("--custo", default=""); mn.add_argument("--executor", default="Sonnet"); mn.add_argument("--risco", default="baixo")
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
+    ex = s.add_parser("executores"); ex.add_argument("--json", action="store_true"); ex.add_argument("--limite", type=int, default=15)
+    rd = s.add_parser("resumo-dia"); rd.add_argument("--json", action="store_true")
+    es = s.add_parser("esperando"); es.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
     sc = s.add_parser("skills"); sc.add_argument("acao", nargs="?", choices=["custo"]); sc.add_argument("--semana", action="store_true")
     sc.add_argument("--mes", action="store_true"); sc.add_argument("--json", action="store_true")
@@ -284,6 +287,38 @@ def main(argv=None, out=None):
                     "%.0f%%" % (r["taxa_primeira"] * 100)))
             if not rs and not a.json:
                 P("placar vazio: nenhuma tarefa revisada ainda")
+            if not a.json:
+                import time as _t
+                for r in db.placar_executores(_t.time() - 7 * 86400):
+                    P("executores (7 d) %-22s %-28s %3d tarefas · %d feitas · %d bloqueadas · %d rodando · ≈ R$ %.2f" % (
+                        r["modelo"] or "?", r["executor"] or "—", r["total"], r["feitas"] or 0, r["bloqueadas"] or 0, r["rodando"] or 0, r["brl"] or 0))
+        elif a.cmd == "executores":
+            from . import executores
+            r = executores.sincronizar()
+            ts = [t for t in db.tarefas() if t.get("auto")][:a.limite]
+            if a.json:
+                P(json.dumps({"sincronizacao": r, "tarefas": ts}, ensure_ascii=False, indent=1))
+            else:
+                P("sincronizado: %(novas)d nova(s), %(atualizadas)d atualizada(s) (%(subagentes)d subagentes, %(codex)d rollouts do Codex)" % r)
+                for t in ts:
+                    P("#%-4d %-10s %-18s %-9s %s\n      ↳ mãe %s · %s tok · ≈ R$ %s · %s" % (
+                        t["id"], t["estado"], (t["modelo"] or "?")[:18], datetime.fromtimestamp(t["iniciado"]).strftime("%d/%m %H:%M") if t["iniciado"] else "—",
+                        t["titulo"][:70], (t["sessao_mae"] or "—")[:8], t["tokens_in"] + t["tokens_out"] + t["tokens_cache"], "%.2f" % t["custo_brl"] if t["custo_brl"] is not None else "—",
+                        (t["resultado"] or "").splitlines()[0][:80] if t["resultado"] else "sem resultado"))
+        elif a.cmd in ("resumo-dia", "esperando"):
+            from . import painel
+            itens = _ao_vivo()["itens"]
+            r = painel.resumo_dia(itens) if a.cmd == "resumo-dia" else painel.esperando(itens)
+            if a.json:
+                P(json.dumps(r, ensure_ascii=False, indent=1))
+            elif a.cmd == "resumo-dia":
+                for l in r["linhas"]:
+                    P(l)
+            else:
+                for w in r:
+                    P("%s — parada há %s\n   “%s”\n   %s" % (w["titulo"], _dur(w["parada_s"]), w["frase"][:150], w["link"] or "(o app não conhece o id desta sessão)"))
+                if not r:
+                    P("ninguém esperando você")
         elif a.cmd == "ao-vivo":
             snap = _ao_vivo()
             if a.json:

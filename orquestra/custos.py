@@ -6,7 +6,7 @@ import io
 import time
 from datetime import datetime, timedelta
 
-from . import custo, db, sellerturbo, transcritos
+from . import custo, db, executores, sellerturbo, transcritos
 
 POR = ("modelo", "projeto", "tarefa", "agente")
 
@@ -28,6 +28,8 @@ def _mapa_tarefas():
     """sessão (8 primeiros) → tarefa do quadro, pelo pulso/claim (agente `claude:<id8>`/id8) ou pelo log vinculado."""
     mapa = {}
     for t in db.tarefas():
+        if t.get("auto"):
+            continue
         for chave in (t["agente"] or "", (t["log"] or "")):
             if chave.startswith("claude:"):
                 mapa[chave[7:15]] = t
@@ -68,8 +70,9 @@ def linhas(dias_set, tab=None):
     """Linhas de custo (fonte, dia, sessão, projeto, tarefa, modelo, tokens, R$) do período."""
     tab, planos = tab or custo.carregar(), custo.carregar_config("planos.json", {})
     tarefas, out = _mapa_tarefas(), []
+    por_ref = {t["ref"]: t for t in db.tarefas() if t.get("ref")}      # tarefas automáticas dos executores
     for d in transcritos.carregar("claude"):
-        t = tarefas.get(d["sessao"][:8])
+        t = por_ref.get("sub:" + d["sessao"]) if d["subagente"] else tarefas.get(d["sessao"][:8])
         for dia, ms in d["dias"].items():
             if dia not in dias_set:
                 continue
@@ -78,15 +81,17 @@ def linhas(dias_set, tab=None):
                 out.append({"fonte": "claude", "dia": dia, "sessao": d["sessao"], "agente": "claude:" + d["sessao"][:8], "projeto": d["projeto"],
                             "subagente": d["subagente"], "tarefa_id": t["id"] if t else None, "tarefa": t["titulo"] if t else None,
                             "modelo": modelo, "tin": v["i"], "tout": v["o"], "cache_leitura": v["cr"], "cache_escrita": v["cw"],
-                            "brl": brl or 0.0, "sem_preco": brl is None, "cota_pct": 0.0, "orquestrador": _eh_orquestrador(modelo)})
+                            "brl": brl or 0.0, "sem_preco": brl is None, "cota_pct": 0.0,
+                            "orquestrador": _eh_orquestrador(modelo) and not d["subagente"]})   # papel: orquestrador = sessão N3; subagente é sempre executor
     semanal = (planos.get("codex") or {}).get("valor_semanal_brl", 0.0)
     cdx = _alocar_codex(transcritos.carregar("codex"))
     for d in cdx:
         if d["dia"] not in dias_set:
             continue
         v = d["tokens"]
+        tc = por_ref.get("codex:" + d["sessao"])
         out.append({"fonte": "codex", "dia": d["dia"], "sessao": d["sessao"], "agente": "codex:" + d["sessao"][-8:], "projeto": d["projeto"],
-                    "subagente": False, "tarefa_id": None, "tarefa": None, "modelo": d["modelo"], "tin": v["i"], "tout": v["o"],
+                    "subagente": False, "tarefa_id": tc["id"] if tc else None, "tarefa": tc["titulo"] if tc else None, "modelo": d["modelo"], "tin": v["i"], "tout": v["o"],
                     "cache_leitura": v["cr"], "cache_escrita": v["cw"], "cota_pct": d["pct"], "janela": d.get("janela"),
                     "brl": round(d["pct"] / 100.0 * semanal, 2), "tokens_brl_ref": custo.custo_brl(d["modelo"], v["i"], v["o"], v["cr"], tab, v["cw"]),
                     "orquestrador": False, "sem_preco": False})
@@ -140,11 +145,11 @@ def relatorio(periodo="dia", por="modelo", agora=None):
         x = {f: round(sum(r["brl"] for r in rows if r["dia"] == d and r["fonte"] == f), 2) for f in partes}
         por_dia.append(dict(x, dia=d, total=round(sum(x.values()), 2)))
     tarefas = [a for a in _agrupa([r for r in rows if r["tarefa_id"]], "tarefa")][:10]
-    # economia vs "tudo no modelo do orquestrador" (só linhas Claude de nível < 3)
+    # economia vs "tudo no modelo do orquestrador" (todo o trabalho dos executores)
     mo = tab.get("modelo_orquestrador", "claude-opus-5-5")
     econ = 0.0
     for r in rows:
-        if r["fonte"] == "claude" and not r["orquestrador"] and not r["sem_preco"]:
+        if r["fonte"] in ("claude", "codex") and not r["orquestrador"] and not r["sem_preco"]:      # executores: subagentes, Sonnet/Haiku e Codex
             teria = custo.custo_brl(mo, r["tin"], r["tout"], r["cache_leitura"], tab, r["cache_escrita"]) or 0.0
             econ += max(0.0, teria - r["brl"])
     # orquestrador à parte: por dia e por PR publicado
@@ -158,7 +163,7 @@ def relatorio(periodo="dia", por="modelo", agora=None):
     total = round(sum(partes.values()), 2)
     rel = {"periodo": periodo, "dias": dias, "por": por, "estimativa": True, "total_brl": total, "partes": partes,
            "agrupado": _agrupa(rows, por), "por_dia": por_dia, "top_tarefas": tarefas, "economia_vs_orquestrador": round(econ, 2),
-           "orquestrador": orquestrador, "custo_por_pr": round(total / sum(prs.get(d, 0) for d in dias), 2) if prs and sum(prs.get(d, 0) for d in dias) else None,
+           "orquestrador": orquestrador, "por_papel": executores.resumo_papel(rows), "custo_por_pr": round(total / sum(prs.get(d, 0) for d in dias), 2) if prs and sum(prs.get(d, 0) for d in dias) else None,
            "maquina": {"kwh": round(sum(r.get("kwh", 0) for r in rows if r["fonte"] in ("maquina", "ci")), 3),
                        "cpu_s": round(sum(r.get("cpu_s", 0) for r in rows if r["fonte"] == "maquina"))},
            "codex": _codex_resumo(rows, partes["codex"]),

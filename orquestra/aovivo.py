@@ -131,7 +131,7 @@ def etapa_codex(log):
 
 def etapa_claude(arquivo):
     """Última ação do transcript e se a sessão aguarda o dono / tem ferramenta pendente."""
-    r = {"etapa": "", "aguardando_dono": False, "pendente": False}
+    r = {"etapa": "", "aguardando_dono": False, "pendente": False, "contexto": None}
     linhas = _cauda(arquivo, 98304).split("\n")
     for l in reversed(linhas):
         if not l.strip():
@@ -150,6 +150,9 @@ def etapa_claude(arquivo):
             continue
         if m.get("role") != "assistant" or not isinstance(c, list):
             continue
+        u = m.get("usage") if isinstance(m.get("usage"), dict) else None
+        if u and r["contexto"] is None:      # tamanho do contexto = o que a última resposta leu (entrada + cache)
+            r["contexto"] = int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
         for x in reversed(c):
             if x.get("type") == "tool_use":
                 i = x.get("input") or {}
@@ -211,7 +214,7 @@ class Amostrador:
         except Exception:
             pass
         tarefas = db.tarefas()
-        pegas = [t for t in tarefas if t["estado"] in ("pega", "nova") and t["agente"]]
+        pegas = [t for t in tarefas if t["estado"] in ("pega", "nova") and t["agente"] and not t.get("auto")]
         pulsos = {p["agente"]: p for p in db.pulsos_recentes(900)}
         itens, vivos = [], set()
 
@@ -258,11 +261,11 @@ class Amostrador:
             if not arq or not os.path.exists(arq):
                 continue
             idade = int(agora - os.path.getmtime(arq))
-            if idade > 7200:
+            e = etapa_claude(arq)
+            if idade > 7200 and not e["aguardando_dono"]:      # parada e sem nada pendente do dono: fora; esperando o dono fica até sair das 24 h
                 continue
             chave = "claude:" + s["id"]
             vivos.add(chave)
-            e = etapa_claude(arq)
             pend = e["pendente"]
             estado, motivo = classificar(True, None, idade, "S", "", e["aguardando_dono"], None, pend)
             if estado == "quieta" and pend and idade <= TRAVADA_LOG:
@@ -275,6 +278,10 @@ class Amostrador:
             it = self._item(chave, "orquestrador" if s["nivel"] == 3 else "claude", s.get("titulo") or s["projeto"], s["modelo"], s["nivel"],
                             tarefa, "", None, [], None, None, nasc, e["etapa"], estado, motivo, idade, agora)
             it["log"] = arq
+            it["contexto"] = e["contexto"]
+            it["id_completo"] = s.get("id_completo")
+            it["app_id"] = coletores.id_app(s.get("id_completo") or "")
+            it["ultima_frase"] = e["etapa"] if e["aguardando_dono"] else ""
             it["detalhe"] = s["projeto"] + (" · " + s["branch"] if s.get("branch") else "")
             self.hist.setdefault(chave, deque(maxlen=HIST_MAX)).append((agora, 1.0 if estado == "ativa" else 0.0))
             it["cpu_hist"] = self._hist(chave)
@@ -283,7 +290,7 @@ class Amostrador:
         # --- tarefas do quadro "pega" sem processo (agente que só dá pulso / script)
         usados = {i["tarefa_id"] for i in itens if i.get("tarefa_id")}
         for t in tarefas:
-            if t["estado"] != "pega" or t["id"] in usados:
+            if t["estado"] != "pega" or t["id"] in usados or t.get("auto"):      # automáticas já aparecem como sessão/processo
                 continue
             pl = pulsos.get(t["agente"])
             idade = int(agora - pl["quando"]) if pl else None

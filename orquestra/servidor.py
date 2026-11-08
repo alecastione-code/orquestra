@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, acoes, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
+from . import __version__, acoes, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, executores, painel, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -36,7 +36,7 @@ def agentes(ret=None):
                     "modelo": c["modelo"], "nivel": c["nivel"], "tarefa": "", "ha_segundos": c["ha_segundos"], "vivo": c["ha_segundos"] < VIVO_CLAUDE,
                     "cota_pts": c["cota_pts"], "tokens": c["tokens"]})
     nomes = {a["nome"] for a in out}
-    pegas = {t["agente"]: t for t in db.tarefas("pega")}
+    pegas = {t["agente"]: t for t in db.tarefas("pega") if not t.get("auto")}
     ids_sessao = {"claude:" + x["id"] for x in ret.get("claude_sessoes", [])}
     for pl in db.pulsos_recentes(VIVO_PULSO):
         if pl["agente"] in ids_sessao:
@@ -79,11 +79,13 @@ def visao():
     ts = db.tarefas()
     contagem = {e: sum(1 for t in ts if t["estado"] == e) for e in db.ESTADOS}
     alertas = cotas_mod.alertas(cs, len(ret.get("codex_processos", [])))   # uma faixa por IA, só risco real de estouro
+    itens_av = aovivo.fotografia()["itens"]
     return {"codex": cartao_codex(ret, cs), "agentes": ag, "vivos": sum(1 for a in ag if a["vivo"]), "cotas": cs, "alertas": alertas,
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
-            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
+            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])) + desperdicio.executores_caros(),
+            "contexto": painel.alertas_contexto(itens_av), "esperando": painel.esperando(itens_av), "resumo_dia": painel.resumo_dia(itens_av, cs), "placar_auto": db.placar_executores(time.time() - 86400 * 7), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
 
 
 class Erro(Exception):
@@ -99,6 +101,8 @@ def api_get(caminho, q):
     if caminho == "/api/tarefas":
         tab = custo.carregar()
         ts = db.tarefas((q.get("estado") or [None])[0], (q.get("projeto") or [None])[0])
+        auto = [t for t in ts if t.get("auto")]
+        ts = [t for t in ts if not t.get("auto")] + auto[:int((q.get("auto") or [80])[0])]      # as automáticas são centenas: só as mais recentes
         cs = db.cotas()
         for t in ts:
             t["custo"] = custo.resumo(t, tab)
@@ -118,6 +122,13 @@ def api_get(caminho, q):
         return orcamento.fila()
     if caminho == "/api/placar":
         return db.placar()
+    if caminho == "/api/placar-executores":
+        return db.placar_executores(time.time() - 86400 * 7)
+    if caminho == "/api/executores":
+        executores.sincronizar()
+        return [t for t in db.tarefas() if t.get("auto")]
+    if caminho == "/api/resumo-dia":
+        return painel.resumo_dia(aovivo.fotografia()["itens"])
     if caminho == "/api/custos":
         return custos.relatorio((q.get("periodo") or ["semana"])[0], (q.get("por") or ["modelo"])[0])
     if caminho == "/api/economia":
@@ -167,6 +178,8 @@ def api_post(caminho, d):
         else:
             raise Erro(400, "ação desconhecida")
         return {"ok": True}
+    if caminho == "/api/mensagens" and d.get("acao") == "lidas":
+        return {"marcadas": db.msgs_lidas()}
     if caminho == "/api/mensagens":
         return {"id": db.msg(d.get("de") or "dono", d.get("para") or "orquestrador", d.get("texto", ""))}
     if caminho == "/api/cotas":
@@ -302,6 +315,7 @@ def coletar_em_loop():
     while True:
         try:
             transcritos.atualizar()
+            executores.sincronizar()
             coletores.coletar_tudo()
         except Exception as e:  # nunca morre
             print("coleta falhou:", e, file=sys.stderr)

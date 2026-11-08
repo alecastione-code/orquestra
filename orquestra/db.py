@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS tarefas (
   etapa TEXT DEFAULT '', pausa TEXT DEFAULT '', iniciado REAL, concluido REAL, pid INTEGER, log TEXT DEFAULT '',
   modelo TEXT DEFAULT '', tipo TEXT DEFAULT '', quando_sobrar INTEGER NOT NULL DEFAULT 0,
   voltas INTEGER NOT NULL DEFAULT 0, entrega TEXT DEFAULT '', gate_falhou INTEGER NOT NULL DEFAULT 0,
-  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, cota_pts REAL NOT NULL DEFAULT 0);
+  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, cota_pts REAL NOT NULL DEFAULT 0,
+  ref TEXT DEFAULT '', sessao_mae TEXT DEFAULT '', auto INTEGER NOT NULL DEFAULT 0, custo_brl REAL, tokens_cache INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS mensagens (
   id INTEGER PRIMARY KEY AUTOINCREMENT, de TEXT NOT NULL, para TEXT NOT NULL, texto TEXT NOT NULL,
   lida INTEGER NOT NULL DEFAULT 0, criado REAL NOT NULL);
@@ -85,6 +86,12 @@ def _migrar(con):
     for nome, tipo in (("janela_h", "REAL"), ("confirmado_em", "REAL")):
         if nome not in cols:
             con.execute("ALTER TABLE cotas ADD COLUMN %s %s" % (nome, tipo))
+    colt = [r[1] for r in con.execute("PRAGMA table_info(tarefas)")]
+    for nome, tipo in (("ref", "TEXT DEFAULT ''"), ("sessao_mae", "TEXT DEFAULT ''"), ("auto", "INTEGER NOT NULL DEFAULT 0"),
+                       ("custo_brl", "REAL"), ("tokens_cache", "INTEGER NOT NULL DEFAULT 0")):
+        if nome not in colt:
+            con.execute("ALTER TABLE tarefas ADD COLUMN %s %s" % (nome, tipo))
+    con.execute("CREATE INDEX IF NOT EXISTS ix_tarefas_ref ON tarefas(ref)")
     sql_m = con.execute("SELECT sql FROM sqlite_master WHERE name='melhorias'").fetchone()
     if sql_m and "aplicada" not in sql_m[0]:
         _reconstruir(con, "melhorias")
@@ -255,6 +262,18 @@ def placar(agrupar=("nivel", "modelo", "tipo")):
     return rs
 
 
+def placar_executores(desde=None):
+    """Tarefas automáticas dos executores (subagentes e Codex) por modelo: quantas, quantas fecharam, tokens e custo equivalente."""
+    q = ("SELECT modelo, executor, COUNT(*) total, SUM(estado='feita') feitas, SUM(estado='bloqueada') bloqueadas, SUM(estado='pega') rodando, "
+         "SUM(tokens_in+tokens_out+tokens_cache) tokens, ROUND(SUM(COALESCE(custo_brl,0)),2) brl FROM tarefas WHERE auto=1")
+    a = []
+    if desde:
+        q += " AND iniciado>=?"
+        a.append(desde)
+    with conectar() as con:
+        return _linhas(con.execute(q + " GROUP BY modelo, executor ORDER BY brl DESC", a))
+
+
 def cota_consumo(agente, ini, fim):
     """Pontos de cota consumidos entre dois instantes (leituras gravadas)."""
     with conectar() as con:
@@ -310,6 +329,12 @@ def msgs(agente=None, nao_lidas=False, marcar=False, limite=200):
         if marcar and r:
             con.execute("UPDATE mensagens SET lida=1 WHERE id IN (%s)" % ",".join(str(x["id"]) for x in r))
         return r
+
+
+def msgs_lidas():
+    """Marca todas as mensagens como lidas (botão do painel). Devolve quantas eram não lidas."""
+    with conectar() as con:
+        return con.execute("UPDATE mensagens SET lida=1 WHERE lida=0").rowcount
 
 
 # ---------- cotas

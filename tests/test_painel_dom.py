@@ -51,6 +51,22 @@ class TestPainelNaoPisca(Base):
         self.assertEqual({a: n for a, n in res["mutacoes"].items() if n}, {}, "mutações no DOM com dados iguais: %s" % res["mutacoes"])
         self.assertEqual(len(res["mutacoes"]), 7)
 
+    def test_faixas_novas_com_dados_nao_tocam_no_dom(self):
+        """Resumo do dia, Esperando você, contexto e tarefas automáticas aparecem com dados e continuam estáveis na coleta seguinte."""
+        from tests.test_executores import Corpo, asst, user
+        self.escreve("claude/projects/-p/mae00000-1111-2222-3333-444444444444.jsonl",
+                     "\n".join([user("a", 5000), asst("Posso seguir?", "claude-opus-5-5", 400, i=10, cr=650_000, cw=0)]) + "\n")
+        import time as _t
+        p = os.path.join(self.tmp, "claude/projects/-p/mae00000-1111-2222-3333-444444444444.jsonl")
+        os.utime(p, (_t.time() - 600,) * 2)
+        base = "claude/projects/-p/mae00000-1111-2222-3333-444444444444/subagents/agent-zz1"
+        self.escreve(base + ".jsonl", "\n".join([user("faça", 900), asst("Feito\nok", "claude-sonnet-5-5", 600)]) + "\n")
+        self.escreve(base + ".meta.json", json.dumps({"description": "Subagente de teste", "finished": True}))
+        from orquestra import executores
+        executores.sincronizar()
+        res = self.rodar()
+        self.assertEqual({a: n for a, n in res["mutacoes"].items() if n}, {}, "mutações no DOM com dados iguais: %s" % res["mutacoes"])
+
     def test_gravacao_de_10s_com_dados_reais_nao_troca_elementos(self):
         """10 s de uso real (5 s de atualização, 3 s no Ao vivo): só texto/números mudam; nenhum elemento é removido ou recriado."""
         res = self.rodar("?real=1")["real"]

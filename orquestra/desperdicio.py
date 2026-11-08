@@ -53,6 +53,19 @@ def analisar(sessoes, agora=None, limite=LIMITE):
     return achados
 
 
+def executores_caros(agora=None, horas=24, minimo_brl=0.5):
+    """Subagente rodando em modelo de nível 3 (Opus/Fable) em tarefa de executor: Sonnet/Haiku fariam por bem menos."""
+    agora = agora or time.time()
+    out = []
+    with db.conectar() as con:
+        for t in con.execute("SELECT * FROM tarefas WHERE auto=1 AND nivel=3 AND executor LIKE 'Claude%' AND iniciado>=? ORDER BY custo_brl DESC", (agora - horas * 3600,)):
+            if (t["custo_brl"] or 0) >= minimo_brl:
+                out.append({"sessao": t["ref"], "projeto": t["projeto"], "modelo": t["modelo"], "leituras": 0, "total": 0, "tarefa_id": t["id"],
+                            "sugestao": "subagente “%s” (#%d) rodou no %s e custou ≈ R$ %.2f equivalente: Sonnet (código) ou Haiku (leitura) bastam." % (
+                                t["titulo"][:60], t["id"], t["modelo"], t["custo_brl"])})
+    return out
+
+
 def verificar(sessoes=None, agora=None):
     """Emite evento + mensagem ao orquestrador (uma vez a cada 30 min por sessão) e devolve os achados."""
     agora = agora or time.time()

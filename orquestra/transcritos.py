@@ -1,5 +1,5 @@
-"""Lê transcripts do Claude (e rollouts do Codex) UMA vez por mudança e guarda só contagens: tokens, skills, perguntas do dono.
-Nunca guarda o texto das mensagens."""
+"""Lê transcripts do Claude (e rollouts do Codex) UMA vez por mudança e guarda contagens: tokens, skills, perguntas do dono.
+Texto de mensagem só de EXECUTORES (subagentes e rollouts do Codex): título e resultado curtos, com segredo redigido."""
 import glob
 import json
 import os
@@ -14,8 +14,8 @@ PERGUNTA = re.compile(r"\b(e a[ií]|eai|como t[aá]|como est[aá]|j[aá] termino
 RE_SKILL_PATH = re.compile(r"/skills/([^/]+)/(SKILL\.md|references/.+|scripts/.+)$")
 RE_CMD = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
 BYTES_POR_TOKEN = 3.5
-VERSAO_CLAUDE = 3  # 3: baldes de 1 min por modelo para estimar o uso das janelas do plano
-VERSAO_CODEX = 4   # 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
+VERSAO_CLAUDE = 4  # 4: início/fim, título e resultado (subagentes) e tamanho do contexto; 3: baldes de 1 min por modelo
+VERSAO_CODEX = 5   # 5: fim e resultado do rollout; 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
 
 
 def _dia(ts, padrao):
@@ -51,6 +51,7 @@ def _texto_usuario(m):
 def analisar_claude(caminho):
     base_dia = datetime.fromtimestamp(os.path.getmtime(caminho)).strftime("%Y-%m-%d")
     recs, cwd, ids, perguntas = [], None, {}, {}
+    ext = {"t_ini": None, "t_fim": None, "prompt": None, "resultado": None, "ctx": 0}
     with coletores._abrir(caminho, encoding="utf-8", errors="replace") as f:
         for linha in f:
             if not ('"usage"' in linha or '"role":"user"' in linha or '"role": "user"' in linha or (cwd is None and '"cwd"' in linha)):
@@ -65,6 +66,12 @@ def analisar_claude(caminho):
             if not m:
                 continue
             dia = _dia(o.get("timestamp"), base_dia)
+            try:
+                t_ep = datetime.fromisoformat(str(o.get("timestamp")).replace("Z", "+00:00")).timestamp()
+                ext["t_ini"] = t_ep if ext["t_ini"] is None else min(ext["t_ini"], t_ep)
+                ext["t_fim"] = t_ep if ext["t_fim"] is None else max(ext["t_fim"], t_ep)
+            except ValueError:
+                pass
             if m.get("role") == "assistant":
                 c = m.get("content") if isinstance(m.get("content"), list) else []
                 u = m.get("usage") if isinstance(m.get("usage"), dict) else None
@@ -76,12 +83,15 @@ def analisar_claude(caminho):
                         ts_ep = os.path.getmtime(caminho)
                     reg = {"ts": ts_ep, "modelo": m["model"], "dia": dia, "i": int(u.get("input_tokens") or 0), "o": int(u.get("output_tokens") or 0),
                            "cr": int(u.get("cache_read_input_tokens") or 0), "cw": int(u.get("cache_creation_input_tokens") or 0)}
+                    ext["ctx"] = reg["i"] + reg["cr"] + reg["cw"]
                     if mid in ids:
                         recs[ids[mid]][1] = reg  # streaming repete a mensagem: vale a última
                     else:
                         ids[mid] = len(recs)
                         recs.append(["asst", reg])
                 for x in c:
+                    if x.get("type") == "text" and str(x.get("text", "")).strip():
+                        ext["resultado"] = x["text"]
                     if x.get("type") != "tool_use":
                         continue
                     inp = x.get("input") or {}
@@ -95,6 +105,8 @@ def analisar_claude(caminho):
                 t = _texto_usuario(m)
                 if not t.strip() or o.get("isMeta"):
                     continue
+                if ext["prompt"] is None and not t.lstrip().startswith("<"):
+                    ext["prompt"] = t
                 cmd = RE_CMD.search(t)
                 if cmd:
                     recs.append(["skill", cmd.group(1), "comando-dono", dia, 0])
@@ -104,7 +116,19 @@ def analisar_claude(caminho):
                 recs.append(["turno", dia])
                 if len(t) <= 200 and PERGUNTA.search(t):
                     perguntas[dia] = perguntas.get(dia, 0) + 1
-    return _consolidar(caminho, cwd, recs, perguntas)
+    r = _consolidar(caminho, cwd, recs, perguntas)
+    r["contexto"] = ext["ctx"]
+    r["inicio"], r["fim"] = ext["t_ini"], ext["t_fim"]
+    if r["subagente"]:      # texto só de executor: curto e sem segredo
+        r["prompt1"] = next((ocultar(l.strip().lstrip("#").strip(), 300) for l in str(ext["prompt"] or "").splitlines() if l.strip()), "")
+        r["resultado"] = _tres_linhas(ext["resultado"])
+    return r
+
+
+def _tres_linhas(txt, largura=200):
+    """As 3 primeiras linhas não vazias da mensagem final, cada uma sem segredo e com no máximo `largura` caracteres."""
+    ls = [l.strip() for l in str(txt or "").splitlines() if l.strip()]
+    return "\n".join(ocultar(l, largura) for l in ls[:3])
 
 
 def _consolidar(caminho, cwd, recs, perguntas):
@@ -169,6 +193,7 @@ def analisar_codex(caminho):
     primeiro = ultimo = None
     ultimo_tc, modelo, inicio, cwd = None, None, None, None
     serie, titulo, originator = [], None, ""
+    fim_ts, ultima_msg = None, None
     with coletores._abrir(caminho, encoding="utf-8", errors="replace") as f:
         for n, linha in enumerate(f):
             if n == 0:
@@ -186,6 +211,11 @@ def analisar_codex(caminho):
                     t = ""
                 if t and not t.startswith("<") and not re.match(r"#?\s*AGENTS\.md instructions", t):   # pula <environment_context> e o AGENTS.md injetado
                     titulo = ocultar(t.splitlines()[0].lstrip("# ").strip(), 70)
+            if '"role":"assistant"' in linha.replace('"role": "assistant"', '"role":"assistant"') and '"output_text"' in linha:
+                ultima_msg = linha
+            tf = re.match(r'\{"timestamp"\s*:\s*"([^"]+)"', linha)
+            if tf:
+                fim_ts = tf.group(1)
             if modelo is None and '"model"' in linha:
                 m = RE_MODELO.search(linha)
                 modelo = m.group(1) if m else None
@@ -213,9 +243,21 @@ def analisar_codex(caminho):
         except (ValueError, KeyError, TypeError):
             pass
     delta = round(max(0.0, ultimo[0] - primeiro[0]), 2) if primeiro and ultimo else 0.0
+    resultado = ""
+    if ultima_msg:
+        try:
+            c = json.loads(ultima_msg).get("payload", {}).get("content") or []
+            resultado = _tres_linhas(" \n".join(x.get("text", "") for x in c if isinstance(x, dict)))
+        except (ValueError, AttributeError):
+            pass
+    try:
+        fim_ep = datetime.fromisoformat(fim_ts.replace("Z", "+00:00")).timestamp() if fim_ts else None
+        ini_ep = datetime.fromisoformat(inicio.replace("Z", "+00:00")).timestamp() if inicio else None
+    except ValueError:
+        fim_ep = ini_ep = None
     return {"v": VERSAO_CODEX, "titulo": titulo, "originator": originator, "serie": serie, "janela": primeiro[1] if primeiro else None, "p_ini": primeiro[0] if primeiro else None, "p_fim": ultimo[0] if ultimo else None,
             "sessao": os.path.basename(caminho)[:-6], "cwd": cwd or "", "projeto": os.path.basename((cwd or "").rstrip("/")), "modelo": modelo or "gpt-6-sol",
-            "dia": _dia(inicio, base_dia), "inicio": inicio, "pct": delta, "tokens": tok}
+            "dia": _dia(inicio, base_dia), "inicio": inicio, "inicio_ep": ini_ep, "fim_ep": fim_ep, "resultado": resultado, "pct": delta, "tokens": tok}
 
 
 # ------------------------------------------------------------------ cache e varredura

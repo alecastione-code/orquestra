@@ -34,7 +34,7 @@ func iniciarServidor() {
     try? p.run()
 }
 
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     var janela: NSWindow!
     var web: WKWebView!
     var item: NSStatusItem!
@@ -44,6 +44,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         iniciarServidor()
         web = WKWebView(frame: .zero)
         web.navigationDelegate = self
+        web.uiDelegate = self
         web.setValue(false, forKey: "drawsBackground")
         janela = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -76,6 +77,29 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     @objc func recarregar() { carregar() }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows f: Bool) -> Bool { abrir(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+
+    // O WKWebView não mostra alert/confirm/prompt sozinho: sem isto, os botões do painel que perguntam algo (Pegar, Feita,
+    // Bloqueada, Redistribuir…) não faziam nada. Aqui viram diálogos do macOS.
+    func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler ok: @escaping () -> Void) {
+        let a = NSAlert(); a.messageText = m; a.addButton(withTitle: "OK"); a.runModal(); ok()
+    }
+    func webView(_ w: WKWebView, runJavaScriptConfirmPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler ok: @escaping (Bool) -> Void) {
+        let a = NSAlert(); a.messageText = m; a.addButton(withTitle: "OK"); a.addButton(withTitle: "Cancelar")
+        ok(a.runModal() == .alertFirstButtonReturn)
+    }
+    func webView(_ w: WKWebView, runJavaScriptTextInputPanelWithPrompt p: String, defaultText d: String?, initiatedByFrame f: WKFrameInfo, completionHandler ok: @escaping (String?) -> Void) {
+        let a = NSAlert(); a.messageText = p; a.addButton(withTitle: "OK"); a.addButton(withTitle: "Cancelar")
+        let campo = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24)); campo.stringValue = d ?? ""
+        a.accessoryView = campo
+        ok(a.runModal() == .alertFirstButtonReturn ? campo.stringValue : nil)
+    }
+    // Links claude://… (abrir uma sessão no app Claude) saem do painel e abrem no sistema.
+    func webView(_ w: WKWebView, decidePolicyFor n: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let u = n.request.url, let e = u.scheme, e != "http", e != "https", e != "about" {
+            NSWorkspace.shared.open(u); decisionHandler(.cancel); return
+        }
+        decisionHandler(.allow)
+    }
 
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
         // servidor ainda subindo: tenta de novo

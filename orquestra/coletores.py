@@ -269,7 +269,7 @@ def tokens_janela(arquivo, ini, fim):
     return tot
 
 
-_titulos_app = {"mtime": 0, "v": {}}
+_titulos_app = {"mtime": 0, "v": {}, "ids": {}}
 
 
 def titulos_do_app():
@@ -282,7 +282,7 @@ def titulos_do_app():
         mt = 0
     if mt == _titulos_app["mtime"] and _titulos_app.get("base") == base:
         return _titulos_app["v"]
-    v = {}
+    v, ids = {}, {}
     for p in arqs:
         try:
             with open(p, encoding="utf-8", errors="replace") as f:
@@ -291,8 +291,15 @@ def titulos_do_app():
             continue
         if isinstance(d, dict) and d.get("title") and d.get("cliSessionId"):
             v[str(d["cliSessionId"])] = str(d["title"])
-    _titulos_app.update(mtime=mt, v=v, base=base)
+            ids[str(d["cliSessionId"])] = os.path.splitext(os.path.basename(p))[0]      # local_<id>: o que o link do app abre
+    _titulos_app.update(mtime=mt, v=v, ids=ids, base=base)
     return v
+
+
+def id_app(sessao_id):
+    """local_<id> da sessão no app Claude (para o link claude://claude.ai/epitaxy/local_<id>); None se o app não a conhece."""
+    titulos_do_app()
+    return _titulos_app["ids"].get(sessao_id)
 
 
 def titulo_por_prefixo(prefixo):

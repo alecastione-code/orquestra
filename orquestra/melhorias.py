@@ -31,7 +31,7 @@ def _norm(txt):
 # ------------------------------------------------------------------ heurísticas
 def h_trabalho_repetido(ini, dias):
     out = []
-    cont = Counter(_norm(t["titulo"]) for t in db.tarefas() if t["criado"] >= ini and t["nivel"] <= 2)
+    cont = Counter(_norm(t["titulo"]) for t in db.tarefas() if t["criado"] >= ini and t["nivel"] <= 2 and not t.get("auto"))
     for titulo, n in cont.items():
         if n >= 3:
             out.append(_s("repetido-tarefa:" + titulo, "Mesma tarefa criada %d× à mão" % n, "título normalizado: “%s” (%d vezes no período)" % (titulo, n),
@@ -81,7 +81,7 @@ def h_espera_sem_vigia(ini, dias):
 def h_barata_voltou(ini, dias):
     out = []
     for t in db.tarefas():
-        if t["nivel"] in (1, 2) and t["voltas"] >= 2 and t["atualizado"] >= ini:
+        if not t.get("auto") and t["nivel"] in (1, 2) and t["voltas"] >= 2 and t["atualizado"] >= ini:
             out.append(_s("voltou2:%d" % t["id"], "Tarefa de nível %d voltou %d× da revisão" % (t["nivel"], t["voltas"]),
                           "#%d %s (tipo %s, modelo %s)" % (t["id"], t["titulo"][:70], t["tipo"] or "?", t["modelo"] or "?"),
                           "Reescrever o brief (critério de pronto e testes) ou subir um nível para esse tipo; conferir o placar.",

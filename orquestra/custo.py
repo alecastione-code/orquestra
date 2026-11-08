@@ -73,18 +73,21 @@ def resumo(t, tab=None):
     ent, sai = t.get("tokens_in") or 0, t.get("tokens_out") or 0
     fim = t.get("concluido") or time.time()
     fatia = None
-    if t.get("iniciado") and (t.get("modelo", "").startswith("gpt") or "codex" in (t.get("agente") or "") or "codex" in (t.get("executor") or "").lower()):
+    if not t.get("auto") and t.get("iniciado") and (t.get("modelo", "").startswith("gpt") or "codex" in (t.get("agente") or "") or "codex" in (t.get("executor") or "").lower()):
         fatia = db.cota_consumo("codex", t["iniciado"], fim)
     r = {"estimativa": True, "tokens_in": ent, "tokens_out": sai, "fatia_cota_codex_pts": fatia,
          "custou": None, "teria_custado": None, "economia": None, "modelo_orquestrador": tab.get("modelo_orquestrador")}
-    if (ent or sai) and t.get("modelo"):
-        r["custou"] = custo_brl(t["modelo"], ent, sai, t.get("cache", 0), tab)
-        r["teria_custado"] = custo_brl(tab.get("modelo_orquestrador", "claude-opus-5-5"), ent, sai, t.get("cache", 0), tab)
+    if (ent or sai or t.get("custo_brl") is not None) and t.get("modelo"):
+        cache = t.get("tokens_cache") or t.get("cache", 0)
+        r["custou"] = t["custo_brl"] if t.get("custo_brl") is not None else custo_brl(t["modelo"], ent, sai, cache, tab)
+        r["teria_custado"] = custo_brl(tab.get("modelo_orquestrador", "claude-opus-5-5"), ent, sai, cache, tab)
         if r["custou"] is not None and r["teria_custado"] is not None:
             r["economia"] = round(r["teria_custado"] - r["custou"], 2)
     partes = []
-    if r["custou"] is not None:
+    if r["custou"] is not None and r["teria_custado"] is not None:
         partes.append("custou R$ %.2f (estimativa) / teria custado R$ %.2f no %s" % (r["custou"], r["teria_custado"], r["modelo_orquestrador"]))
+    elif r["custou"] is not None:
+        partes.append("custou R$ %.2f (equivalente, estimativa)" % r["custou"])
     if fatia is not None:
         partes.append("fatia da cota do Codex: %.1f pts" % fatia)
     r["texto"] = "; ".join(partes) or "custo indisponível (sem tokens informados)"

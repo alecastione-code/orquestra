@@ -57,7 +57,8 @@ cat > "$PLIST" <<PL
 </dict></plist>
 PL
 launchctl bootout "gui/$(id -u)/com.orquestra.servidor" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
+# o bootout é assíncrono: sem esperar, o bootstrap falhava às vezes com "Input/output error"
+for i in 1 2 3 4 5 6 7 8; do launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null && break; sleep 1; done
 launchctl kickstart -k "gui/$(id -u)/com.orquestra.servidor"
 
 for i in 1 2 3 4 5 6 7 8; do curl -fs http://127.0.0.1:4747/api/visao >/dev/null && break; sleep 1; done
