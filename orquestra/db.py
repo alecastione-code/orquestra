@@ -1,5 +1,6 @@
 """Banco SQLite do quadro comum."""
 import os
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -30,7 +31,7 @@ CREATE INDEX IF NOT EXISTS ix_cotas ON cotas(agente, lido_em);
 CREATE TABLE IF NOT EXISTS melhorias (
   id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL, problema TEXT NOT NULL, evidencia TEXT DEFAULT '',
   proposta TEXT DEFAULT '', ganho TEXT DEFAULT '', custo TEXT DEFAULT '', executor TEXT DEFAULT '', risco TEXT DEFAULT '',
-  prioridade REAL NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'sugerida' CHECK(estado IN ('sugerida','aprovada','recusada','feita')),
+  prioridade REAL NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'sugerida' CHECK(estado IN ('sugerida','aplicada','aprovada','recusada','feita')),
   tarefa_id INTEGER, origem TEXT DEFAULT 'analise', criado REAL NOT NULL, atualizado REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_melhorias_chave ON melhorias(chave);
 CREATE TABLE IF NOT EXISTS pulsos (
@@ -57,7 +58,25 @@ def conectar():
     return con
 
 
+def _ddl(nome):
+    m = re.search(r"CREATE TABLE IF NOT EXISTS %s \(.*?\);\n" % nome, SCHEMA, re.S)
+    return m.group(0).replace("IF NOT EXISTS ", "")
+
+
+def _reconstruir(con, nome):
+    """Recria a tabela com o DDL atual preservando as linhas (para ampliar CHECKs)."""
+    cols = [r[1] for r in con.execute("PRAGMA table_info(%s)" % nome)]
+    con.execute("ALTER TABLE %s RENAME TO %s_velha" % (nome, nome))
+    con.execute(_ddl(nome))
+    con.execute("INSERT INTO %s(%s) SELECT %s FROM %s_velha" % (nome, ",".join(cols), ",".join(cols), nome))
+    con.execute("DROP TABLE %s_velha" % nome)
+    con.commit()
+
+
 def _migrar(con):
+    sql_m = con.execute("SELECT sql FROM sqlite_master WHERE name='melhorias'").fetchone()
+    if sql_m and "aplicada" not in sql_m[0]:
+        _reconstruir(con, "melhorias")
     """Bancos antigos: amplia o CHECK de estado (reconstrói a tabela) e acrescenta colunas novas."""
     sql = con.execute("SELECT sql FROM sqlite_master WHERE name='tarefas'").fetchone()[0]
     if "aguardando" not in sql:

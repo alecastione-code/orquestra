@@ -96,7 +96,7 @@ class TestHeuristicas(Base):
 
 class TestCicloDaMelhoria(Base):
     def nova(self):
-        orq("melhoria", "nova", "--problema", "Vigia sem aviso", "--proposta", "criar avisador", "--executor", "Haiku", "--ganho", "tempo")
+        orq("melhoria", "nova", "--problema", "Vigia sem aviso em produção", "--proposta", "criar avisador", "--executor", "Haiku", "--ganho", "tempo")
         return melhorias.lista()[0]
 
     def test_aprovar_cria_tarefa_no_nivel_do_executor(self):
@@ -119,6 +119,60 @@ class TestCicloDaMelhoria(Base):
     def test_lista_cli_json(self):
         self.nova()
         self.assertEqual(json.loads(orq("melhorias", "lista", "--json")[1])[0]["estado"], "sugerida")
+
+
+class TestRegraDeDecisao(Base):
+    def test_risco_alto_vai_para_o_dono_e_baixo_e_aplicado(self):
+        base = dict(chave="k", evidencia="", ganho="", custo="baixo", executor="Sonnet", prioridade=1)
+        casos = {"alto": ["Ajustar o preço dos anúncios", "Mudar Ads da loja", "Corrigir em produção", "Dar permissão ao agente",
+                          "Guardar o token no brief", "Apagar logs antigos", "Desativar skill X", "Mudar o jeito do dono trabalhar"],
+                 "baixo": ["Criar avisador de gate", "Adicionar campo ao brief", "Script para trabalho repetido", "Ajustar o cérebro com evidência", "Atualizar docs"]}
+        for esperado, textos in casos.items():
+            for t in textos:
+                s = dict(base, problema=t, proposta=t, risco="baixo")
+                self.assertEqual(melhorias.classificar_risco(s), esperado, t)
+                self.assertEqual(melhorias.decidir(s), "sugerida" if esperado == "alto" else "aplicada", t)
+        self.assertEqual(melhorias.classificar_risco(dict(base, problema="x", proposta="y", risco="alto")), "alto")  # marcação explícita vence
+
+    def test_baixo_risco_e_aplicado_na_hora_com_tarefa_aviso_e_mensagem(self):
+        orq("melhoria", "nova", "--problema", "Criar avisador de gate", "--proposta", "script que avisa", "--executor", "Sonnet")
+        m = melhorias.lista()[0]
+        self.assertEqual((m["estado"], m["risco"]), ("aplicada", "baixo"))
+        self.assertEqual(db.tarefa(m["tarefa_id"])["estado"], "nova")
+        self.assertTrue([e for e in db.eventos() if e["tipo"] == "melhoria-aplicada"])
+        self.assertTrue([x for x in db.msgs("orquestrador") if "aplicada sozinha" in x["texto"]])
+
+    def test_alto_risco_fica_sugerido_sem_tarefa(self):
+        orq("melhoria", "nova", "--problema", "Mexer no preço do Fiprolex", "--proposta", "subir 1%")
+        m = melhorias.lista()[0]
+        self.assertEqual((m["estado"], m["risco"], m["tarefa_id"]), ("sugerida", "alto", None))
+        self.assertEqual(db.tarefas(), [])
+
+    def test_banco_antigo_ganha_o_estado_aplicada(self):
+        import sqlite3
+        db.conectar().close()
+        raw = sqlite3.connect(os.environ["ORQUESTRA_DB"])
+        raw.executescript("DROP TABLE melhorias; CREATE TABLE melhorias (id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL, problema TEXT NOT NULL, "
+                          "evidencia TEXT DEFAULT '', proposta TEXT DEFAULT '', ganho TEXT DEFAULT '', custo TEXT DEFAULT '', executor TEXT DEFAULT '', "
+                          "risco TEXT DEFAULT '', prioridade REAL NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'sugerida' "
+                          "CHECK(estado IN ('sugerida','aprovada','recusada','feita')), tarefa_id INTEGER, origem TEXT DEFAULT 'analise', "
+                          "criado REAL NOT NULL, atualizado REAL NOT NULL); INSERT INTO melhorias(chave,problema,criado,atualizado) VALUES ('a','velha',1,1);")
+        raw.commit(); raw.close()
+        with db.conectar() as c:  # migra: preserva a linha e aceita 'aplicada'
+            c.execute("UPDATE melhorias SET estado='aplicada'")
+        self.assertEqual(melhorias.lista()[0]["problema"], "velha")
+
+
+class TestBriefSkills(Base):
+    def test_brief_traz_skills_obrigatorias_e_esforco_pela_hierarquia(self):
+        from orquestra import brief
+        t2 = brief.novo("Consertar X", 2)
+        self.assertIn("ponytail (full)", t2); self.assertIn("karpathy-guidelines", t2); self.assertIn("ponytail-review", t2)
+        self.assertIn("**padrão**", t2)
+        t1 = brief.novo("Varrer logs", 1)
+        self.assertIn("ponytail (ultra", t1); self.assertIn("**low**", t1)
+        self.assertIn("**alto**", brief.novo("Desenhar", 3))
+        self.assertEqual(brief.validar(t2)["secoes_ausentes"], [])
 
 
 class TestRodadaDasVinteEDuas(Base):

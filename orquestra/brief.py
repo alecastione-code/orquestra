@@ -5,10 +5,17 @@ from datetime import datetime
 
 from . import config, db
 
-SECOES = ["Objetivo", "Arquivos e área", "Regras invioláveis", "Critério de pronto", "Testes a rodar", "Onde escrever o resultado"]
+SECOES = ["Objetivo", "Skills obrigatórias", "Arquivos e área", "Regras invioláveis", "Critério de pronto", "Testes a rodar", "Onde escrever o resultado"]
 
 
-def novo(titulo, nivel=2, projeto=""):
+def esforco(nivel, mecanico=False):
+    """Esforço de raciocínio sugerido pela hierarquia (esforço também é custo)."""
+    return "low" if mecanico or nivel <= 1 else "padrão" if nivel == 2 else "alto"
+
+
+def novo(titulo, nivel=2, projeto="", mecanico=False, tipo=""):
+    mecanico = mecanico or nivel <= 1 or tipo in ("leitura", "script")
+    ponytail = "ponytail (ultra — trabalho mecânico)" if mecanico else "ponytail (full)"
     rev = "O orquestrador revisa o diff antes de qualquer merge ou ação externa." if nivel >= 2 else "Entregue o relatório; o orquestrador confere."
     return f"""# [ID] — {titulo}
 
@@ -16,6 +23,10 @@ Nível {nivel} · projeto: {projeto or '[PREENCHER]'} · criado em {datetime.now
 
 ## Objetivo
 [PREENCHER: uma frase — o que muda no mundo quando isso estiver pronto]
+
+## Skills obrigatórias
+- Use: {ponytail}, karpathy-guidelines (mudança cirúrgica, suposições declaradas, critério verificável) e ponytail-review antes de abrir o PR.
+- Esforço sugerido: **{esforco(nivel, mecanico)}** (nível {nivel}: {'mecânico, esforço baixo' if mecanico else 'esforço padrão' if nivel == 2 else 'desenho/revisão de risco, esforço alto'}).
 
 ## Arquivos e área
 [PREENCHER: pastas/arquivos que pode mexer e os que NÃO pode; branch/worktree próprio]

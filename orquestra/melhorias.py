@@ -121,7 +121,7 @@ def h_skill_sem_uso(ini, dias):
         return []
     return [_s("skills-sem-uso", "%d de %d skills ativas não foram usadas em 7 dias" % (len(sem), len(ativas)), "sem uso: " + ", ".join(sem[:15]) + ("…" if len(sem) > 15 else ""),
                "Desativar (reversível: `orq skill desativar`) ou reescrever a descrição das que nunca disparam; isso reduz o ruído de seleção.",
-               "menos contexto carregado por sessão", "baixo (nada é apagado)", "orquestrador", "baixo", 3.0)]
+               "menos contexto carregado por sessão", "baixo (nada é apagado)", "orquestrador", "alto", 3.0)]
 
 
 def h_cota_fora_do_ritmo(ini, dias):
@@ -175,17 +175,48 @@ HEURISTICAS = [h_trabalho_repetido, h_espera_sem_vigia, h_barata_voltou, h_cara_
 
 
 # ------------------------------------------------------------------ persistência
+SENSIVEL = re.compile(r"\b(pre[cç]o|ads|an[uú]ncio pago|dinheiro|reembolso|margem|produ[cç][aã]o|permiss|segredo|token|credencial|senha|apag|delet|exclu|remov|desativ|pausar|jeito do dono|fluxo do dono|como o dono)", re.I)
+
+
+def classificar_risco(s):
+    """Regra de decisão: 'alto' se mexe em dinheiro/preço/Ads/produção/permissões/segredos, apaga algo, desliga skill
+    ou muda o jeito do dono trabalhar; senão 'baixo' (óbvia, reversível). Marcação explícita 'alto' vence."""
+    if (s.get("risco") or "").lower().startswith("alto"):
+        return "alto"
+    txt = " ".join(str(s.get(k, "")) for k in ("problema", "proposta", "custo"))
+    return "alto" if SENSIVEL.search(txt) else "baixo"
+
+
+def decidir(s):
+    """'aplicada' (executa/delega direto) para risco baixo; 'sugerida' (o dono aprova) para risco alto."""
+    return "sugerida" if classificar_risco(s) == "alto" else "aplicada"
+
+
 def registrar(s, origem="analise"):
     """Grava sugestão (dedupe pela chave enquanto não foi recusada/feita). Devolve id ou None."""
     t = db.agora()
+    risco = classificar_risco(s)
     with db.conectar() as con:
         if con.execute("SELECT 1 FROM melhorias WHERE chave=?", (s["chave"],)).fetchone():
             return None
         cur = con.execute("INSERT INTO melhorias(chave,problema,evidencia,proposta,ganho,custo,executor,risco,prioridade,origem,criado,atualizado) "
                           "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (s["chave"], s["problema"], s["evidencia"], s["proposta"], s["ganho"], s["custo"],
-                                                              s["executor"], s["risco"], s["prioridade"], origem, t, t))
-        db.evento(con, "melhoria", "sugerida #%d: %s" % (cur.lastrowid, s["problema"]))
-        return cur.lastrowid
+                                                              s["executor"], risco, s["prioridade"], origem, t, t))
+        mid = cur.lastrowid
+        db.evento(con, "melhoria", "sugerida #%d: %s" % (mid, s["problema"]))
+    if decidir(dict(s, risco=risco)) == "aplicada":
+        _aplicar(mid)
+    return mid
+
+
+def _aplicar(mid):
+    """Baixo risco e reversível: cria a tarefa já no quadro, avisa em uma linha no painel e ao orquestrador."""
+    m = _get(mid)
+    tid = _criar_tarefa(m)
+    with db.conectar() as con:
+        con.execute("UPDATE melhorias SET estado='aplicada', tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), mid))
+        db.evento(con, "melhoria-aplicada", "melhoria #%d aplicada (risco baixo): %s → tarefa #%d" % (mid, m["problema"][:100], tid))
+    db.msg("orquestra", "orquestrador", "Melhoria #%d aplicada sozinha (risco baixo): %s → tarefa #%d. Recuse no painel se discordar." % (mid, m["problema"][:90], tid))
 
 
 def analisar(periodo="dia"):
@@ -210,7 +241,7 @@ def lista(estado=None):
     if estado:
         q += " WHERE estado=?"; a.append(estado)
     with db.conectar() as con:
-        return [dict(r) for r in con.execute(q + " ORDER BY CASE estado WHEN 'sugerida' THEN 0 WHEN 'aprovada' THEN 1 ELSE 2 END, prioridade DESC, id DESC", a)]
+        return [dict(r) for r in con.execute(q + " ORDER BY CASE estado WHEN 'sugerida' THEN 0 WHEN 'aplicada' THEN 1 WHEN 'aprovada' THEN 1 ELSE 2 END, prioridade DESC, id DESC", a)]
 
 
 def _get(mid):
@@ -221,14 +252,18 @@ def _get(mid):
     return dict(r)
 
 
+def _criar_tarefa(m):
+    nivel = next((v for k, v in NIVEL_DO_EXECUTOR.items() if k in (m["executor"] or "").lower()), 2)
+    brief = "# Melhoria #%d\n\n## Problema\n%s\n\n## Evidência\n%s\n\n## Proposta\n%s\n\n## Ganho esperado\n%s\n\n## Custo / risco\n%s / %s\n" % (
+        m["id"], m["problema"], m["evidencia"], m["proposta"], m["ganho"], m["custo"], m["risco"])
+    return db.tarefa_nova("Melhoria #%d: %s" % (m["id"], m["problema"][:90]), nivel, "orquestra", m["executor"], brief, "melhoria")
+
+
 def aprovar(mid):
     m = _get(mid)
     if m["estado"] != "sugerida":
         raise ValueError("melhoria %s já está %s" % (mid, m["estado"]))
-    nivel = next((v for k, v in NIVEL_DO_EXECUTOR.items() if k in (m["executor"] or "").lower()), 2)
-    brief = "# Melhoria #%d\n\n## Problema\n%s\n\n## Evidência\n%s\n\n## Proposta\n%s\n\n## Ganho esperado\n%s\n\n## Custo / risco\n%s / %s\n" % (
-        m["id"], m["problema"], m["evidencia"], m["proposta"], m["ganho"], m["custo"], m["risco"])
-    tid = db.tarefa_nova("Melhoria #%d: %s" % (m["id"], m["problema"][:90]), nivel, "orquestra", m["executor"], brief, "melhoria")
+    tid = _criar_tarefa(m)
     with db.conectar() as con:
         con.execute("UPDATE melhorias SET estado='aprovada', tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), m["id"]))
         db.evento(con, "melhoria", "aprovada #%d → tarefa #%d" % (m["id"], tid))
@@ -237,7 +272,7 @@ def aprovar(mid):
 
 def recusar(mid, motivo=""):
     m = _get(mid)
-    if m["estado"] not in ("sugerida", "aprovada"):
+    if m["estado"] not in ("sugerida", "aprovada", "aplicada"):
         raise ValueError("melhoria %s já está %s" % (mid, m["estado"]))
     with db.conectar() as con:
         con.execute("UPDATE melhorias SET estado='recusada', atualizado=? WHERE id=?", (db.agora(), m["id"]))

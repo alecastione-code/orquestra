@@ -82,12 +82,12 @@ def montar():
     lc.add_argument("--modelo", default="gpt-6-sol"); lc.add_argument("--dir", required=True); lc.add_argument("--titulo"); lc.add_argument("--projeto", default="")
     lc.add_argument("--forcar", action="store_true")
     bf = s.add_parser("brief").add_subparsers(dest="sub", required=True)
-    bn = bf.add_parser("novo"); bn.add_argument("--titulo", required=True); bn.add_argument("--nivel", type=int, default=2); bn.add_argument("--projeto", default=""); bn.add_argument("--saida")
+    bn = bf.add_parser("novo"); bn.add_argument("--titulo", required=True); bn.add_argument("--nivel", type=int, default=2); bn.add_argument("--projeto", default=""); bn.add_argument("--saida"); bn.add_argument("--mecanico", action="store_true"); bn.add_argument("--tipo", default="")
     bv = bf.add_parser("validar"); bv.add_argument("arquivo")
     dr = s.add_parser("diario"); dr.add_argument("linha"); dr.add_argument("--arquivo")
     ml = s.add_parser("melhorias").add_subparsers(dest="sub", required=True)
     ma = ml.add_parser("analisar"); mg = ma.add_mutually_exclusive_group(); mg.add_argument("--dia", action="store_true"); mg.add_argument("--semana", action="store_true")
-    mlst = ml.add_parser("lista"); mlst.add_argument("--estado", choices=["sugerida", "aprovada", "recusada", "feita"]); mlst.add_argument("--json", action="store_true")
+    mlst = ml.add_parser("lista"); mlst.add_argument("--estado", choices=["sugerida", "aplicada", "aprovada", "recusada", "feita"]); mlst.add_argument("--json", action="store_true")
     m1 = s.add_parser("melhoria").add_subparsers(dest="sub", required=True)
     for nome in ("aprovar", "recusar", "feita"):
         x = m1.add_parser(nome); x.add_argument("id", type=int)
@@ -194,7 +194,7 @@ def main(argv=None, out=None):
         elif a.cmd == "brief":
             from . import brief
             if a.sub == "novo":
-                txt = brief.novo(a.titulo, a.nivel, a.projeto)
+                txt = brief.novo(a.titulo, a.nivel, a.projeto, a.mecanico, a.tipo)
                 if a.saida:
                     with open(os.path.expanduser(a.saida), "w", encoding="utf-8") as f:
                         f.write(txt)
