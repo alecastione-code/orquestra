@@ -15,7 +15,7 @@ def em_espera(t, cotas=None):
     ac = acima_do_ritmo(cotas)
     if not ac:
         return None
-    return MOTIVO % ", ".join("%s hoje %.0f pts > %.1f" % (c["agente"], c["consumo_hoje"], c["ritmo_dia"]) for c in ac)
+    return MOTIVO % ", ".join("%s: %s" % (c["agente"], c.get("texto_ritmo", "acima do ritmo")) for c in ac)
 
 
 def fila(cotas=None):

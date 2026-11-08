@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, acoes, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
+from . import __version__, acoes, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -50,10 +50,8 @@ def visao():
     ts = db.tarefas()
     contagem = {e: sum(1 for t in ts if t["estado"] == e) for e in db.ESTADOS}
     alertas = []
+    alertas.extend(cotas_mod.alertas(cs))
     for c in cs:
-        if c["acima_ritmo"]:
-            alertas.append("%s passou do ritmo do dia: hoje %.0f pts, ritmo %.1f pts/dia — só nível 0–1 e urgentes." % (
-                c["agente"], c["consumo_hoje"], c["ritmo_dia"]))
         if c["restante"] < 40 and c["agente"] == "codex":
             alertas.append("Codex abaixo de 40%% de sobra (%.0f%%): no máximo 1 por vez, tarefas pequenas." % c["restante"])
     cx = sum(1 for a in ag if a["tipo"] == "codex")

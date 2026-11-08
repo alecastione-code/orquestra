@@ -154,9 +154,9 @@ def relatorio(periodo="dia", por="modelo", agora=None):
 
 
 def _janela_atual(rows=None):
-    c = next((x for x in db.cotas() if x["agente"] == "codex"), None)
-    if c and c["renova_em"]:
-        return int(c["renova_em"])
+    renova = db.ultima_renovacao("codex")
+    if renova:
+        return int(renova)
     js = [r.get("janela") for r in (rows or []) if r.get("janela")]
     return max(js) if js else None
 
@@ -167,6 +167,11 @@ def _codex_resumo(rows, brl):
     atual = _janela_atual(cx)
     return {"cota_pct": round(min(100.0, sum(r["cota_pct"] for r in cx if r.get("janela") == atual)), 1),
             "pontos_periodo": round(sum(r["cota_pct"] for r in cx), 1), "brl": brl}
+
+
+def ritmo_codex_raw(agora_ts=None):
+    """Pontos/dia do Codex nas últimas 24 h pela série dos rollouts (alimenta db.cotas); None sem série."""
+    return ritmo_codex(agora_ts)[0]
 
 
 def ritmo_codex(agora_ts=None):
@@ -192,43 +197,25 @@ def ritmo_codex(agora_ts=None):
 
 
 def previsao(agora=None, tab=None, planos=None):
-    """Previsão até o fim do ciclo (ritmo atual) contra os limites dos planos + alertas de ritmo."""
+    """Claude: só o equivalente a preço de API (R$ não é limite). Limites e alertas vêm das janelas informadas pelas IAs."""
+    from . import cotas as cotas_mod
     agora = agora or datetime.now()
-    planos = planos or custo.carregar_config("planos.json", {})
     mes = agora.strftime("%Y-%m")
     dias_mes = calendar.monthrange(agora.year, agora.month)[1]
-    dias_set = {"%s-%02d" % (mes, d) for d in range(1, dias_mes + 1)}
-    rows = [r for r in linhas(dias_set) if r["fonte"] == "claude"]
+    rows = [r for r in linhas({"%s-%02d" % (mes, d) for d in range(1, dias_mes + 1)}) if r["fonte"] == "claude"]
     gasto_mes = sum(r["brl"] for r in rows)
-    hoje = agora.strftime("%Y-%m-%d")
-    gasto_hoje = sum(r["brl"] for r in rows if r["dia"] == hoje)
-    decorridos = agora.day
-    limite = (planos.get("claude") or {}).get("limite_mensal_brl")
-    proj = gasto_mes / decorridos * dias_mes if decorridos else 0.0
-    alertas, prev = [], {"claude": {"gasto_mes_equivalente_api": round(gasto_mes, 2), "equivalente_api": True, "limite": limite,
-                                    "pct_do_limite": round(proj / limite * 100) if limite else None}}
-    if limite:
-        prev["claude"]["projecao_mes"] = round(proj, 2)
-        restantes = max(dias_mes - decorridos + 1, 1)
-        ritmo_dia = max(limite - (gasto_mes - gasto_hoje), 0) / restantes
-        prev["claude"]["ritmo_dia_brl"] = round(ritmo_dia, 2)
-        if gasto_hoje > ritmo_dia:
-            alertas.append("Gasto de hoje (R$ %.2f) passou do ritmo do dia (R$ %.2f) para caber no limite mensal." % (gasto_hoje, ritmo_dia))
-        if proj > limite:
-            alertas.append("Projeção do mês R$ %.0f passa do limite do plano (R$ %.0f)." % (proj, limite))
-    c = next((x for x in db.cotas() if x["agente"] == "codex"), None)
+    cs = db.cotas()
+    prev = {"claude": {"gasto_mes_equivalente_api": round(gasto_mes, 2), "equivalente_api": True},
+            "janelas": [{"agente": c["agente"], "nome": cotas_mod.nome(c["agente"]), "usado_pct": c["usado_pct"], "disponivel_pct": c["disponivel_pct"],
+                         "renova_em": c["renova_em"], "horas_ate_renovar": c["horas_ate_renovar"], "ritmo_atual": c["ritmo_atual"],
+                         "ritmo_permitido": c["ritmo_permitido"], "ritmo_unidade": c["ritmo_unidade"], "previsao_fim_pct": c["previsao_fim_pct"],
+                         "estoura": c["estoura"], "desatualizada": c["desatualizada"]} for c in cs]}
+    c = next((x for x in cs if x["agente"] == "codex"), None)
     if c:
         r24, rciclo, extra = ritmo_codex(agora.timestamp())
-        dias_ate = c["dias_ate_renovar"] or 0
-        base = r24 if r24 is not None else (c["consumo_hoje"] or 0.0)
-        fim = c["usado_pct"] + base * dias_ate
-        prev["codex"] = {"usado_pct": c["usado_pct"], "ritmo_24h_pts_dia": r24, "ritmo_ciclo_pts_dia": rciclo, "ritmo_permitido_pts_dia": c["ritmo_dia"],
-                         "projecao_fim_ciclo_pct": round(fim), "dias_ate_renovar": dias_ate, "estoura": fim > 100, **extra}
-        if fim > 100:  # só o ritmo das últimas 24 h alerta; a média do ciclo é só informação
-            alertas.append("Codex: no ritmo das últimas 24 h (%.1f pts/dia) a cota chega a %.0f%% antes de renovar." % (base, fim))
-        if c["acima_ritmo"]:
-            alertas.append("Codex acima do ritmo do dia (hoje %.0f pts > %.1f)." % (c["consumo_hoje"], c["ritmo_dia"]))
-    return {"previsao": prev, "alertas": alertas}
+        prev["codex"] = {"usado_pct": c["usado_pct"], "ritmo_24h_pts_dia": r24, "ritmo_ciclo_pts_dia": rciclo, "ritmo_permitido_pts_dia": c["ritmo_permitido"],
+                         "projecao_fim_ciclo_pct": c["previsao_fim_pct"], "dias_ate_renovar": c["dias_ate_renovar"], "estoura": c["estoura"], **extra}
+    return {"previsao": prev, "alertas": cotas_mod.alertas(cs)}
 
 
 # ------------------------------------------------------------------ exportação
@@ -261,9 +248,10 @@ def markdown(rel):
     for a in rel["top_tarefas"]:
         L.append("- %s — R$ %.2f" % (a["chave"], a["brl"]))
     pc = rel["previsao"]["claude"]
-    L += ["", "## Previsão", "", "- Claude: equivalente a preço de API no mês R$ %.2f; %s" % (
-        pc["gasto_mes_equivalente_api"], "projeção %s%% do limite do plano" % pc["pct_do_limite"] if pc["pct_do_limite"] else "sem plano configurado: não projeto em R$ (defina limite_mensal_brl em config/planos.json)")]
-    if "codex" in rel["previsao"]:
-        x = rel["previsao"]["codex"]
-        L.append("- Codex: %.0f%% usado; 24 h: %s pts/dia · ciclo: %s pts/dia; projeção no fim do ciclo %s%%" % (x["usado_pct"], x["ritmo_24h_pts_dia"], x["ritmo_ciclo_pts_dia"], x["projecao_fim_ciclo_pct"]))
+    L += ["", "## Janelas das IAs (informadas por elas)", "",
+          "- Claude: R$ %.2f no mês, equivalente a preço de API (não é limite nem cobrança)" % pc["gasto_mes_equivalente_api"]]
+    for j in rel["previsao"]["janelas"]:
+        L.append("- %s: %s%% usado, %s%% disponível, ritmo %s %s (permitido %s), previsão %s%% ao renovar%s" % (
+            j["nome"], j["usado_pct"], j["disponivel_pct"], j["ritmo_atual"], j["ritmo_unidade"], j["ritmo_permitido"], j["previsao_fim_pct"],
+            " — DESATUALIZADA, peça à IA para informar" if j["desatualizada"] else ""))
     return "\n".join(L) + "\n"

@@ -23,6 +23,13 @@ def _eu():
     return os.environ.get("ORQ_AGENTE", "orquestrador")
 
 
+def _ler_json(caminho):
+    if caminho == "-":
+        return json.loads(sys.stdin.read())
+    with open(os.path.expanduser(caminho), encoding="utf-8") as f:
+        return json.load(f)
+
+
 def _dur(s):
     if s is None:
         return "—"
@@ -63,8 +70,9 @@ def montar():
     m = s.add_parser("msg"); m.add_argument("para"); m.add_argument("texto"); m.add_argument("--de", default=None)
     ms = s.add_parser("msgs"); ms.add_argument("--agente", default=None); ms.add_argument("--todas", action="store_true")
 
-    c = s.add_parser("cota"); c.add_argument("agente"); c.add_argument("--usado", type=float, required=True)
-    c.add_argument("--renova", default=None)
+    c = s.add_parser("cota"); c.add_argument("agente", nargs="?"); c.add_argument("--usado", type=float)
+    c.add_argument("--renova", default=None); c.add_argument("--janela-h", type=float, default=None); c.add_argument("--json", default=None, metavar="ARQUIVO")
+    ci = s.add_parser("cotas-informar"); ci.add_argument("arquivo", help="arquivo JSON ou - para stdin: {plan:{windows:[{label,percentUsed,resetsAt}]}}")
     s.add_parser("cotas")
 
     pl = s.add_parser("pulso"); pl.add_argument("--agente", default=None); pl.add_argument("nota", nargs="?", default="")
@@ -151,16 +159,26 @@ def main(argv=None, out=None):
             for x in reversed(db.msgs(a.agente, nao_lidas=not a.todas, marcar=bool(a.agente and not a.todas))):
                 P("[%s] %s → %s: %s" % (_quando(x["criado"]), x["de"], x["para"], x["texto"]))
         elif a.cmd == "cota":
-            db.cota_registrar(a.agente, a.usado, a.renova); P("cota de %s: %.0f%% usado" % (a.agente, a.usado))
+            if a.json:
+                from . import cotas as cotas_mod
+                ags = cotas_mod.informar(_ler_json(a.json)); P("cotas informadas: %s" % ", ".join(ags))
+            else:
+                if not a.agente or a.usado is None:
+                    raise ValueError("use: orq cota <agente> --usado N [--renova DATA] [--janela-h H], ou --json ARQUIVO")
+                db.cota_registrar(a.agente, a.usado, a.renova, "informado", a.janela_h); P("cota de %s: %.0f%% usado" % (a.agente, a.usado))
+        elif a.cmd == "cotas-informar":
+            from . import cotas as cotas_mod
+            ags = cotas_mod.informar(_ler_json(a.arquivo)); P("cotas informadas: %s" % ", ".join(ags))
         elif a.cmd == "cotas":
+            from . import cotas as cotas_mod
             cs = db.cotas()
             if not cs:
-                P("sem cotas registradas")
+                P("sem cotas registradas (as IAs informam com `orq cota` ou `orq cotas-informar`)")
             for c in cs:
-                P("%-10s usado %5.1f%%  sobra %5.1f%%  renova %s  ritmo %s/dia  hoje %+.1f pts%s  (%s)" % (
-                    c["agente"], c["usado_pct"], c["restante"], _quando(c["renova_em"]),
-                    "%.1f%%" % c["ritmo_dia"] if c["ritmo_dia"] is not None else "—", c["consumo_hoje"],
-                    "  ⚠ ACIMA DO RITMO" if c["acima_ritmo"] else "", c["fonte"]))
+                P("%-34s usado %5.1f%%  disponível %5.1f%%  renova %s (em %s h)  ritmo %s %s (permitido %s)  previsão %s%%%s%s" % (
+                    cotas_mod.nome(c["agente"]), c["usado_pct"], c["disponivel_pct"], _quando(c["renova_em"]), c["horas_ate_renovar"],
+                    c["ritmo_atual"], c["ritmo_unidade"], c["ritmo_permitido"], c["previsao_fim_pct"],
+                    "  ⚠ VAI ESTOURAR" if c["estoura"] else "", "  ⏱ DESATUALIZADA, peça à IA para informar" if c["desatualizada"] else ""))
         elif a.cmd == "pulso":
             db.pulso(a.agente or _eu(), a.nota); P("pulso de %s" % (a.agente or _eu()))
         elif a.cmd == "projeto":

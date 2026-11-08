@@ -101,14 +101,13 @@ class TestCustosClaude(BaseCustos):
         self.assertEqual(len(rel["por_dia"]), 7)
         self.assertEqual(len(custos.relatorio("mes")["por_dia"]), 30)
 
-    def test_previsao_e_alerta_de_ritmo(self):
-        self.escreve("casa/config/planos.json", json.dumps({"vigencia": "x", "claude": {"limite_mensal_brl": 10.0}, "codex": {"valor_semanal_brl": 100.0}}))
-        self.escreve("claude/projects/-p/s.jsonl", msg("a", "claude-sonnet-5-5", 2_000_000, 0))  # R$ 30 hoje
+    def test_alerta_vem_das_janelas_informadas_nao_do_r_do_claude(self):
+        self.escreve("claude/projects/-p/s.jsonl", msg("a", "claude-sonnet-5-5", 2_000_000, 0))   # R$ 30 hoje: não gera alerta
         transcritos.atualizar()
         rel = custos.relatorio("dia")
-        self.assertGreater(rel["previsao"]["claude"]["projecao_mes"], 10)
-        self.assertTrue([a for a in rel["alertas"] if "ritmo do dia" in a])
-        self.assertTrue([a for a in rel["alertas"] if "limite do plano" in a])
+        self.assertEqual([a for a in rel["alertas"] if "R$" in a], [])
+        self.assertNotIn("projecao_mes", rel["previsao"]["claude"])
+        self.assertTrue(rel["previsao"]["claude"]["equivalente_api"])
 
     def test_exporta_csv_markdown_e_cli(self):
         self.escreve("claude/projects/-p/s.jsonl", msg("a", "claude-sonnet-5-5", 1000, 1000, 5000, 100))
@@ -247,23 +246,19 @@ class TestRevisaoDaTelaDeCustos(BaseCustos):
         self.assertAlmostEqual(c["cota_pct"], 50.0, delta=1)            # só o ciclo atual
         self.assertAlmostEqual(c["pontos_periodo"], 110.0, delta=1)     # 60 + 50 pts de ciclos diferentes, sem %
 
-    def test_claude_sem_plano_e_rotulado_equivalente_api_e_nao_projeta_em_reais(self):
+    def test_claude_e_rotulado_equivalente_api_e_nunca_projeta_em_reais(self):
         self.escreve("claude/projects/-p/s.jsonl", msg("a", "claude-sonnet-5-5", 2_000_000, 0))
         transcritos.atualizar()
         rel = custos.relatorio("dia")
         self.assertTrue(rel["claude_equivalente_api"])
         self.assertIn("equivalente a preço de API", rel["rotulo_claude"])
         pc = rel["previsao"]["claude"]
-        self.assertNotIn("projecao_mes", pc)
-        self.assertIsNone(pc["pct_do_limite"])
-        self.assertEqual([a for a in rel["alertas"] if "R$" in a and "Claude" in a], [])
-        self.assertIn("equivalente a preço de API", custos.markdown(rel))
-        self.assertIn("não projeto em R$", custos.markdown(rel))
+        self.assertEqual(set(pc), {"gasto_mes_equivalente_api", "equivalente_api"})   # sem limite, sem projeção em R$
+        md = custos.markdown(rel)
+        self.assertIn("equivalente a preço de API", md)
+        self.assertNotIn("limite_mensal_brl", md)
 
-    def test_com_plano_projeta_em_percentual_do_limite(self):
-        self.escreve("casa/config/planos.json", json.dumps({"vigencia": "x", "claude": {"limite_mensal_brl": 100.0}, "codex": {"valor_semanal_brl": 100.0}}))
-        self.escreve("claude/projects/-p/s.jsonl", msg("a", "claude-sonnet-5-5", 2_000_000, 0))
-        transcritos.atualizar()
-        pc = custos.relatorio("dia")["previsao"]["claude"]
-        self.assertIsNotNone(pc["pct_do_limite"])
-        self.assertTrue(pc["equivalente_api"])
+    def test_planos_json_nao_pede_limite_em_reais_do_claude(self):
+        raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(raiz, "config", "planos.json"), encoding="utf-8") as f:
+            self.assertNotIn("limite_mensal_brl", f.read())

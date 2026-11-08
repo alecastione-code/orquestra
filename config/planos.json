@@ -1,10 +1,6 @@
 {
-  "_aviso": "ESTIMATIVA: edite com o valor real dos seus planos. O custo do Codex é a fatia da cota semanal × valor do plano.",
+  "_aviso": "O limite do Claude NÃO se digita aqui: as IAs informam as próprias janelas (`orq cotas-informar`). Só o valor semanal do plano do Codex serve de base para o R$ equivalente.",
   "vigencia": "2026-11-01",
-  "claude": {
-    "limite_mensal_brl": null,
-    "_nota": "defina o limite mensal (R$) para ligar a previsão e o alerta de ritmo"
-  },
   "codex": {
     "valor_semanal_brl": 220.0
   }

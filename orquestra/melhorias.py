@@ -129,7 +129,7 @@ def h_cota_fora_do_ritmo(ini, dias):
     for c in db.cotas():
         if c["acima_ritmo"]:
             out.append(_s("cota-ritmo:%s:%s" % (c["agente"], datetime.now().strftime("%Y-%m-%d")), "Cota do %s fora do ritmo do dia" % c["agente"],
-                          "hoje %.0f pts contra ritmo de %.1f pts/dia (sobra %.0f%%, renova em %.1f dias)" % (c["consumo_hoje"], c["ritmo_dia"], c["restante"], c["dias_ate_renovar"] or 0),
+                          "%s (sobra %.0f%%, renova em %.1f dias)" % (c["texto_ritmo"], c["restante"], c["dias_ate_renovar"] or 0),
                           "Adiar o não urgente com `--quando-sobrar` e mandar leitura para Haiku/script; ver o que consumiu em `orq linha-do-tempo`.",
                           "evita zerar a cota antes da renovação", "baixo", "orquestrador", "baixo", 8.0))
     return out

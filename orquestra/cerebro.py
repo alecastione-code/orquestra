@@ -108,7 +108,7 @@ def recomendar(descricao, cotas=None, placar=None):
 
     # ritmo de cota: passou do ritmo → desce nível
     if acima and r["nivel"] >= 1:
-        nomes = ", ".join("%s (hoje %.0f pts > ritmo %.1f)" % (c["agente"], c["consumo_hoje"], c["ritmo_dia"]) for c in acima)
+        nomes = ", ".join("%s (%s)" % (c["agente"], c.get("texto_ritmo", "acima do ritmo")) for c in acima)
         if r["nivel"] == 3:
             r["porque"] += " Cota acima do ritmo (%s): delegue todo o braçal e gaste só em decisão." % nomes
         else:

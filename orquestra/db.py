@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS mensagens (
   lida INTEGER NOT NULL DEFAULT 0, criado REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS cotas (
   id INTEGER PRIMARY KEY AUTOINCREMENT, agente TEXT NOT NULL, usado_pct REAL NOT NULL, renova_em REAL,
-  fonte TEXT DEFAULT 'manual', lido_em REAL NOT NULL);
+  fonte TEXT DEFAULT 'manual', lido_em REAL NOT NULL, janela_h REAL, confirmado_em REAL);
 CREATE INDEX IF NOT EXISTS ix_cotas ON cotas(agente, lido_em);
 CREATE TABLE IF NOT EXISTS melhorias (
   id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL, problema TEXT NOT NULL, evidencia TEXT DEFAULT '',
@@ -78,6 +78,10 @@ def _reconstruir(con, nome):
 
 
 def _migrar(con):
+    cols = [r[1] for r in con.execute("PRAGMA table_info(cotas)")]
+    for nome, tipo in (("janela_h", "REAL"), ("confirmado_em", "REAL")):
+        if nome not in cols:
+            con.execute("ALTER TABLE cotas ADD COLUMN %s %s" % (nome, tipo))
     sql_m = con.execute("SELECT sql FROM sqlite_master WHERE name='melhorias'").fetchone()
     if sql_m and "aplicada" not in sql_m[0]:
         _reconstruir(con, "melhorias")
@@ -306,41 +310,102 @@ def msgs(agente=None, nao_lidas=False, marcar=False, limite=200):
 
 
 # ---------- cotas
-def cota_registrar(agente, usado, renova=None, fonte="manual"):
+STALE_S = 1800   # leitura sem atualização há mais de 30 min = desatualizada
+
+
+def janela_do_nome(agente):
+    """Duração da janela em horas pelo nome (`claude-5h` → 5; semanal/codex → 168)."""
+    m = re.search(r"(\d+)\s*h\b", agente)
+    return float(m.group(1)) if m else 168.0
+
+
+def cota_registrar(agente, usado, renova=None, fonte="manual", janela_h=None):
     usado = float(usado)
     if not 0 <= usado <= 100:
         raise ValueError("usado deve estar entre 0 e 100")
     renova = parse_instante(renova)
     t = agora()
+    janela_h = janela_h or janela_do_nome(agente)
     with conectar() as con:
         ult = con.execute("SELECT * FROM cotas WHERE agente=? ORDER BY id DESC LIMIT 1", (agente,)).fetchone()
-        # evita inchar o banco: grava se mudou ou passou 30 min
-        if ult and ult["usado_pct"] == usado and ult["renova_em"] == renova and t - ult["lido_em"] < 1800:
+        # valor e janela iguais: só confirma (histórico leve), não grava linha nova
+        if ult and ult["usado_pct"] == usado and ult["renova_em"] == renova:
+            con.execute("UPDATE cotas SET confirmado_em=?, fonte=?, janela_h=? WHERE id=?", (t, fonte, janela_h, ult["id"]))
             return
-        con.execute("INSERT INTO cotas(agente,usado_pct,renova_em,fonte,lido_em) VALUES (?,?,?,?,?)",
-                    (agente, usado, renova, fonte, t))
+        con.execute("INSERT INTO cotas(agente,usado_pct,renova_em,fonte,lido_em,janela_h,confirmado_em) VALUES (?,?,?,?,?,?,?)",
+                    (agente, usado, renova, fonte, t, janela_h, t))
+
+
+def ultima_renovacao(agente):
+    with conectar() as con:
+        r = con.execute("SELECT renova_em FROM cotas WHERE agente=? ORDER BY id DESC LIMIT 1", (agente,)).fetchone()
+    return r[0] if r else None
+
+
+def _ritmo_atual(con, ag, u, t, janela_h):
+    """Pontos consumidos por hora (curta) ou por dia (semanal) pelas leituras do ciclo atual; None sem base."""
+    span_h = 1.0 if janela_h <= 24 else 24.0
+    ciclo = "ABS(COALESCE(renova_em,0)-?)<120"
+    ref = con.execute("SELECT usado_pct, lido_em FROM cotas WHERE agente=? AND %s AND lido_em<=? ORDER BY id DESC LIMIT 1" % ciclo,
+                      (ag, u["renova_em"] or 0, t - span_h * 3600)).fetchone()
+    if not ref:
+        ref = con.execute("SELECT usado_pct, lido_em FROM cotas WHERE agente=? AND %s ORDER BY id LIMIT 1" % ciclo, (ag, u["renova_em"] or 0)).fetchone()
+    fim_t = u["confirmado_em"] or u["lido_em"]
+    elapsed = (fim_t - ref["lido_em"]) if ref else 0
+    if not ref or elapsed < 600:
+        return 0.0
+    por_h = max(0.0, u["usado_pct"] - ref["usado_pct"]) / (elapsed / 3600.0)
+    return por_h if janela_h <= 24 else por_h * 24.0
 
 
 def cotas(agora_=None):
-    """Última leitura de cada agente + ritmo diário e consumo de hoje."""
+    """Última leitura de cada IA/janela: usado, disponível, renova, ritmo atual × permitido, previsão de estouro e frescor."""
     t = agora_ or agora()
     saida = []
     with conectar() as con:
         for (ag,) in con.execute("SELECT DISTINCT agente FROM cotas ORDER BY agente").fetchall():
             u = con.execute("SELECT * FROM cotas WHERE agente=? ORDER BY id DESC LIMIT 1", (ag,)).fetchone()
             d = dict(u)
+            jh = d.get("janela_h") or janela_do_nome(ag)
+            d["janela_h"] = jh
+            curta = jh <= 24
             ini_dia = datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-            base = con.execute("SELECT usado_pct FROM cotas WHERE agente=? AND lido_em<? ORDER BY id DESC LIMIT 1",
-                               (ag, ini_dia)).fetchone()
+            base = con.execute("SELECT usado_pct FROM cotas WHERE agente=? AND lido_em<? ORDER BY id DESC LIMIT 1", (ag, ini_dia)).fetchone()
             if not base:
-                base = con.execute("SELECT usado_pct FROM cotas WHERE agente=? AND lido_em>=? ORDER BY id LIMIT 1",
-                                   (ag, ini_dia)).fetchone()
+                base = con.execute("SELECT usado_pct FROM cotas WHERE agente=? AND lido_em>=? ORDER BY id LIMIT 1", (ag, ini_dia)).fetchone()
             d["consumo_hoje"] = max(0.0, d["usado_pct"] - base["usado_pct"]) if base else 0.0
             d.update(ritmo(d["usado_pct"], d["renova_em"], t))
-            d["acima_ritmo"] = bool(d["ritmo_dia"] is not None and d["consumo_hoje"] > d["ritmo_dia"] + 0.05)
             d["restante"] = round(100 - d["usado_pct"], 1)
+            d["disponivel_pct"] = d["restante"]
+            horas = (d["renova_em"] - t) / 3600.0 if d["renova_em"] and d["renova_em"] > t else None
+            d["horas_ate_renovar"] = round(horas, 2) if horas is not None else None
+            d["ritmo_unidade"] = "pts/h" if curta else "pts/dia"
+            at = _ritmo_atual(con, ag, d, t, jh)
+            if ag == "codex" and not curta:
+                ext = _ritmo_externo()
+                at = ext if ext is not None else at
+            d["ritmo_atual"] = round(at, 1)
+            if horas:
+                d["ritmo_permitido"] = round(d["restante"] / (horas if curta else horas / 24.0), 1)
+                d["previsao_fim_pct"] = round(d["usado_pct"] + at * (horas if curta else horas / 24.0))
+            else:
+                d["ritmo_permitido"] = d["previsao_fim_pct"] = None
+            d["estoura"] = bool(d["previsao_fim_pct"] is not None and d["previsao_fim_pct"] > 100)
+            d["acima_ritmo"] = d["estoura"]          # o alerta só dispara pela previsão contra a janela
+            d["confirmado"] = d["confirmado_em"] or d["lido_em"]
+            d["desatualizada"] = (t - d["confirmado"]) > STALE_S
+            d["texto_ritmo"] = "ritmo %s %s (permitido %s), previsão %s%% ao renovar" % (
+                d["ritmo_atual"], d["ritmo_unidade"], d["ritmo_permitido"], d["previsao_fim_pct"])
             saida.append(d)
     return saida
+
+
+def _ritmo_externo():
+    try:
+        from . import custos
+        return custos.ritmo_codex_raw()
+    except Exception:
+        return None
 
 
 def ritmo(usado, renova_em, t=None):
