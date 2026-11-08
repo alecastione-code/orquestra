@@ -66,6 +66,15 @@ function agenteLinha(a) {
       h("small", {}, [a.modelo !== "?" ? a.modelo : "", a.detalhe, a.tarefa, a.idade_log != null ? "log mexeu há " + dur(a.idade_log) : ""].filter(Boolean).join(" · "))),
     h("span", { class: "tempo" }, a.vivo ? "há " + dur(a.ha_segundos) : "parada " + dur(a.ha_segundos)));
 }
+function cartaoCodex(x) {
+  if (!x) return null;
+  const c = x.cota, rodando = x.rodando > 0;
+  const quanto = x.ultima_execucao_s == null ? "sem execução registrada" : "última execução há " + dur(x.ultima_execucao_s);
+  return h("section", { class: "card c7" }, h("h2", {}, "Codex", h("em", {}, rodando ? x.rodando + " rodando" : "parado")),
+    h("p", { class: "ef", style: "font-size:15px" }, h("strong", {}, rodando ? "Rodando agora" : "Parado"), " · " + quanto +
+      (c ? " · cota " + Math.round(c.usado_pct) + "% (ritmo " + c.ritmo_atual + " " + c.ritmo_unidade + ", previsão " + (c.previsao_fim_pct != null ? c.previsao_fim_pct + "%" : "—") + " ao renovar" + (c.estoura ? " ⚠" : "") + ")" : " · cota sem leitura")),
+    h("p", { class: "ef" }, x.sessoes_24h + " sessão(ões) nas últimas 24 h · " + mi(x.tokens_24h.i + x.tokens_24h.o) + " tokens (sem cache) · " + x.pts_cota_24h + " pts da cota semanal" + (c && c.desatualizada ? " · cota desatualizada" : "")));
+}
 function telaVisao() {
   const d = V, c = d.tarefas_contagem;
   const vivos = d.agentes.filter((a) => a.vivo), parados = d.agentes.filter((a) => !a.vivo).slice(0, 5);
@@ -89,6 +98,7 @@ function telaVisao() {
       vivos.length ? vivos.map(agenteLinha) : h("div", { class: "vazio" }, "Ninguém trabalhando neste minuto."),
       parados.length ? [h("h2", { style: "margin-top:18px" }, "Atividade recente (24 h)"), parados.map(agenteLinha)] : null),
     h("section", { class: "card c5" }, h("h2", {}, "Cotas"), d.cotas.length ? d.cotas.map(cotaCard) : h("div", { class: "vazio" }, "Sem leitura de cota. A IA informa com `orq cotas-informar <arquivo.json>` ou `orq cota <agente> --usado N --renova DATA`.")),
+    cartaoCodex(d.codex),
     h("section", { class: "card c5" }, h("h2", {}, "Quadro"),
       h("div", { class: "kpis" }, [["nova", "Novas"], ["pega", "Em andamento"], ["aguardando", "Aguardando revisão"], ["feita", "Feitas"], ["bloqueada", "Bloqueadas"]].map(([e, n]) => h("div", { class: "kpi" }, h("b", {}, c[e] || 0), h("span", {}, n))))),
     h("section", { class: "card c12" }, h("h2", {}, "Placar por executor", h("em", {}, "entrega de primeira")),

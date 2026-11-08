@@ -8,12 +8,13 @@ import time
 from datetime import datetime
 
 from . import config, coletores, db
+from .segredos import ocultar
 
 PERGUNTA = re.compile(r"\b(e a[ií]|eai|como t[aá]|como est[aá]|j[aá] terminou|cad[eê]|status|andamento)\b", re.I)
 RE_SKILL_PATH = re.compile(r"/skills/([^/]+)/(SKILL\.md|references/.+|scripts/.+)$")
 RE_CMD = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
 BYTES_POR_TOKEN = 3.5
-VERSAO_CODEX = 2   # 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
+VERSAO_CODEX = 3   # 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
 
 
 def _dia(ts, padrao):
@@ -150,27 +151,38 @@ def _consolidar(caminho, cwd, recs, perguntas):
 
 
 # ------------------------------------------------------------------ Codex
-RE_USO = re.compile(r'"primary":\{"used_percent":([\d.]+),"window_minutes":(\d+),"resets_at":(\d+)')
-RE_MODELO = re.compile(r'"model":"([^"]+)"')
+RE_USO = re.compile(r'"primary"\s*:\s*\{\s*"used_percent"\s*:\s*([\d.]+)\s*,\s*"window_minutes"\s*:\s*(\d+)\s*,\s*"resets_at"\s*:\s*(\d+)')
+RE_MODELO = re.compile(r'"model"\s*:\s*"([^"]+)"')
+RE_USER = re.compile(r'"role"\s*:\s*"user"')
 
 
 def analisar_codex(caminho):
     base_dia = datetime.fromtimestamp(os.path.getmtime(caminho)).strftime("%Y-%m-%d")
     primeiro = ultimo = None
     ultimo_tc, modelo, inicio, cwd = None, None, None, None
-    serie = []
+    serie, titulo, originator = [], None, ""
     with coletores._abrir(caminho, encoding="utf-8", errors="replace") as f:
         for n, linha in enumerate(f):
             if n == 0:
-                m = re.search(r'"timestamp":"([^"]+)"', linha)
+                m = re.search(r'"timestamp"\s*:\s*"([^"]+)"', linha)
                 inicio = m.group(1) if m else None
-                m = re.search(r'"cwd":"([^"]+)"', linha)
+                m = re.search(r'"cwd"\s*:\s*"([^"]+)"', linha)
                 cwd = m.group(1) if m else None
-            if modelo is None and '"model":"' in linha:
+                m = re.search(r'"originator"\s*:\s*"([^"]+)"', linha)
+                originator = m.group(1) if m else ""
+            if titulo is None and n > 0 and RE_USER.search(linha):
+                try:
+                    c = json.loads(linha).get("payload", {}).get("content") or []
+                    t = " ".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "input_text").strip()
+                except (ValueError, AttributeError):
+                    t = ""
+                if t and not t.startswith("<"):        # o 1º usuário costuma ser <environment_context>
+                    titulo = ocultar(t.splitlines()[0].lstrip("# ").strip(), 70)
+            if modelo is None and '"model"' in linha:
                 m = RE_MODELO.search(linha)
                 modelo = m.group(1) if m else None
             if '"used_percent"' in linha:
-                tm = re.search(r'"timestamp":"([^"]+)"', linha)
+                tm = re.search(r'"timestamp"\s*:\s*"([^"]+)"', linha)
                 for m in RE_USO.finditer(linha):
                     v = (float(m.group(1)), int(m.group(3)))
                     if tm and (not serie or serie[-1][1] != v[0] or serie[-1][2] != v[1]) and len(serie) < 400:
@@ -181,7 +193,7 @@ def analisar_codex(caminho):
                     if primeiro is None or v[1] != primeiro[1]:
                         primeiro = v          # janela nova: recomeça (vale só a última janela)
                     ultimo = v
-            if '"type":"token_count"' in linha:
+            if re.search(r'"type"\s*:\s*"token_count"', linha):
                 ultimo_tc = linha
     tok = {"i": 0, "o": 0, "cr": 0, "cw": 0}
     if ultimo_tc:
@@ -193,7 +205,7 @@ def analisar_codex(caminho):
         except (ValueError, KeyError, TypeError):
             pass
     delta = round(max(0.0, ultimo[0] - primeiro[0]), 2) if primeiro and ultimo else 0.0
-    return {"v": VERSAO_CODEX, "serie": serie, "janela": primeiro[1] if primeiro else None, "p_ini": primeiro[0] if primeiro else None, "p_fim": ultimo[0] if ultimo else None,
+    return {"v": VERSAO_CODEX, "titulo": titulo, "originator": originator, "serie": serie, "janela": primeiro[1] if primeiro else None, "p_ini": primeiro[0] if primeiro else None, "p_fim": ultimo[0] if ultimo else None,
             "sessao": os.path.basename(caminho)[:-6], "cwd": cwd or "", "projeto": os.path.basename((cwd or "").rstrip("/")), "modelo": modelo or "gpt-6-sol",
             "dia": _dia(inicio, base_dia), "inicio": inicio, "pct": delta, "tokens": tok}
 
@@ -238,3 +250,16 @@ def atualizar(dias=35, maximo=None):
 def carregar(fonte):
     with db.conectar() as con:
         return [json.loads(r[0]) for r in con.execute("SELECT dados FROM analise_transcript WHERE fonte=?", (fonte,))]
+
+
+def dados_arquivo(caminho, fonte="codex"):
+    """Análise de um arquivo (cacheada por mtime/tamanho; reanalisa se a versão da análise mudou)."""
+    st = os.stat(caminho)
+    with db.conectar() as con:
+        c = _cache(con, caminho)
+        if c and c[0] == st.st_mtime and c[1] == st.st_size and (fonte != "codex" or '"v": %d' % VERSAO_CODEX in c[2][:60]):
+            return json.loads(c[2])
+        d = analisar_claude(caminho) if fonte == "claude" else analisar_codex(caminho)
+        con.execute("INSERT OR REPLACE INTO analise_transcript(arquivo,fonte,mtime,tam,dados) VALUES (?,?,?,?,?)",
+                    (caminho, fonte, st.st_mtime, st.st_size, json.dumps(d, ensure_ascii=False)))
+        return d

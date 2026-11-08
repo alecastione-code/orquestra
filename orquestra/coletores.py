@@ -113,6 +113,59 @@ def codex_processos(saida_ps=None):
     return saida
 
 
+def _rollouts():
+    base = os.path.join(config.codex_home(), "sessions")
+    return [p for p in glob.glob(os.path.join(base, "*", "*", "*", "rollout-*.jsonl")) if not _proibido(p)]
+
+
+def codex_sessoes(horas=24, agora_=None):
+    """Sessões do Codex lidas dos rollouts (as do `codex exec` e as do app/CLI): título = 1º prompt curto sem segredos,
+    modelo, última atividade, tokens e fatia da cota. Funciona mesmo sem nenhum processo rodando."""
+    from . import custos, transcritos
+    t = agora_ or time.time()
+    fatias = None
+    saida = []
+    for p in _rollouts():
+        try:
+            mt = os.path.getmtime(p)
+        except OSError:
+            continue
+        if t - mt > horas * 3600:
+            continue
+        try:
+            d = transcritos.dados_arquivo(p, "codex")
+        except OSError:
+            continue
+        if fatias is None:
+            fatias = custos.fatia_por_sessao()
+        orig = d.get("originator") or ""
+        saida.append({
+            "id": d["sessao"][-8:], "sessao": d["sessao"], "titulo": d.get("titulo") or d.get("projeto") or "(sem título)",
+            "projeto": d.get("projeto", ""), "pasta": d.get("cwd", ""), "modelo": d.get("modelo", "?"),
+            "nivel": 1 if "luna" in d.get("modelo", "") else 2, "origem": "codex exec" if orig == "codex_exec" else "app/CLI do Codex",
+            "originator": orig, "ultima_atividade": mt, "ha_segundos": int(t - mt), "tokens": d.get("tokens", {}),
+            "cota_pts": fatias.get(d["sessao"], d.get("pct", 0.0))})
+    saida.sort(key=lambda x: x["ultima_atividade"], reverse=True)
+    return saida
+
+
+_ultima_exec = {"t": 0, "v": None}
+
+
+def codex_ultima_execucao(max_idade=30):
+    """Hora (epoch) da última atividade de qualquer sessão do Codex, de todo o histórico (só stat dos arquivos)."""
+    if time.time() - _ultima_exec["t"] < max_idade:
+        return _ultima_exec["v"]
+    mts = []
+    for p in _rollouts():
+        try:
+            mts.append(os.path.getmtime(p))
+        except OSError:
+            pass
+    _ultima_exec.update(t=time.time(), v=max(mts) if mts else None)
+    return _ultima_exec["v"]
+
+
 # ---------------------------------------------------------------- Claude
 _cache_transcript = {}
 
@@ -337,7 +390,7 @@ def coletar_tudo():
             db.cota_registrar("codex", c["usado_pct"], c["renova_em"], fonte=c["fonte"])
     except Exception as e:  # um coletor quebrado não derruba os outros
         d["erros"].append("codex_cota: %s" % e)
-    for nome, fn in (("codex_processos", codex_processos), ("claude_sessoes", claude_sessoes),
+    for nome, fn in (("codex_processos", codex_processos), ("codex_sessoes", codex_sessoes), ("claude_sessoes", claude_sessoes),
                      ("agendadas", tarefas_agendadas), ("skills", skills.listar)):
         try:
             d[nome] = fn()

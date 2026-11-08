@@ -236,6 +236,22 @@ class Amostrador:
             it["log"] = log
             itens.append(it)
 
+        # --- sessões do Codex lidas dos rollouts (app/CLI ou `codex exec` já terminado): sem PID, então nunca "travada"
+        pastas_vivas = {i["nome"] for i in itens if i["tipo"] == "codex"}
+        for c in coletores.codex_sessoes(2, agora):
+            if c["ha_segundos"] < 600 and c["projeto"] in pastas_vivas:
+                continue
+            chave = "codex-sessao:" + c["id"]
+            vivos.add(chave)
+            ativa = c["ha_segundos"] < LOG_ATIVO
+            it = self._item(chave, "codex", c["titulo"], c["modelo"], c["nivel"], None, "", None, [], None, None, c["ha_segundos"], "",
+                            "ativa" if ativa else "quieta",
+                            "rollout mudou há %s" % _dur(c["ha_segundos"]) if ativa else "sem processo ativo; última atividade há %s" % _dur(c["ha_segundos"]),
+                            c["ha_segundos"], agora)
+            it["detalhe"] = c["projeto"] + " · " + c["origem"]
+            it["cota_pts"] = c["cota_pts"]
+            itens.append(it)
+
         # --- sessões Claude (transcript; sem PID conhecido)
         for s in (sessoes if sessoes is not None else coletores.retrato().get("claude_sessoes", [])):
             arq = s.get("arquivo")

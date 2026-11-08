@@ -38,6 +38,32 @@ def _mapa_tarefas():
     return mapa
 
 
+def _alocar_codex(cdx):
+    """A % da cota é global: o consumo da janela é repartido entre as sessões por peso de tokens (preenche d["pct"])."""
+    peso = lambda d: d["tokens"]["i"] + 4 * d["tokens"]["o"] + 0.1 * d["tokens"]["cr"] + 1
+    janelas = {}
+    for d in cdx:
+        if d.get("janela") and d.get("p_ini") is not None:
+            j = janelas.setdefault(d["janela"], {"ini": 1e9, "fim": 0.0, "peso": 0.0})
+            j["ini"], j["fim"], j["peso"] = min(j["ini"], d["p_ini"]), max(j["fim"], d["p_fim"]), j["peso"] + peso(d)
+    for d in cdx:
+        j = janelas.get(d.get("janela"))
+        d["pct"] = round((j["fim"] - j["ini"]) * peso(d) / j["peso"], 2) if j and j["peso"] else 0.0
+    return cdx
+
+
+_fatias = {"t": 0, "v": {}}
+
+
+def fatia_por_sessao(max_idade=60):
+    """{sessão do Codex: pontos da cota semanal atribuídos a ela} (cache curto)."""
+    if time.time() - _fatias["t"] < max_idade:
+        return _fatias["v"]
+    v = {d["sessao"]: d["pct"] for d in _alocar_codex(transcritos.carregar("codex"))}
+    _fatias.update(t=time.time(), v=v)
+    return v
+
+
 def linhas(dias_set, tab=None):
     """Linhas de custo (fonte, dia, sessão, projeto, tarefa, modelo, tokens, R$) do período."""
     tab, planos = tab or custo.carregar(), custo.carregar_config("planos.json", {})
@@ -54,18 +80,10 @@ def linhas(dias_set, tab=None):
                             "modelo": modelo, "tin": v["i"], "tout": v["o"], "cache_leitura": v["cr"], "cache_escrita": v["cw"],
                             "brl": brl or 0.0, "sem_preco": brl is None, "cota_pct": 0.0, "orquestrador": _eh_orquestrador(modelo)})
     semanal = (planos.get("codex") or {}).get("valor_semanal_brl", 0.0)
-    cdx = transcritos.carregar("codex")
-    peso = lambda d: d["tokens"]["i"] + 4 * d["tokens"]["o"] + 0.1 * d["tokens"]["cr"] + 1
-    janelas = {}
-    for d in cdx:  # a % da cota é global: o consumo da janela é repartido entre as sessões por peso de tokens
-        if d.get("janela") and d.get("p_ini") is not None:
-            j = janelas.setdefault(d["janela"], {"ini": 1e9, "fim": 0.0, "peso": 0.0})
-            j["ini"], j["fim"], j["peso"] = min(j["ini"], d["p_ini"]), max(j["fim"], d["p_fim"]), j["peso"] + peso(d)
+    cdx = _alocar_codex(transcritos.carregar("codex"))
     for d in cdx:
         if d["dia"] not in dias_set:
             continue
-        j = janelas.get(d.get("janela"))
-        d["pct"] = round((j["fim"] - j["ini"]) * peso(d) / j["peso"], 2) if j and j["peso"] else 0.0
         v = d["tokens"]
         out.append({"fonte": "codex", "dia": d["dia"], "sessao": d["sessao"], "agente": "codex:" + d["sessao"][-8:], "projeto": d["projeto"],
                     "subagente": False, "tarefa_id": None, "tarefa": None, "modelo": d["modelo"], "tin": v["i"], "tout": v["o"],

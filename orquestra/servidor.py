@@ -28,6 +28,13 @@ def agentes(ret=None):
         out.append({"id": "codex:%d" % p["pid"], "tipo": "codex", "nome": p["pasta"], "modelo": p["modelo"],
                     "nivel": p["nivel"], "tarefa": ((p["tarefa"] + " — ") if p["tarefa"] else "") + p["titulo"],
                     "ha_segundos": p["ha_segundos"], "idade_log": p["idade_log"], "vivo": True})
+    vivas_pastas = {p["pasta"] for p in ret.get("codex_processos", [])}
+    for c in ret.get("codex_sessoes", []):
+        if c["ha_segundos"] < VIVO_CLAUDE and c["projeto"] in vivas_pastas:
+            continue   # a mesma execução já aparece pelo processo vivo (com o título do brief)
+        out.append({"id": "codex-sessao:" + c["id"], "tipo": "codex", "nome": c["titulo"], "detalhe": c["projeto"] + " · " + c["origem"],
+                    "modelo": c["modelo"], "nivel": c["nivel"], "tarefa": "", "ha_segundos": c["ha_segundos"], "vivo": c["ha_segundos"] < VIVO_CLAUDE,
+                    "cota_pts": c["cota_pts"], "tokens": c["tokens"]})
     nomes = {a["nome"] for a in out}
     pegas = {t["agente"]: t for t in db.tarefas("pega")}
     for pl in db.pulsos_recentes(VIVO_PULSO):
@@ -44,6 +51,23 @@ def agentes(ret=None):
     return out
 
 
+def cartao_codex(ret, cs):
+    """Cartão do Codex: aparece sempre, mesmo sem nada rodando (para não parecer desconectado)."""
+    procs = ret.get("codex_processos", [])
+    sess = ret.get("codex_sessoes", [])
+    ultima = coletores.codex_ultima_execucao()
+    cota = next((c for c in cs if c["agente"] == "codex"), None)
+    ativas = [c for c in sess if c["ha_segundos"] < VIVO_CLAUDE]
+    rodando = len(procs) or len(ativas)
+    return {"estado": "rodando" if rodando else "parado", "rodando": rodando, "processos": len(procs), "sessoes_24h": len(sess),
+            "ultima_execucao_s": int(time.time() - ultima) if ultima else None,
+            "cota": ({"usado_pct": cota["usado_pct"], "disponivel_pct": cota["disponivel_pct"], "ritmo_atual": cota["ritmo_atual"],
+                      "ritmo_unidade": cota["ritmo_unidade"], "previsao_fim_pct": cota["previsao_fim_pct"], "estoura": cota["estoura"],
+                      "desatualizada": cota["desatualizada"]} if cota else None),
+            "tokens_24h": {k: sum(c["tokens"].get(k, 0) for c in sess) for k in ("i", "o", "cr")},
+            "pts_cota_24h": round(sum(c["cota_pts"] for c in sess), 1)}
+
+
 def visao():
     ret = coletores.retrato()
     ag = agentes(ret)
@@ -58,7 +82,7 @@ def visao():
     cx = sum(1 for a in ag if a["tipo"] == "codex")
     if cx > 1 and any(c["agente"] == "codex" and c["restante"] < 40 for c in cs):
         alertas.append("%d Codex rodando com cota baixa." % cx)
-    return {"agentes": ag, "vivos": sum(1 for a in ag if a["vivo"]), "cotas": cs, "alertas": alertas,
+    return {"codex": cartao_codex(ret, cs), "agentes": ag, "vivos": sum(1 for a in ag if a["vivo"]), "cotas": cs, "alertas": alertas,
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
