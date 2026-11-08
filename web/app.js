@@ -2,13 +2,18 @@
 const $ = (s, r = document) => r.querySelector(s);
 const NIVEL = ["N0 script", "N1 leitura", "N2 código", "N3 decisão"];
 let aba = "visao", cacheAV = null, cacheDia = null, cacheML = null, cacheCU = null, cacheMT = null, periodoCU = "semana", porCU = "modelo", cacheST = null, V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
-let digitando = false;
+let digitando = false, recResp = null, filtroSkill = "", abaDesenhada = null;
 
+// Handlers ficam em e._h[tipo] e um único listener delega: o patch troca o handler sem recriar o elemento.
+function liga(e, t) {
+  e._l = e._l || {};
+  if (!e._l[t]) { e._l[t] = 1; e.addEventListener(t, (ev) => { if (e._h && e._h[t]) return e._h[t](ev); }); }
+}
 function h(tag, attrs, ...filhos) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (k === "class") e.className = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k.startsWith("on")) { (e._h = e._h || {})[k.slice(2)] = v; liga(e, k.slice(2)); }
     else if (v !== false && v != null) e.setAttribute(k, v);
   }
   for (const f of filhos.flat(Infinity)) if (f != null && f !== false) e.append(f.nodeType ? f : document.createTextNode(String(f)));
@@ -65,15 +70,17 @@ function telaVisao() {
   const d = V, c = d.tarefas_contagem;
   const vivos = d.agentes.filter((a) => a.vivo), parados = d.agentes.filter((a) => !a.vivo).slice(0, 5);
   const tok = Object.entries(d.tokens_hoje);
-  const recIn = h("input", { placeholder: "Descreva a tarefa — ex.: consertar bug com teste", onfocus() { digitando = true; }, onblur() { digitando = false; } });
-  const recOut = h("div", {});
+  // handlers buscam os campos no DOM vivo (#id): o patch mantém os nós antigos, então não podem capturar nós desta renderização
   const recomendar = async () => {
-    if (!recIn.value.trim()) return;
-    const r = await api("/api/recomendar", { descricao: recIn.value });
-    recOut.replaceChildren(h("div", { class: "resp" }, h("b", {}, "Nível " + r.nivel + " · " + r.executor), " (" + r.modelo + ")" + (r.dono ? " · precisa do dono" : ""), h("br"), r.porque,
-      r.alternativa ? h("div", { style: "margin-top:6px;color:var(--mudo)" }, "Alternativa: " + r.alternativa) : null));
+    const el = $("#rec-in");
+    if (!el || !el.value.trim()) return;
+    recResp = await api("/api/recomendar", { descricao: el.value });
+    desenhar();
   };
-  recIn.addEventListener("keydown", (e) => e.key === "Enter" && recomendar());
+  const recIn = h("input", { id: "rec-in", placeholder: "Descreva a tarefa — ex.: consertar bug com teste", onfocus() { digitando = true; }, onblur() { digitando = false; }, onkeydown(e) { if (e.key === "Enter") recomendar(); } });
+  const r = recResp;
+  const recOut = h("div", {}, r ? h("div", { class: "resp" }, h("b", {}, "Nível " + r.nivel + " · " + r.executor), " (" + r.modelo + ")" + (r.dono ? " · precisa do dono" : ""), h("br"), r.porque,
+    r.alternativa ? h("div", { style: "margin-top:6px;color:var(--mudo)" }, "Alternativa: " + r.alternativa) : null) : null);
   return h("div", { class: "grade" },
     d.economia_dia && d.economia_dia.tarefas ? h("div", { class: "c12" }, h("div", { class: "resp" }, h("b", {}, "Economia estimada hoje: R$ " + d.economia_dia.valor.toFixed(2)), " em " + d.economia_dia.tarefas + " tarefa(s) vs. executar no modelo do orquestrador (estimativa por tokens × config/precos.json).")) : null,
     d.desperdicio && d.desperdicio.length ? h("div", { class: "c12" }, d.desperdicio.map((x) => h("div", { class: "alerta" }, h("b", {}, "Desperdício · " + x.projeto + " (" + x.modelo + "): "), x.sugestao))) : null,
@@ -97,10 +104,10 @@ function telaVisao() {
 }
 function telaTarefas() {
   const nome = { nova: "Novas", pega: "Em andamento", aguardando: "Aguardando revisão", feita: "Feitas", bloqueada: "Bloqueadas" };
-  const tit = h("input", { placeholder: "Título da tarefa", onfocus() { digitando = true; }, onblur() { digitando = false; } });
-  const niv = h("select", {}, [0, 1, 2, 3].map((n) => h("option", { value: n, selected: n === 2 }, NIVEL[n])));
-  const prj = h("input", { placeholder: "Projeto", onfocus() { digitando = true; }, onblur() { digitando = false; } });
-  const criar = async () => { if (!tit.value.trim()) return; await api("/api/tarefas", { titulo: tit.value, nivel: +niv.value, projeto: prj.value }); tit.value = ""; await carregar(); };
+  const tit = h("input", { id: "tar-tit", placeholder: "Título da tarefa", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  const niv = h("select", { id: "tar-niv" }, [0, 1, 2, 3].map((n) => h("option", { value: n, selected: n === 2 }, NIVEL[n])));
+  const prj = h("input", { id: "tar-prj", placeholder: "Projeto", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  const criar = async () => { const t = $("#tar-tit"); if (!t.value.trim()) return; await api("/api/tarefas", { titulo: t.value, nivel: +$("#tar-niv").value, projeto: $("#tar-prj").value }); t.value = ""; await carregar(); };
   const acao = (t, ac, extra) => h("button", { class: ac === "bloqueada" ? "sec" : "", onclick: async () => { try { await api("/api/tarefas/" + t.id, { acao: ac, ...extra() }); await carregar(); } catch (e) { alert(e.message); } } }, { pegar: "Pegar", feita: "Concluir", revisada: "Aprovar revisão", voltou: "Devolver", bloqueada: "Bloquear" }[ac]);
   return h("div", {},
     h("div", { class: "form" }, tit, niv, prj, h("button", { class: "btn", onclick: criar }, "Nova tarefa")),
@@ -121,26 +128,25 @@ function telaTarefas() {
     })));
 }
 function telaConversa() {
-  const para = h("input", { placeholder: "Para (orquestrador, codex, …)", value: "orquestrador", onfocus() { digitando = true; }, onblur() { digitando = false; } });
-  const txt = h("input", { placeholder: "Mensagem do dono", onfocus() { digitando = true; }, onblur() { digitando = false; } });
-  const enviar = async () => { if (!txt.value.trim()) return; await api("/api/mensagens", { de: "dono", para: para.value, texto: txt.value }); txt.value = ""; await carregar(); };
-  txt.addEventListener("keydown", (e) => e.key === "Enter" && enviar());
+  const para = h("input", { id: "msg-para", placeholder: "Para (orquestrador, codex, …)", value: "orquestrador", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  const enviar = async () => { const t = $("#msg-txt"); if (!t.value.trim()) return; await api("/api/mensagens", { de: "dono", para: $("#msg-para").value, texto: t.value }); t.value = ""; await carregar(); };
+  const txt = h("input", { id: "msg-txt", placeholder: "Mensagem do dono", onfocus() { digitando = true; }, onblur() { digitando = false; }, onkeydown(e) { if (e.key === "Enter") enviar(); } });
   return h("section", { class: "card" }, h("h2", {}, "Conversa entre agentes"),
     h("div", { class: "form", style: "grid-template-columns:1fr 3fr auto" }, para, txt, h("button", { class: "btn", onclick: enviar }, "Enviar")),
     cacheMsg.length ? cacheMsg.map((m) => h("div", { class: "msg" + (m.de === "dono" ? " dono" : "") }, h("small", {}, m.de + " → " + m.para + " · " + hora(m.criado) + (m.lida ? "" : " · não lida")), m.texto))
       : h("div", { class: "vazio" }, "Sem mensagens. Agentes falam por `orq msg <para> \"texto\"`."));
 }
 function telaProjetos() {
-  const nome = h("input", { placeholder: "Novo projeto", onfocus() { digitando = true; }, onblur() { digitando = false; } });
+  const nome = h("input", { id: "prj-nome", placeholder: "Novo projeto", onfocus() { digitando = true; }, onblur() { digitando = false; } });
   return h("section", { class: "card" }, h("h2", {}, "Projetos"),
-    h("div", { class: "rec" }, nome, h("button", { class: "btn", onclick: async () => { if (nome.value.trim()) { await api("/api/projetos", { nome: nome.value.trim() }); await carregar(); } } }, "Criar")),
+    h("div", { class: "rec" }, nome, h("button", { class: "btn", onclick: async () => { const el = $("#prj-nome"); if (el.value.trim()) { await api("/api/projetos", { nome: el.value.trim() }); el.value = ""; await carregar(); } } }, "Criar")),
     cachePrj.length ? cachePrj.map((p) => h("div", { class: "pj" }, h("b", {}, p.nome),
       h("span", { class: "tempo" }, ["nova", "pega", "feita", "bloqueada"].map((e) => (p.tarefas[e] || 0) + " " + e).join(" · "))))
       : h("div", { class: "vazio" }, "Nenhum projeto. Crie um acima ou via `orq projeto novo`."));
 }
 function telaSkills() {
-  const busca = h("input", { placeholder: "Filtrar skills…", oninput() { lista.replaceChildren(...linhas()); } });
-  const linhas = () => cacheSkills.filter((s) => !busca.value || s.nome.includes(busca.value.toLowerCase())).map((s) =>
+  const busca = h("input", { id: "sk-busca", placeholder: "Filtrar skills…", value: filtroSkill, oninput(e) { filtroSkill = e.target.value; desenhar(); } });
+  const linhas = () => cacheSkills.filter((s) => !filtroSkill || s.nome.includes(filtroSkill.toLowerCase())).map((s) =>
     h("div", { class: "skill" + (s.ativa ? "" : " off") },
       h("div", {}, h("b", {}, s.nome), h("p", { class: "ef" }, h("strong", {}, s.ativa ? s.se_ativa.slice(0, 7) : s.se_desativada.slice(0, 11)), (s.ativa ? s.se_ativa : s.se_desativada).replace(/^(Ativa|Desativada):/, "")),
         s.custo ? h("p", { class: "ef" }, h("strong", {}, "Custo (7 dias, estimativa): "), s.custo.usos + " usos · carregar " + brl(s.custo.brl_carregar) + " + trabalho guiado " + brl(s.custo.brl_guiado) + " (" + s.custo.pct_gasto + "% do gasto) · "
@@ -298,11 +304,38 @@ function telaMetricas() {
 
 // ---------- ciclo
 const TELAS = { custos: telaCustos, metricas: telaMetricas, melhorias: telaMelhorias, dia: telaDia, seller: telaSeller, visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
+// Redesenho incremental: compara a árvore nova com a viva e só toca no que mudou (nada mudou → zero mutações no DOM).
+// Mantém rolagem, foco, texto digitado e animações já tocadas; troca por completo só ao mudar de aba.
+function mesmoTipo(a, b) { return a.nodeType === b.nodeType && (a.nodeType !== 1 || (a.tagName === b.tagName && a.namespaceURI === b.namespaceURI)); }
+function patchFilhos(o, n) {
+  const nc = Array.from(n.childNodes);
+  for (let i = 0; i < nc.length; i++) {
+    const oc = o.childNodes[i];
+    if (!oc) o.appendChild(nc[i]);
+    else if (mesmoTipo(oc, nc[i])) patch(oc, nc[i]);
+    else o.replaceChild(nc[i], oc);
+  }
+  while (o.childNodes.length > nc.length) o.removeChild(o.lastChild);
+}
+function patch(o, n) {
+  if (o.nodeType !== 1) { if (o.data !== n.data) o.data = n.data; return; }
+  const vivo = /^(INPUT|SELECT|TEXTAREA)$/.test(o.tagName);   // o que o usuário digitou/escolheu não é sobrescrito
+  for (const a of Array.from(o.attributes)) if (!n.hasAttribute(a.name) && !(vivo && a.name === "value")) o.removeAttribute(a.name);
+  for (const a of Array.from(n.attributes)) if (!(vivo && a.name === "value") && o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+  o._h = n._h; for (const t in (n._h || {})) liga(o, t);
+  if (o.tagName === "SELECT") return;
+  patchFilhos(o, n);
+}
+function texto(el, t) { if (el.textContent !== t) el.textContent = t; }
 function desenhar() {
   if (!V) return;
-  $("#sub").textContent = V.vivos + " agentes ativos" + (V.cotas.find((c) => c.agente === "codex") ? " · Codex " + Math.round(V.cotas.find((c) => c.agente === "codex").usado_pct) + "%" : "");
-  const p = $("#pulso"); p.classList.remove("off"); $("span", p).textContent = "coletado " + new Date(V.coletado_em * 1000).toLocaleTimeString("pt-BR");
-  $("#main").replaceChildren(TELAS[aba]());
+  const cx = V.cotas.find((c) => c.agente === "codex");
+  texto($("#sub"), V.vivos + " agentes ativos" + (cx ? " · Codex " + Math.round(cx.usado_pct) + "%" : ""));
+  const p = $("#pulso"); p.classList.remove("off"); texto($("span", p), "coletado " + new Date(V.coletado_em * 1000).toLocaleTimeString("pt-BR"));
+  const main = $("#main"), novo = document.createElement("div");
+  novo.append(TELAS[aba]());
+  if (abaDesenhada !== aba) { main.replaceChildren(...novo.childNodes); abaDesenhada = aba; }
+  else patchFilhos(main, novo);
 }
 async function carregar() {
   try {
