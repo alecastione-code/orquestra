@@ -213,3 +213,23 @@ class TestTarefaComPid(Base):
         r = aovivo.Amostrador().amostrar(ps, sessoes=[], buscar_energia=False)
         it = next(i for i in r["itens"] if i["tarefa_id"] == t)
         self.assertEqual((it["pid"], it["cpu"], it["rss_mb"], it["processos"]), (800, 10.0, 100, 2))
+
+
+class TestTurnoConcluidoNaoEsperaODono(Base):
+    """Executor que terminou o turno com relatório ("completed") aparecia "Esperando o dono" (08/11). Só espera quem o app
+    marca como bloqueado / com ação pendente; o resto é "Terminou"."""
+
+    def _sessao(self, cli, resumo):
+        linha = json.dumps({"message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Rodei os briefs."}]}})
+        arq = self.escreve("claude/projects/p/%s.jsonl" % cli, linha + "\n")
+        antigo = time.time() - 30 * 60
+        os.utime(arq, (antigo, antigo))
+        self.escreve("app/a/b/local_%s.json" % cli[:6], json.dumps({"cliSessionId": cli, "isArchived": False, "postTurnSummary": resumo}))
+        return {"id": cli[:8], "titulo": cli, "projeto": "p", "arquivo": arq, "id_completo": cli, "modelo": "claude-opus-5-5", "nivel": 3}
+
+    def test_completed_termina_e_blocked_espera(self):
+        sessoes = [self._sessao("aaaaaaaa-feito", {"status_category": "completed", "needs_action": ""}),
+                   self._sessao("bbbbbbbb-pergunta", {"status_category": "blocked", "needs_action": "decidir X"})]
+        r = aovivo.Amostrador().amostrar("", sessoes=sessoes, buscar_energia=False)
+        est = {i["id_completo"]: i["estado"] for i in r["itens"] if i.get("id_completo")}
+        self.assertEqual(est, {"aaaaaaaa-feito": "terminou", "bbbbbbbb-pergunta": "esperando_dono"})

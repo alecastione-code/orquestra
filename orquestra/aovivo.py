@@ -8,7 +8,7 @@ import threading
 import time
 from collections import deque
 
-from . import config, coletores, db
+from . import config, coletores, db, trabalhos
 
 ATIVA_CPU = 1.0          # % acima disso = ativa
 LOG_ATIVO = 120          # log mudou há menos de 2 min = ativa
@@ -84,19 +84,25 @@ def energia_top(pids=None, timeout=12):
     return mapa or None
 
 
-def _fora_do_quadro():
-    """cliSessionId das sessões do app que não são trabalho vivo: arquivadas e rodadas do arquivador. A rodada termina
-    em archive_session("self") sem resultado no transcript, e sem isso o cartão virava "Travada" por até 2 h."""
-    fora = set()
+def _apps_por_cli():
+    """cliSessionId -> json da sessão no app (arquivada, rodada agendada, resumo do turno)."""
+    apps = {}
     for p in glob.glob(os.path.join(config.sessoes_app(), "*", "*", "local_*.json")):
         try:
             with open(p, encoding="utf-8", errors="replace") as f:
                 d = json.load(f)
         except (OSError, ValueError):
             continue
-        if isinstance(d, dict) and d.get("cliSessionId") and (d.get("isArchived") or d.get("scheduledTaskId") == "orquestra-arquivador"):
-            fora.add(d["cliSessionId"])
-    return fora
+        if isinstance(d, dict) and d.get("cliSessionId"):
+            apps[d["cliSessionId"]] = d
+    return apps
+
+
+def _fora_do_quadro(apps=None):
+    """cliSessionId das sessões do app que não são trabalho vivo: arquivadas e rodadas do arquivador. A rodada termina
+    em archive_session("self") sem resultado no transcript, e sem isso o cartão virava "Travada" por até 2 h."""
+    apps = _apps_por_cli() if apps is None else apps
+    return {cli for cli, d in apps.items() if d.get("isArchived") or d.get("scheduledTaskId") == "orquestra-arquivador"}
 
 
 # ------------------------------------------------------------ classificação
@@ -285,7 +291,8 @@ class Amostrador:
             itens.append(it)
 
         # --- sessões Claude (transcript; sem PID conhecido)
-        fora = _fora_do_quadro()
+        apps = _apps_por_cli()
+        fora = _fora_do_quadro(apps)
         pid_de = pids_claude()
         vivos_ps = {r["pid"] for r in rows}
         for s in (sessoes if sessoes is not None else coletores.retrato().get("claude_sessoes", [])):
@@ -294,12 +301,20 @@ class Amostrador:
                 continue
             idade = int(agora - os.path.getmtime(arq))
             e = etapa_claude(arq)
+            app = apps.get(s.get("id_completo"))
+            resumo_do_turno = bool(app and isinstance(app.get("postTurnSummary"), dict)
+                                   and app.get("postTurnSummaryFor") == app.get("lastAssistantUuid"))
+            concluiu = bool(e["aguardando_dono"] and resumo_do_turno and not trabalhos.pergunta_real(app))
+            if concluiu:                 # terminou o turno com relatório, sem pergunta: não espera o dono
+                e["aguardando_dono"] = False
             if idade > 7200 and not e["aguardando_dono"]:      # parada e sem nada pendente do dono: fora; esperando o dono fica até sair das 24 h
                 continue
             chave = "claude:" + s["id"]
             vivos.add(chave)
             pend = e["pendente"]
             estado, motivo = classificar(True, None, idade, "S", "", e["aguardando_dono"], None, pend)
+            if concluiu:
+                estado, motivo = "terminou", "turno concluído, nada pendente para o dono"
             if estado == "quieta" and pend and idade <= TRAVADA_LOG:
                 motivo = "ferramenta rodando há %s (dentro dos 10 min)" % _dur(idade)
             tarefa = next((t for t in pegas if t["agente"] in (s["projeto"], s["id"], "claude:" + s["id"])), None)
