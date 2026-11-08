@@ -4,7 +4,7 @@ Papel: construir e manter o Orquestra (Python 3.9 stdlib, painel web em 127.0.0.
 Reporta ao chat-mãe Ferramentas (`local_6da0d1c8…`, arquivada — repassar via Ferramentas (continuação) `local_700be089…`) e ao Orquestrador do painel Seller Turbo (`local_c0d2098c…`).
 Regras: só stdlib; commits com `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; testes isolados (tests/base.py); instalar com `bash scripts/instalar.sh`; capturas por Chrome headless (tela do Mac apagada); nunca ler credencial/keychain/token do dono.
 
-## Pronto (último commit: ver git log, 245 testes)
+## Pronto (último commit: ver git log, 244 testes)
 v1/v2, cotas estimadas, v3 (tarefa por executor, custo por papel, Esperando você, resumo do dia, WKUIDelegate alert/prompt), `orq ponte` (WhatsApp; token só no Keychain), quadro de trabalhos (`orq status --json`, /api/status, status.json, Concluídos hoje).
 08/11: aviso de passagem em 3 estados (criando / passou / não passou; `trabalhos.passagens`, sem botão de copiar nem /api/passagem); quem passou a vez entra em `arquivar` (motivo "passou a vez", só fixada ou turno rodando seguram) e sai de "Esperando você"; gate "fora da vez" (falha só do release-gate sem rótulo fila:vez não conta); cartão Arquivador (última/próxima rodada, arquivadas, puladas, atraso > 70 min, `orq arquivador-erro`, tempo do `orq status --json`); rodadas do arquivador fora do quadro; deploys numa consulta GraphQL (status 11,7 s → 0,6–0,8 s); skill auto-melhoria lê o cartão (item 7).
 
