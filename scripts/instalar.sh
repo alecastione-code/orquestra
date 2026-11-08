@@ -4,6 +4,9 @@ set -euo pipefail
 RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
 CASA="$HOME/Library/Application Support/Orquestra"
 RUN="$CASA/runtime"
+# 08/11: o serviço roda pelo executável de dentro do Python.app (é ele que tem Acesso Total ao Disco); /usr/bin/python3 é bloqueado em ~/Documents.
+PYSRV=/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+[ -x "$PYSRV" ] || PYSRV=/usr/bin/python3
 APP="$HOME/Applications/Orquestra.app"
 PLIST="$HOME/Library/LaunchAgents/com.orquestra.servidor.plist"
 SDK="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
@@ -47,7 +50,7 @@ cat > "$PLIST" <<PL
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>com.orquestra.servidor</string>
-<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>-m</string><string>orquestra.servidor</string></array>
+<key>ProgramArguments</key><array><string>$PYSRV</string><string>-m</string><string>orquestra.servidor</string></array>
 <key>WorkingDirectory</key><string>$RUN</string>
 <key>EnvironmentVariables</key><dict><key>PYTHONPATH</key><string>$RUN</string><key>PYTHONUNBUFFERED</key><string>1</string></dict>
 <key>RunAtLoad</key><true/>
