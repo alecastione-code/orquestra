@@ -20,7 +20,7 @@ window.__anim = 0; document.addEventListener("animationstart", () => window.__an
   if (location.search.includes("real")) {   // "gravação" de 10 s com dados reais mudando: nós de elemento não podem ser trocados
     res.real = {};
     for (const a of ["visao", "aovivo", "custos"]) {
-      document.querySelector('#abas [data-aba="' + a + '"]').click(); await wait(1500);
+      document.querySelector('#abas [data-aba="' + a + '"]').click(); await carregar(); await wait(1500);
       let estrut = 0, textos = 0, animas = 0; window.__anim = 0;
       const mo = new MutationObserver((ms) => { for (const m of ms) { if (m.type === "childList") estrut += [...m.addedNodes, ...m.removedNodes].filter((x) => x.nodeType === 1).length; else textos++; } });
       mo.observe(main, { subtree: true, childList: true, attributes: true, characterData: true });
@@ -30,7 +30,7 @@ window.__anim = 0; document.addEventListener("animationstart", () => window.__an
     document.body.setAttribute("data-res", JSON.stringify(res)); return;
   }
   for (const a of ["visao", "aovivo", "tarefas", "custos", "metricas", "melhorias", "skills"]) {
-    document.querySelector('#abas [data-aba="' + a + '"]').click(); await wait(700);
+    document.querySelector('#abas [data-aba="' + a + '"]').click(); await carregar(); await wait(900);   // espera a 1ª renderização terminar de verdade
     window.__anim = 0; let n = 0;
     const mo = new MutationObserver((m) => { n += m.length; }); mo.observe(main, { subtree: true, childList: true, attributes: true, characterData: true });
     await carregar(); await carregar(); await wait(400);
@@ -38,7 +38,7 @@ window.__anim = 0; document.addEventListener("animationstart", () => window.__an
     res.mutacoes[a] = n; res.animacoes[a] = window.__anim;
   }
   // foco, texto digitado, aba e rolagem sobrevivem a uma nova coleta igual
-  document.querySelector('#abas [data-aba="visao"]').click(); await wait(700);
+  document.querySelector('#abas [data-aba="visao"]').click(); await carregar(); await wait(900);
   const campo = main.querySelector("input"); campo.focus(); campo.value = "consertar bug";
   document.scrollingElement.scrollTop = 150; const topo = document.scrollingElement.scrollTop;
   await carregar(); await wait(300);
