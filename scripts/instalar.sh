@@ -25,6 +25,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$TMP/Orquestra" "$APP/Contents/MacOS/Orquestra"
 printf '%s\n' "$RUN" > "$APP/Contents/Resources/raiz.txt"
+cp "$RAIZ/logo/Orquestra.icns" "$APP/Contents/Resources/Orquestra.icns"
 cat > "$APP/Contents/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,6 +35,8 @@ cat > "$APP/Contents/Info.plist" <<PL
 <key>CFBundleIdentifier</key><string>com.orquestra.app</string>
 <key>CFBundleExecutable</key><string>Orquestra</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>Orquestra</string>
+<key>NSHumanReadableCopyright</key><string>© 2026 Alexandre Castione. Criado por Alexandre Castione.</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>

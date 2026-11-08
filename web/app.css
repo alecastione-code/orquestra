@@ -7,7 +7,7 @@ background:radial-gradient(1100px 600px at 80% -10%,rgba(255,122,51,.10),transpa
 .app{max-width:1280px;margin:0 auto;padding:38px 20px 60px}
 .topo{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:18px}
 .marca{display:flex;gap:12px;align-items:center}.marca b{font-size:20px;display:block;line-height:1.1}.marca small{color:var(--mudo);font-size:13px}
-.logo{width:42px;height:42px;border-radius:var(--r3);display:grid;place-items:center;background:var(--ac);color:#1a1006;font-size:22px;font-weight:700}
+.logo{width:42px;height:42px;border-radius:var(--r3);display:block}
 nav{display:flex;gap:6px;background:var(--vidro);border:1px solid var(--borda);border-radius:var(--r4);padding:5px;margin-left:auto;overflow-x:auto}
 nav button{background:none;border:0;color:var(--mudo);font:inherit;font-size:14px;padding:8px 16px;border-radius:var(--r4);cursor:pointer;white-space:nowrap;transition:.2s}
 nav button:hover{color:var(--tx)}nav button.on{background:var(--ac);color:#1a1006;font-weight:600}
