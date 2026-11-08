@@ -277,7 +277,7 @@ function cartaoAV(i) {
     h("p", { class: "motivo" }, i.motivo),
     h("p", { class: "etapa" }, h("strong", {}, "Etapa: "), i.etapa_agente || i.etapa || "—"),
     h("div", { class: "av-nums" },
-      h("div", {}, h("b", {}, i.cpu != null ? i.cpu + "%" : "—"), h("span", {}, "CPU" + (i.processos > 1 ? " · " + i.processos + " proc." : ""))),
+      h("div", {}, h("b", {}, i.cpu != null ? i.cpu + "%" : i.sem_processo ? "0%" : "—"), h("span", {}, i.sem_processo ? "CPU · sem processo" : "CPU" + (i.processos > 1 ? " · " + i.processos + " proc." : ""))),
       h("div", {}, h("b", {}, i.rss_mb != null ? i.rss_mb + " MB" : "—"), h("span", {}, "memória")),
       h("div", {}, h("b", {}, i.energia ? i.energia.valor + (i.energia.estimativa ? " CPU-s" : "") : "—"), h("span", {}, i.energia && i.energia.estimativa ? "energia (estimativa)" : "energia")),
       h("div", {}, h("b", {}, dur(i.tempo_s)), h("span", {}, "rodando")),

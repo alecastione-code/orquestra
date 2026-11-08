@@ -53,6 +53,19 @@ def arvore(rows, raiz):
     return saida
 
 
+def pids_claude():
+    """sessionId -> pid das sessões Claude Code abertas (o CLI grava ~/.claude/sessions/<pid>.json)."""
+    mapa = {}
+    for f in glob.glob(os.path.join(config.claude_home(), "sessions", "*.json")):
+        try:
+            with open(f) as fh:
+                d = json.load(fh)
+            mapa[d["sessionId"]] = int(d["pid"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return mapa
+
+
 def energia_top(pids=None, timeout=12):
     """Impacto de energia do macOS por PID via `top` (sem sudo). Devolve {pid: power} ou None."""
     if os.environ.get("ORQUESTRA_SEM_TOP"):
@@ -273,6 +286,8 @@ class Amostrador:
 
         # --- sessões Claude (transcript; sem PID conhecido)
         fora = _fora_do_quadro()
+        pid_de = pids_claude()
+        vivos_ps = {r["pid"] for r in rows}
         for s in (sessoes if sessoes is not None else coletores.retrato().get("claude_sessoes", [])):
             arq = s.get("arquivo")
             if not arq or not os.path.exists(arq) or s.get("id_completo") in fora:
@@ -292,8 +307,14 @@ class Amostrador:
                 nasc = int(agora - os.stat(arq).st_birthtime)
             except (OSError, AttributeError):
                 nasc = None
+            pid = pid_de.get(s.get("id_completo"))
+            pid = pid if pid in vivos_ps else None          # sessão parada: o app fecha o processo e o .json pode sobrar
+            arv = arvore(rows, pid) if pid else []
+            cpu = round(sum(r["cpu"] for r in arv), 1) if pid else None
+            rss = sum(r["rss_kb"] for r in arv) // 1024 if pid else None
             it = self._item(chave, "orquestrador" if s["nivel"] == 3 else "claude", s.get("titulo") or s["projeto"], s["modelo"], s["nivel"],
-                            tarefa, "", None, [], None, None, nasc, e["etapa"], estado, motivo, idade, agora)
+                            tarefa, "", pid, [r["pid"] for r in arv], cpu, rss, nasc, e["etapa"], estado, motivo, idade, agora)
+            it["sem_processo"] = pid is None
             it["log"] = arq
             it["contexto"] = e["contexto"]
             it["pasta"] = s.get("pasta")
@@ -301,7 +322,7 @@ class Amostrador:
             it["app_id"] = coletores.id_app(s.get("id_completo") or "")
             it["ultima_frase"] = e["etapa"] if e["aguardando_dono"] else ""
             it["detalhe"] = s["projeto"] + (" · " + s["branch"] if s.get("branch") else "")
-            self.hist.setdefault(chave, deque(maxlen=HIST_MAX)).append((agora, 1.0 if estado == "ativa" else 0.0))
+            self.hist.setdefault(chave, deque(maxlen=HIST_MAX)).append((agora, cpu if cpu is not None else (1.0 if estado == "ativa" else 0.0)))
             it["cpu_hist"] = self._hist(chave)
             itens.append(it)
 

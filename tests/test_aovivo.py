@@ -174,3 +174,28 @@ class TestSessaoArquivada(Base):
         ids = sorted(i["id_completo"] for i in r["itens"] if i.get("id_completo"))
         self.assertEqual(ids, ["cccccccc-viva", "dddddddd-sem-app"])
         self.assertTrue(all(i["estado"] == "travada" for i in r["itens"]))
+
+
+class TestSessaoClaudeComProcesso(Base):
+    """Cartão de sessão Claude mostrava CPU/memória/energia "—": a sessão entrava sem PID (08/11).
+    O Claude Code grava ~/.claude/sessions/<pid>.json com o sessionId; dali sai o processo da sessão."""
+
+    def test_cpu_e_memoria_do_processo_da_sessao_e_sem_processo_quando_parada(self):
+        viva, parada = "11111111-viva", "22222222-parada"
+        sessoes = []
+        for cli in (viva, parada):
+            arq = self.escreve("claude/projects/p/%s.jsonl" % cli, json.dumps({"message": {"role": "user", "content": "oi"}}) + "\n")
+            sessoes.append({"id": cli[:8], "titulo": cli, "projeto": "p", "arquivo": arq, "id_completo": cli, "modelo": "claude-opus-5-5", "nivel": 3})
+        self.escreve("claude/sessions/700.json", json.dumps({"pid": 700, "sessionId": viva}))
+        self.escreve("claude/sessions/701.json", json.dumps({"pid": 701, "sessionId": parada}))   # processo 701 já saiu
+        ps = "  700     1 12.5 204800  00:10:00 S    /x/claude.app/Contents/MacOS/claude --output-format stream-json\n" \
+             "  710   700  2.5 102400  00:01:00 S    zsh -c npm test\n"
+        am = aovivo.Amostrador()
+        am.energia_ok, am.energia = True, {700: 4.0, 710: 1.5}          # o que o `top` mediria
+        r = am.amostrar(ps, sessoes=sessoes, buscar_energia=False)
+        it = {i["id_completo"]: i for i in r["itens"] if i.get("id_completo")}
+        self.assertEqual((it[viva]["pid"], it[viva]["cpu"], it[viva]["rss_mb"], it[viva]["processos"]), (700, 15.0, 300, 2))
+        self.assertEqual(it[viva]["energia"], {"valor": 5.5, "estimativa": False})
+        self.assertIsNone(it[parada]["cpu"])
+        self.assertTrue(it[parada]["sem_processo"])
+        self.assertFalse(it[viva].get("sem_processo"))
