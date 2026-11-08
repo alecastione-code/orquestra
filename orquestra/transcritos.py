@@ -14,7 +14,7 @@ PERGUNTA = re.compile(r"\b(e a[ií]|eai|como t[aá]|como est[aá]|j[aá] termino
 RE_SKILL_PATH = re.compile(r"/skills/([^/]+)/(SKILL\.md|references/.+|scripts/.+)$")
 RE_CMD = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
 BYTES_POR_TOKEN = 3.5
-VERSAO_CODEX = 3   # 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
+VERSAO_CODEX = 4   # 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
 
 
 def _dia(ts, padrao):
@@ -176,7 +176,7 @@ def analisar_codex(caminho):
                     t = " ".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "input_text").strip()
                 except (ValueError, AttributeError):
                     t = ""
-                if t and not t.startswith("<"):        # o 1º usuário costuma ser <environment_context>
+                if t and not t.startswith("<") and not re.match(r"#?\s*AGENTS\.md instructions", t):   # pula <environment_context> e o AGENTS.md injetado
                     titulo = ocultar(t.splitlines()[0].lstrip("# ").strip(), 70)
             if modelo is None and '"model"' in linha:
                 m = RE_MODELO.search(linha)

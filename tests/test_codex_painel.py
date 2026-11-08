@@ -44,6 +44,15 @@ class TestCodexSessoes(Base):
         self.assertAlmostEqual(c["cota_pts"], 4.0, places=1)       # única sessão da janela: 64 − 60
         self.assertLess(c["ha_segundos"], 60)
 
+    def test_pula_o_agents_md_injetado_e_pega_o_prompt_de_verdade(self):
+        texto = rollout("s1", prompt="# T477 — Diagnóstico de produto")
+        linhas = texto.split("\n")
+        agents = json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
+                             "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /Users/x/proj\n\n<INSTRUCTIONS>…</INSTRUCTIONS>"}]}}, separators=(",", ":"))
+        linhas.insert(3, agents)
+        self.escreve_rollout("aaaaaaaa-0000-0000-0000-000000000001", "\n".join(linhas))
+        self.assertEqual(coletores.codex_sessoes()[0]["titulo"], "T477 — Diagnóstico de produto")
+
     def test_inclui_as_do_app_e_do_cli_alem_do_codex_exec(self):
         self.escreve_rollout("aaaaaaaa-0000-0000-0000-000000000001", rollout("s1"))
         self.escreve_rollout("bbbbbbbb-0000-0000-0000-000000000002", rollout("s2", originator="Codex Desktop", prompt="Revisar o PR 12", modelo="gpt-6-luna", cwd="/a/app"), idade_s=3600)
@@ -109,12 +118,11 @@ class TestCodexNoPainel(Base):
 
     def test_cartao_codex_aparece_parado_com_ultima_execucao_e_cota(self):
         self.rollout("aaaaaaaa-0000-0000-0000-000000000001", idade_s=5 * 3600)
-        db.cota_registrar("codex", 70.0, time.time() + 3 * 86400, "codex:sessions")
         coletores._ultima_exec.update(t=0, v=None)
-        x = servidor.visao()["codex"]
+        x = servidor.visao()["codex"]      # a cota vem do último rate_limits do rollout (64%), não de digitação
         self.assertEqual((x["estado"], x["rodando"], x["processos"]), ("parado", 0, 0))
         self.assertAlmostEqual(x["ultima_execucao_s"], 5 * 3600, delta=120)
-        self.assertEqual(x["cota"]["usado_pct"], 70.0)
+        self.assertEqual(x["cota"]["usado_pct"], 64.0)
         self.assertIn("previsao_fim_pct", x["cota"])
         self.assertEqual(x["sessoes_24h"], 1)
         self.assertGreater(x["tokens_24h"]["i"], 0)
