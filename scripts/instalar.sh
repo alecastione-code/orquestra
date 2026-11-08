@@ -13,6 +13,7 @@ echo "→ copiando o runtime para $RUN (fora de ~/Documents, para o LaunchAgent 
 mkdir -p "$RUN" "$HOME/.local/bin" "$HOME/Applications" "$HOME/Library/LaunchAgents" "$CASA/logs"
 rsync -a --delete --exclude '__pycache__' "$RAIZ/orquestra" "$RAIZ/web" "$RAIZ/bin" "$RAIZ/scripts" "$RAIZ/config" "$RUN/"
 ln -sf "$RUN/bin/orq" "$HOME/.local/bin/orq"
+ln -sf "$RUN/scripts/hook-pulso.sh" "$HOME/.local/bin/orq-pulso"   # caminho sem espaço para o hook
 
 echo "→ compilando o app (swiftc)"
 TMP="$(mktemp -d)"

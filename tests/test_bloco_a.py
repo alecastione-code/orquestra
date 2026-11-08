@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -137,6 +138,38 @@ class TestHook(Base):
         env = dict(os.environ, ORQUESTRA_DB="/proc/nao/pode/o.db")
         r = subprocess.run([script], input='{"session_id":"s"}', capture_output=True, text=True, env=env)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+
+class TestHooksMd(Base):
+    """O comando do JSON de docs/HOOKS.md tem de funcionar de verdade com `sh -c`, mesmo com espaço no caminho."""
+
+    def comandos(self):
+        raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(raiz, "docs", "HOOKS.md"), encoding="utf-8") as f:
+            texto = f.read()
+        blocos = re.findall(r"```json\n(.*?)```", texto, re.S)
+        cfg = json.loads(blocos[0])
+        return raiz, [h["command"] for ev in cfg["hooks"].values() for g in ev for h in g["hooks"]]
+
+    def test_comando_do_json_roda_com_sh_c_e_registra_pulso(self):
+        raiz, cmds = self.comandos()
+        self.assertEqual(len(cmds), 2)
+        casa = os.path.join(self.tmp, "casa")
+        runtime = os.path.join(casa, "Library", "Application Support", "Orquestra", "runtime", "scripts")
+        os.makedirs(runtime)
+        os.symlink(os.path.join(raiz, "scripts", "hook-pulso.sh"), os.path.join(runtime, "hook-pulso.sh"))
+        for cmd in cmds:
+            self.assertIn('\\"', json.dumps(cmd))  # aspas escapadas no JSON
+            r = subprocess.run(["sh", "-c", cmd], input=json.dumps({"session_id": "zz112233aa", "cwd": "/x/proj", "tool_name": "Bash"}),
+                               capture_output=True, text=True, env=dict(os.environ, HOME=casa))
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), r.stderr)
+        self.assertEqual(db.pulsos_recentes()[0]["agente"], "claude:zz112233")
+
+    def test_sem_aspas_o_shell_quebraria_no_espaco(self):
+        casa = os.path.join(self.tmp, "casa")
+        cmd = "$HOME/Library/Application Support/Orquestra/runtime/scripts/hook-pulso.sh"
+        r = subprocess.run(["sh", "-c", cmd], input="{}", capture_output=True, text=True, env=dict(os.environ, HOME=casa))
+        self.assertNotEqual(r.returncode, 0)  # prova de que as aspas são necessárias
 
 
 class TestBriefDiario(Base):

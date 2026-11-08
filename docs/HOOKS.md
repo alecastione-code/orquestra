@@ -14,14 +14,14 @@ O Orquestra **não edita** o seu `~/.claude/settings.json`. Para ligar, junte es
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "$HOME/Library/Application Support/Orquestra/runtime/scripts/hook-pulso.sh" }
+          { "type": "command", "command": "\"$HOME/Library/Application Support/Orquestra/runtime/scripts/hook-pulso.sh\"" }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "$HOME/Library/Application Support/Orquestra/runtime/scripts/hook-pulso.sh" }
+          { "type": "command", "command": "\"$HOME/Library/Application Support/Orquestra/runtime/scripts/hook-pulso.sh\"" }
         ]
       }
     ]
@@ -29,14 +29,16 @@ O Orquestra **não edita** o seu `~/.claude/settings.json`. Para ligar, junte es
 }
 ```
 
-Se o seu Claude Code não expandir `$HOME` no comando, troque pelo caminho completo
-(`/Users/<você>/Library/Application Support/Orquestra/runtime/scripts/hook-pulso.sh`).
+O caminho tem espaço ("Application Support"), por isso o comando vai **entre aspas escapadas** no JSON
+(`\"…\"`): sem elas o shell quebra no espaço e o pulso nunca roda. Alternativa sem espaço: o instalador cria
+o link `~/.local/bin/orq-pulso`, e então o comando pode ser só `"$HOME/.local/bin/orq-pulso"`.
+O teste automático (`tests/test_bloco_a.py`) roda exatamente a string do JSON deste arquivo com `sh -c`.
 
-Teste sem ligar nada:
+Teste sem ligar nada (a mesma string do JSON, via `sh -c`):
 
 ```bash
 echo '{"session_id":"abcdef123456","cwd":"/tmp/meu-projeto","tool_name":"Bash","hook_event_name":"PostToolUse"}' \
-  | "$HOME/Library/Application Support/Orquestra/runtime/scripts/hook-pulso.sh"; echo "saiu com $?"
+  | sh -c '"$HOME/Library/Application Support/Orquestra/runtime/scripts/hook-pulso.sh"'; echo "saiu com $?"
 orq ao-vivo | head
 ```
 
