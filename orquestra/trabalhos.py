@@ -363,7 +363,7 @@ def varrer(agora=None, fixadas=()):
             cli = d["cliSessionId"]
             arq = _transcript(cli)
             ult = os.path.getmtime(arq) if arq else (int(d.get("lastActivityAt") or 0) / 1000.0)
-            rodando = agora - ult < RODANDO_S or _turno_aberto(d, agora) or cli in em_fundo   # subagente em segundo plano vivo = rodando
+            rodando = agora - ult < RODANDO_S or _turno_aberto(d, agora) or cli in em_fundo or bool(arq and aovivo.fundo_pendente(arq, agora))   # subagente em segundo plano vivo = rodando
             achado = pr_da_sessao(cli, d.get("title") or "")
             repo_pr, n = achado if achado else (None, None)
             pr = None

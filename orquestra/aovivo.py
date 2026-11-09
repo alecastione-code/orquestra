@@ -84,6 +84,52 @@ def segundo_plano(rows):
     return vivos
 
 
+FUNDO_TETO_S = 21600        # transcript parado há mais de 6 h: o que ficou "pendente" morreu junto
+_NOTIF = re.compile(r"<task-notification>.*?</task-notification>", re.S)
+_cache_fundo = {}
+
+
+def fundo_pendente(arquivo, agora=None):
+    """Ids de Agent / Bash run_in_background / Monitor lançados no transcript e ainda sem <task-notification> de conclusão."""
+    try:
+        st = os.stat(arquivo)
+    except OSError:
+        return set()
+    if (agora or time.time()) - st.st_mtime > FUNDO_TETO_S:
+        return set()
+    chave = (st.st_mtime, st.st_size)
+    if _cache_fundo.get(arquivo, (None,))[0] == chave:
+        return _cache_fundo[arquivo][1]
+    lancados, feitos = {}, set()      # id da ferramenta -> agentId ("" quando não há)
+    try:
+        with open(arquivo, errors="replace") as fh:
+            for l in fh:
+                if "<task-notification>" in l:
+                    for n in _NOTIF.findall(l.replace("\\n", "\n")):
+                        feitos.update(re.findall(r"<(?:tool-use-id|task-id)>([^<]+)<", n))
+                    continue
+                if '"tool_use"' not in l and "Async agent launched" not in l:
+                    continue
+                try:
+                    o = json.loads(l)
+                except ValueError:
+                    continue
+                c = (o.get("message") or {}).get("content")
+                for b in c if isinstance(c, list) else []:
+                    if b.get("type") == "tool_use":
+                        i = b.get("input") or {}
+                        if b.get("name") == "Monitor" or (b.get("name") == "Bash" and i.get("run_in_background")):
+                            lancados.setdefault(b["id"], "")
+                    elif b.get("type") == "tool_result" and "Async agent launched" in json.dumps(b.get("content")):
+                        m = re.search(r"agentId: (\w+)", json.dumps(b.get("content")))
+                        lancados.setdefault(b.get("tool_use_id"), m[1] if m else "")
+    except OSError:
+        return set()
+    pend = {i for i, ag in lancados.items() if i not in feitos and not (ag and ag in feitos)}
+    _cache_fundo[arquivo] = (chave, pend)
+    return pend
+
+
 def energia_top(pids=None, timeout=12):
     """Impacto de energia do macOS por PID via `top` (sem sudo). Devolve {pid: power} ou None."""
     if os.environ.get("ORQUESTRA_SEM_TOP"):
@@ -334,8 +380,9 @@ class Amostrador:
             estado, motivo = classificar(True, None, idade, "S", "", e["aguardando_dono"], None, pend)
             if concluiu:
                 estado, motivo = "terminou", "turno concluído, nada pendente para o dono"
-            if s.get("id_completo") in em_fundo and estado in ("terminou", "quieta", "esperando_dono"):
-                estado, motivo = "ativa", "trabalhando em segundo plano (subagente/tarefa, CPU %.1f%%)" % em_fundo[s["id_completo"]]
+            if estado in ("terminou", "quieta", "esperando_dono") and (s.get("id_completo") in em_fundo or fundo_pendente(arq, agora)):
+                estado, motivo = "ativa", ("trabalhando em segundo plano (subagente/tarefa, CPU %.1f%%)" % em_fundo[s["id_completo"]]
+                                           if s.get("id_completo") in em_fundo else "trabalhando em segundo plano (Agent/Monitor/Bash sem notificação de conclusão)")
             if estado == "quieta" and pend and idade <= TRAVADA_LOG:
                 motivo = "ferramenta rodando há %s (dentro dos 10 min)" % _dur(idade)
             tarefa = next((t for t in pegas if t["agente"] in (s["projeto"], s["id"], "claude:" + s["id"])), None)

@@ -294,3 +294,46 @@ class TestTarefaAbandonada(Base):
         self.assertIn(nova, ids)
         self.assertEqual([a["tarefa_id"] for a in r["abandonadas"]], [velha])
         self.assertEqual(db.tarefa(velha)["estado"], "pega")      # registro intacto
+
+
+class TestSegundoPlanoPeloTranscript(Base):
+    """Executor com Agent/Monitor/Bash em segundo plano sem notificação de conclusão segue Ativa, seja qual for a CPU (09/11)."""
+    CLI = "dddddddd-executor"
+
+    def _transcrito(self, *linhas):
+        def uso(i, nome, inp):
+            return {"message": {"role": "assistant", "content": [{"type": "tool_use", "id": i, "name": nome, "input": inp}]}}
+
+        def res(i, txt):
+            return {"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": i, "content": [{"type": "text", "text": txt}]}]}}
+
+        def notif(i):
+            return {"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\n<task-id>x</task-id>\n<tool-use-id>%s</tool-use-id>\n<status>completed</status>\n</task-notification>" % i}
+        fim = {"message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Disparei."}]}}
+        mapa = {"uso": uso, "res": res, "notif": notif}
+        objs = [mapa[l[0]](*l[1:]) for l in linhas] + [fim]
+        arq = self.escreve("claude/projects/p/%s.jsonl" % self.CLI, "\n".join(json.dumps(o) for o in objs) + "\n")
+        os.utime(arq, (time.time() - 3600,) * 2)
+        self.escreve("app/a/b/local_dddddd.json", json.dumps({"cliSessionId": self.CLI, "isArchived": False,
+                                                              "postTurnSummary": {"status_category": "completed", "needs_action": ""}}))
+        return arq
+
+    def _estado(self, arq):
+        s = {"id": "dddddddd", "titulo": "Executor", "projeto": "p", "arquivo": arq, "id_completo": self.CLI, "modelo": "m", "nivel": 1}
+        return next(i for i in aovivo.Amostrador().amostrar("", sessoes=[s], buscar_energia=False)["itens"] if i.get("id_completo") == self.CLI)["estado"]
+
+    def test_agent_assincrono_sem_notificacao_e_ativa(self):
+        arq = self._transcrito(("uso", "T1", "Agent", {"description": "x"}), ("res", "T1", "Async agent launched successfully. agentId: a1"))
+        self.assertEqual(self._estado(arq), "ativa")
+
+    def test_notificacao_de_conclusao_encerra(self):
+        arq = self._transcrito(("uso", "T1", "Agent", {}), ("res", "T1", "Async agent launched successfully."), ("notif", "T1"))
+        self.assertEqual(self._estado(arq), "terminou")
+
+    def test_monitor_e_bash_em_segundo_plano_sem_fim_sao_ativa(self):
+        self.assertEqual(self._estado(self._transcrito(("uso", "M1", "Monitor", {"command": "tail"}))), "ativa")
+        self.assertEqual(self._estado(self._transcrito(("uso", "B1", "Bash", {"command": "x", "run_in_background": True}))), "ativa")
+
+    def test_agent_em_primeiro_plano_ja_resolvido_nao_conta(self):
+        arq = self._transcrito(("uso", "T1", "Agent", {}), ("res", "T1", "relatório final"))
+        self.assertEqual(self._estado(arq), "terminou")
