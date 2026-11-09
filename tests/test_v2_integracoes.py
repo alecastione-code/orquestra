@@ -67,6 +67,12 @@ class TestVigia(Base):
         vigia.verificar(self.rows(True)); vigia.verificar(self.rows(False))
         self.assertIn("atenção: queda", db.tarefas("feita")[0]["resultado"])
 
+    def test_teste_do_painel_com_nome_parecido_nao_vira_rodada(self):
+        """09/11: o gate do CI (node --test ... tests/operations/vigia-faturamento-servidor.test.js) virava 2 cards de vigia."""
+        txt = "  950 1 60.0 1000 12:00 S  node --test --test-shard=1/2 tests/operations/vigia-faturamento-servidor.test.js\n"
+        self.assertEqual(vigia.verificar(aovivo.parse_ps(txt)), 0)
+        self.assertEqual(db.tarefas(), [])
+
     def test_nao_duplica_enquanto_roda(self):
         vigia.verificar(self.rows(True)); vigia.verificar(self.rows(True))
         self.assertEqual(len(db.tarefas()), 1)

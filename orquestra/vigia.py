@@ -6,7 +6,7 @@ import time
 
 from . import config, db
 
-ALVO = re.compile(r"vigia-faturamento")
+ALVO = re.compile(r"vigia-faturamento\.(sh|node\.js)\b")  # só o script; não o teste do painel (09/11)
 _estado = {"medido": None}
 
 
