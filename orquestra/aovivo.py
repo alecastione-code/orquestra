@@ -66,6 +66,7 @@ def pids_claude():
     return mapa
 
 
+ABANDONADA_S = 7200         # tarefa "pega" sem pulso nem processo há mais que isso: abandonada (sai do Ao vivo; registro fica)
 SEGUNDO_PLANO_CPU = 5.0     # CPU somada dos descendentes da sessão acima disso = subagente/tarefa em segundo plano vivo
 
 
@@ -363,6 +364,7 @@ class Amostrador:
 
         # --- tarefas do quadro "pega" sem processo (agente que só dá pulso / script)
         usados = {i["tarefa_id"] for i in itens if i.get("tarefa_id")}
+        abandonadas = []
         for t in tarefas:
             if t["estado"] != "pega" or t["id"] in usados or t.get("auto"):      # automáticas já aparecem como sessão/processo
                 continue
@@ -372,6 +374,10 @@ class Amostrador:
             existe = pid and any(r["pid"] == pid for r in rows)
             if pid and not existe:
                 continue  # processo vinculado já saiu: tratado abaixo como finalizado
+            if not pid and (idade is None or idade > ABANDONADA_S) and agora - (t.get("atualizado") or t.get("iniciado") or agora) > ABANDONADA_S \
+                    and t["projeto"] != "vigia":
+                abandonadas.append({"tarefa_id": t["id"], "titulo": t["titulo"], "agente": t["agente"], "parada_ha_s": int(agora - (t.get("atualizado") or agora))})
+                continue
             estado, motivo = classificar(True, None, idade, "S", t["pausa"])
             if idade is None:
                 estado, motivo = "quieta", "sem pulso nem processo para conferir"
@@ -420,7 +426,7 @@ class Amostrador:
         itens.sort(key=lambda i: ({"travada": 0, "falhou": 0, "esperando_dono": 1, "ativa": 2, "quieta": 3, "pausada": 3}.get(i["estado"], 4), i.get("tempo_s") or 0))
         resumo = {k: sum(1 for i in itens if i["estado"] == k) for k in
                   ("ativa", "travada", "pausada", "esperando_dono", "quieta", "terminou", "falhou")}
-        self.ultima = {"quando": agora, "itens": itens, "resumo": resumo,
+        self.ultima = {"quando": agora, "itens": itens, "resumo": resumo, "abandonadas": abandonadas,
                        "energia": "medida (top)" if self.energia_ok else "estimativa (CPU% × tempo)"}
         return self.ultima
 

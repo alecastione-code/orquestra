@@ -274,3 +274,23 @@ class TestSegundoPlanoVivo(Base):
         self.assertEqual(it["estado"], "terminou")
         (t,) = [t for t in trabalhos.status()["trabalhos"] if t["cli"] == self.CLI]
         self.assertEqual(t["estado"], "terminado")
+
+
+class TestTarefaAbandonada(Base):
+    """Tarefa 'pega' sem pulso nem processo há horas (caça-bugs registrou e nunca fechou) saía como Quieta para sempre (09/11)."""
+
+    def _pega(self, titulo, horas):
+        t = db.tarefa_nova(titulo, nivel=2, projeto="p")
+        db.tarefa_pegar(t, "caca-bugs")
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET iniciado=?, atualizado=? WHERE id=?", (time.time() - horas * 3600, time.time() - horas * 3600, t))
+        return t
+
+    def test_antiga_sai_do_ao_vivo_e_vai_para_abandonadas_sem_apagar(self):
+        velha, nova = self._pega("N18-anuncios-de-teste", 5), self._pega("N15-recente", 0.2)
+        r = aovivo.Amostrador().amostrar("", sessoes=[], buscar_energia=False)
+        ids = {i.get("tarefa_id") for i in r["itens"]}
+        self.assertNotIn(velha, ids)
+        self.assertIn(nova, ids)
+        self.assertEqual([a["tarefa_id"] for a in r["abandonadas"]], [velha])
+        self.assertEqual(db.tarefa(velha)["estado"], "pega")      # registro intacto
