@@ -92,3 +92,48 @@ class TestRota(Base):
         self.assertEqual(n[3]["ativos"], 0)
         self.assertTrue(r["fonte"].endswith("orquestrar/SKILL.md"))
         self.assertIn("Subir de nível", r["subir_descer"])
+
+    def test_agentes_resumo_e_feed(self):
+        self.escreve("claude/skills/orquestrar/SKILL.md", SKILL)
+        a = db.tarefa_nova("ler logs", 1)
+        db.tarefa_pegar(a, "agente-a")
+        b = db.tarefa_nova("codar tela", 2)
+        db.tarefa_pegar(b, "agente-b")
+        db.tarefa_feita(b, "ok")
+        c = db.tarefa_nova("decidir", 3)
+        db.tarefa_pegar(c, "agente-c")
+        db.tarefa_feita(c, "ok")
+        with db.conectar() as con:
+            db.evento(con, "melhoria", "ruído fora do feed")
+        _, r = self.get()
+        n = {x["nivel"]: x for x in r["niveis"]}
+        ag = n[1]["agentes"]
+        self.assertEqual([x["titulo"] for x in ag], ["ler logs"])
+        for campo in ("id", "etapa", "cpu", "tempo_s", "estado"):
+            self.assertIn(campo, ag[0])
+        # o gate do próprio unittest pode aparecer como card N0 no Ao vivo; por isso compara com a soma dos níveis
+        self.assertEqual(r["resumo"], {"ativos": sum(x["ativos"] for x in r["niveis"]), "hoje": 2, "pct_abaixo_n3": 50})
+        self.assertGreaterEqual(r["resumo"]["ativos"], 1)
+        self.assertLessEqual(len(r["feed"]), 8)
+        self.assertTrue(r["feed"])
+        self.assertNotIn("melhoria", [f["tipo"] for f in r["feed"]])
+        ref = [f for f in r["feed"] if "#%d " % c in f["texto"] or f["texto"].startswith("#%d " % c)]
+        self.assertTrue(ref)
+        self.assertTrue(all(f["nivel"] == 3 for f in ref))
+
+    def test_sem_concluidas_pct_nulo(self):
+        self.escreve("claude/skills/orquestrar/SKILL.md", SKILL)
+        _, r = self.get()
+        self.assertEqual((r["resumo"]["hoje"], r["resumo"]["pct_abaixo_n3"]), (0, None))
+        self.assertNotIn("melhoria", [f["tipo"] for f in r["feed"]])
+
+    def test_finalizado_nao_conta_como_agora(self):
+        self.escreve("claude/skills/orquestrar/SKILL.md", SKILL)
+        a = db.tarefa_nova("ler logs", 1)
+        db.tarefa_pegar(a, "agente-a")
+        self.get()                          # o Ao vivo vê a tarefa viva
+        db.tarefa_feita(a, "ok")
+        from orquestra import aovivo
+        aovivo.AMOSTRADOR.ultima["quando"] = 0
+        _, r = self.get()
+        self.assertEqual({x["nivel"]: x["ativos"] for x in r["niveis"]}[1], 0)

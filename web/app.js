@@ -398,22 +398,81 @@ function telaMetricas() {
     h("section", { class: "card", style: "margin-top:14px" }, h("h2", {}, "Retrabalho por nível"), h("div", { class: "kpis" }, [1, 2, 3].map((n) => h("div", { class: "kpi" }, h("b", {}, d.retrabalho_por_nivel[n] == null ? "—" : d.retrabalho_por_nivel[n] + "%"), h("span", {}, "nível " + n + " (meta ≤ 15%)"))))));
 }
 
-// Pirâmide: N3 no topo (faixa estreita), N0 na base (larga). A regra vem de /api/hierarquia, que lê a skill orquestrar.
+// Pirâmide: N3 no topo, N0 na base; cada agente ativo é um ponto na sua camada. A regra vem de /api/hierarquia, que lê a skill orquestrar.
+let selHI = null, hovNivel = null, hovAg = null, regraAberta = false;
+const NOME_CURTO = ["Script", "Leitura", "Código", "Decisão"];
+const curto = (t, n) => t.length > n ? t.slice(0, n - 1) + "…" : t;
+const semMarca = (t) => t.replace(/\*\*|`/g, "");
+const semParenteses = (t) => semMarca(t).replace(/\s*\(.*$/, "");
+const agentesDe = (d) => { const m = new Map(); for (const n of d.niveis) for (const a of n.agentes || []) m.set(a.id, n.nivel); return m; };
+const reduzido = () => matchMedia("(prefers-reduced-motion:reduce)").matches;
+// Quem sumiu desde a coleta anterior terminou: sobe brilhando até o N3 ("entregue para revisão"). Só transform e opacity.
+function sairam(ant, novo) {
+  const topo = $(".pir-l.n3 .pir-in");
+  if (!topo || reduzido() || !ant || ant.erro || !novo || novo.erro) return;
+  const t = topo.getBoundingClientRect(), vivos = agentesDe(novo);
+  for (const k of agentesDe(ant).keys()) {
+    const el = vivos.has(k) ? null : document.querySelector('[data-k="' + CSS.escape(k) + '"]:not(.fantasma)');
+    if (el && document.querySelector('.fantasma[data-k="' + CSS.escape(k) + '"]')) continue;   // duas coletas concorrentes não geram dois fantasmas
+    if (!el) continue;
+    const r = el.getBoundingClientRect(), g = el.cloneNode(true);
+    g.className += " fantasma"; g.style.cssText = "left:" + r.left + "px;top:" + r.top + "px;width:" + r.width + "px";
+    document.body.append(g);
+    g.animate([{ transform: "none", opacity: 1 }, { transform: "translate(" + (t.left + t.width / 2 - r.left - r.width / 2) + "px," + (t.top + t.height / 2 - r.top) + "px) scale(.6)", opacity: 0 }],
+      { duration: 1500, easing: "cubic-bezier(.22,.9,.24,1)" }).onfinish = () => g.remove();
+    topo.animate([{ transform: "none" }, { transform: "scale(1.06)" }, { transform: "none" }], { duration: 700, delay: 900 });
+  }
+}
+function painelHI(d) {
+  const ag = hovAg && [].concat(...d.niveis.map((n) => (n.agentes || []).map((a) => ({ a, n })))).find((x) => x.a.id === hovAg);
+  if (ag) return h("div", { class: "pir-det" }, h("div", { class: "pir-dt" }, h("b", {}, ag.a.titulo), tagN(ag.n.nivel)),
+    h("p", { class: "pir-et" }, ag.a.etapa || "sem etapa registrada"),
+    h("div", { class: "pir-dn" }, h("div", {}, h("b", {}, ag.a.cpu == null ? "—" : Math.round(ag.a.cpu) + "%"), h("span", {}, "CPU")), h("div", {}, h("b", {}, dur(ag.a.tempo_s)), h("span", {}, "rodando"))),
+    h("span", { class: "etq" }, ag.a.estado));
+  const n = d.niveis.find((x) => x.nivel === (hovNivel != null ? hovNivel : selHI));
+  if (!n) return h("div", { class: "pir-det vazio" }, "Passe o mouse numa camada para ver para quê serve e para quê nunca usar. Clique para fixar.");
+  return h("div", { class: "pir-det" }, h("div", { class: "pir-dt" }, h("b", {}, NIVEL[n.nivel]), h("span", {}, semMarca(n.executor))),
+    h("p", {}, h("strong", {}, "Para quê "), n.para_que), h("p", {}, h("strong", {}, "Nunca para "), n.nunca_para),
+    h("div", { class: "pir-dn" }, h("div", {}, h("b", {}, n.ativos), h("span", {}, "agora")), h("div", {}, h("b", {}, n.concluidas_hoje), h("span", {}, "hoje"))));
+}
+function camada(n, i) {
+  const x = (j) => (50 - (6 + j * 11)) + "%", y = (j) => (50 + 6 + j * 11) + "%";   // topo com 12% de largura, base com 100%
+  const cp = "polygon(" + x(i) + " 0," + y(i) + " 0," + y(i + 1) + " 100%," + x(i + 1) + " 100%)";
+  const ags = n.agentes || [], mais = n.ativos - Math.min(ags.length, 4);
+  const abre = () => { selHI = selHI === n.nivel ? null : n.nivel; desenhar(); };
+  return h("div", { class: "pir-l n" + n.nivel + (n.ativos ? "" : " fosca") + (selHI === n.nivel ? " sel" : ""), style: "--cp:" + cp + ";--int:" + Math.min(1, n.ativos / 4) + ";top:" + (i * 25) + "%",
+      tabindex: 0, role: "button", "aria-label": NIVEL[n.nivel] + ": " + n.ativos + " agora, " + n.concluidas_hoje + " hoje",
+      onclick: abre, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); abre(); } },
+      onmouseenter: () => { hovNivel = n.nivel; desenhar(); }, onmouseleave: () => { hovNivel = null; hovAg = null; desenhar(); } },
+    h("div", { class: "pir-fx" }), h("div", { class: "pir-g" }),
+    h("div", { class: "pir-in" },
+      h("b", { class: "pir-nome" }, NOME_CURTO[n.nivel]), h("span", { class: "pir-mod" }, curto(semParenteses(n.executor), 26)),
+      h("div", { class: "pir-num" }, h("b", {}, n.ativos), h("span", {}, "agora · " + n.concluidas_hoje + " hoje")),
+      h("div", { class: "pir-ags" }, ags.slice(0, 4).map((a, k) => h("span", { class: "pt-w", "data-k": a.id, style: "animation-delay:" + (k * 80) + "ms" },
+        h("span", { class: "pt-i" + (a.estado === "travada" ? " mal" : ""), style: "animation-delay:-" + (((a.id.length * 7 + k * 13) % 40) / 10) + "s",
+          onmouseenter: () => { hovAg = a.id; desenhar(); }, onmouseleave: () => { hovAg = null; desenhar(); } }, h("i"), curto(a.titulo, 12)))),
+        mais > 0 ? h("span", { class: "etq" }, "+" + mais) : null)));
+}
 function telaHierarquia() {
   const d = cacheHI; if (!d) return h("div", { class: "vazio" }, "Carregando…");
   if (d.erro) return h("div", { class: "alerta" }, d.erro);
-  const faixa = (n) => h("div", { class: "pir-f n" + n.nivel, style: "--larg:" + (46 + (3 - n.nivel) * 18) + "%" },
-    h("div", { class: "pir-t" }, h("b", {}, NIVEL[n.nivel]), h("span", {}, n.executor)),
-    h("p", {}, h("strong", {}, "Para quê: "), n.para_que), h("p", {}, h("strong", {}, "Nunca para: "), n.nunca_para),
-    h("div", { class: "pir-n" }, h("b", {}, n.ativos + " agora · " + n.concluidas_hoje + " hoje")),
-    n.titulos.length ? h("ul", {}, n.titulos.map((t) => h("li", {}, t))) : null);
-  const l = d.lateral;
-  return h("div", {}, h("div", { class: "pir-grade" },
-    h("div", { class: "pir-seta" }, h("span", {}, "mais capaz e mais caro ↑"), h("span", {}, "mais barato ↓")),
-    h("div", { class: "pir" }, [...d.niveis].sort((a, b) => b.nivel - a.nivel).map(faixa)),
-    l ? h("aside", { class: "pir-lat" }, h("b", {}, "Navegador"), h("span", {}, l.executor), h("p", {}, h("strong", {}, "Para quê: "), l.para_que), h("p", {}, h("strong", {}, "Nunca para: "), l.nunca_para)) : null),
-    h("section", { class: "card", style: "margin-top:14px" }, h("h2", {}, "Subir e descer de nível"), h("p", {}, d.subir_descer),
-      h("p", { class: "vazio" }, "Regra lida de " + d.fonte)));
+  const l = d.lateral, r = d.resumo;
+  const cartao = (v, t, cls) => h("div", { class: "pir-k " + (cls || "") }, h("b", {}, v), h("span", {}, t));
+  return h("div", {}, h("div", { class: "pir-res" },
+      cartao(r.ativos, r.ativos === 1 ? "ativo agora" : "ativos agora"), cartao(r.hoje, "tarefas hoje"),
+      cartao(r.pct_abaixo_n3 == null ? "—" : r.pct_abaixo_n3 + "%", "feito abaixo do N3", "meta")),
+    h("div", { class: "pir-grade" },
+      h("div", { class: "pir-seta" }, h("span", {}, "mais capaz e caro ↑"), h("span", {}, "mais barato ↓")),
+      h("div", { class: "pir" }, [...d.niveis].sort((a, b) => b.nivel - a.nivel).map(camada)),
+      h("div", { class: "pir-lado" }, painelHI(d),
+        l ? h("aside", { class: "pir-lat" }, h("b", {}, "Navegador"), h("span", {}, semMarca(l.executor)), h("p", {}, l.para_que)) : null)),
+    h("section", { class: "card pir-feed" }, h("h2", {}, "Agora", h("em", {}, "ao vivo")),
+      d.feed.length ? h("div", { class: "pir-fl" }, [...d.feed].reverse().map((e) => h("div", { class: "pir-fi" + (e.nivel != null ? " n" + e.nivel : "") },
+        h("time", {}, new Date(e.quando * 1000).toLocaleTimeString("pt-BR")), h("span", { class: "tag " + (e.nivel != null ? "n" + e.nivel : "n0") }, e.nivel != null ? "N" + e.nivel : "sistema"), h("p", {}, e.texto))))
+        : h("p", { class: "vazio" }, "Nada aconteceu ainda.")),
+    h("section", { class: "card pir-regra" }, h("div", { class: "pir-rt" }, h("b", {}, "Subir e descer"),
+      h("button", { class: "btn sec", onclick: () => { regraAberta = !regraAberta; desenhar(); } }, regraAberta ? "recolher" : "ver regra completa")),
+      h("p", { class: regraAberta ? "" : "um" }, d.subir_descer), regraAberta ? h("p", { class: "vazio" }, "Regra lida de " + d.fonte) : null));
 }
 
 // ---------- ciclo
@@ -463,7 +522,7 @@ async function carregar() {
     if (aba === "tarefas") cacheTar = await api("/api/tarefas");
     if (aba === "conversa") cacheMsg = await api("/api/mensagens?limite=100");
     if (aba === "projetos") cachePrj = await api("/api/projetos");
-    if (aba === "hierarquia") cacheHI = await api("/api/hierarquia").catch((e) => ({ erro: e.message }));
+    if (aba === "hierarquia") { const ant = cacheHI; cacheHI = await api("/api/hierarquia").catch((e) => ({ erro: e.message })); if (abaDesenhada === "hierarquia") sairam(ant, cacheHI); }
     if (aba === "skills") cacheSkills = await api("/api/skills");
     desenhar();
   } catch (e) { console.error("falha ao atualizar o painel:", e); $("#pulso").classList.add("off"); $("#pulso span").textContent = "sem conexão com o servidor"; }
@@ -474,5 +533,5 @@ $("#abas").addEventListener("click", (e) => {
 });
 { const h0 = (location.hash || "").slice(1); if (TELAS[h0]) { aba = h0; document.querySelectorAll("#abas button").forEach((x) => x.classList.toggle("on", x.dataset.aba === h0)); } }
 carregar();
-setInterval(() => { if (!digitando && $("#modal").hidden && aba !== "aovivo") carregar(); }, 5000);
-setInterval(() => { if (aba === "aovivo" && $("#modal").hidden) carregar(); }, 3000);
+setInterval(() => { if (!digitando && $("#modal").hidden && aba !== "aovivo" && aba !== "hierarquia") carregar(); }, 5000);
+setInterval(() => { if ((aba === "aovivo" || aba === "hierarquia") && $("#modal").hidden) carregar(); }, 3000);

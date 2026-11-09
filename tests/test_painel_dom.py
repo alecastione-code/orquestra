@@ -46,6 +46,8 @@ class TestPainelNaoPisca(Base):
     def test_duas_coletas_iguais_nao_tocam_no_dom(self):
         db_ = __import__("orquestra.db", fromlist=["x"])
         t = db_.tarefa_nova("Tarefa de teste", nivel=2); db_.tarefa_pegar(t, "agente-x")
+        from tests.test_hierarquia import SKILL
+        self.escreve("claude/skills/orquestrar/SKILL.md", SKILL)   # a pirâmide (com agente ativo e feed) também não pode piscar
         db_.cota_registrar("claude-5h", 12.0, __import__("time").time() + 3 * 3600, "teste")
         res = self.rodar()
         self.assertEqual({a: n for a, n in res["mutacoes"].items() if n}, {}, "mutações no DOM com dados iguais: %s" % res["mutacoes"])
