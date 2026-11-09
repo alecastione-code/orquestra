@@ -7,15 +7,15 @@ import re
 import time
 from datetime import datetime
 
-from . import config, coletores, db
+from . import config, coletores, db, passos as _passos
 from .segredos import ocultar
 
 PERGUNTA = re.compile(r"\b(e a[ií]|eai|como t[aá]|como est[aá]|j[aá] terminou|cad[eê]|status|andamento)\b", re.I)
 RE_SKILL_PATH = re.compile(r"/skills/([^/]+)/(SKILL\.md|references/.+|scripts/.+)$")
 RE_CMD = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
 BYTES_POR_TOKEN = 3.5
-VERSAO_CLAUDE = 4  # 4: início/fim, título e resultado (subagentes) e tamanho do contexto; 3: baldes de 1 min por modelo
-VERSAO_CODEX = 5   # 5: fim e resultado do rollout; 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
+VERSAO_CLAUDE = 5  # 5: passos (explorar/agir); 4: início/fim, título e resultado (subagentes) e tamanho do contexto; 3: baldes de 1 min por modelo
+VERSAO_CODEX = 6   # 6: passos (explorar/agir); 5: fim e resultado do rollout; 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
 
 
 def _dia(ts, padrao):
@@ -51,6 +51,7 @@ def _texto_usuario(m):
 def analisar_claude(caminho):
     base_dia = datetime.fromtimestamp(os.path.getmtime(caminho)).strftime("%Y-%m-%d")
     recs, cwd, ids, perguntas = [], None, {}, {}
+    usos = {}                                       # id do tool_use -> 'explorar'/'agir' (o streaming repete a mensagem)
     ext = {"t_ini": None, "t_fim": None, "prompt": None, "resultado": None, "ctx": 0}
     with coletores._abrir(caminho, encoding="utf-8", errors="replace") as f:
         for linha in f:
@@ -95,6 +96,7 @@ def analisar_claude(caminho):
                     if x.get("type") != "tool_use":
                         continue
                     inp = x.get("input") or {}
+                    usos[x.get("id") or len(usos)] = _passos.classificar_claude(x.get("name"), inp)
                     if x.get("name") == "Skill" and inp.get("skill"):
                         recs.append(["skill", str(inp["skill"]), "ferramenta", dia, 0])
                     elif x.get("name") == "Read":
@@ -118,6 +120,7 @@ def analisar_claude(caminho):
                     perguntas[dia] = perguntas.get(dia, 0) + 1
     r = _consolidar(caminho, cwd, recs, perguntas)
     r["contexto"] = ext["ctx"]
+    r["passos"] = _passos.contar(usos.values())
     r["inicio"], r["fim"] = ext["t_ini"], ext["t_fim"]
     if r["subagente"]:      # texto só de executor: curto e sem segredo
         r["prompt1"] = next((ocultar(l.strip().lstrip("#").strip(), 300) for l in str(ext["prompt"] or "").splitlines() if l.strip()), "")
@@ -193,6 +196,7 @@ def analisar_codex(caminho):
     primeiro = ultimo = None
     ultimo_tc, modelo, inicio, cwd = None, None, None, None
     serie, titulo, originator = [], None, ""
+    classes = []
     fim_ts, ultima_msg = None, None
     with coletores._abrir(caminho, encoding="utf-8", errors="replace") as f:
         for n, linha in enumerate(f):
@@ -231,6 +235,17 @@ def analisar_codex(caminho):
                     if primeiro is None or v[1] != primeiro[1]:
                         primeiro = v          # janela nova: recomeça (vale só a última janela)
                     ultimo = v
+            if '"custom_tool_call"' in linha or '"function_call"' in linha:
+                try:
+                    pl = json.loads(linha).get("payload") or {}
+                except ValueError:
+                    pl = {}
+                if pl.get("type") == "custom_tool_call" and pl.get("name") == "exec":
+                    classes += _passos.classificar_codex(pl.get("input"))
+                elif pl.get("type") in ("custom_tool_call", "function_call"):
+                    c = _passos.classificar_codex_direto(pl.get("name"))
+                    if c:
+                        classes.append(c)
             if re.search(r'"type"\s*:\s*"token_count"', linha):
                 ultimo_tc = linha
     tok = {"i": 0, "o": 0, "cr": 0, "cw": 0}
@@ -257,7 +272,7 @@ def analisar_codex(caminho):
         fim_ep = ini_ep = None
     return {"v": VERSAO_CODEX, "titulo": titulo, "originator": originator, "serie": serie, "janela": primeiro[1] if primeiro else None, "p_ini": primeiro[0] if primeiro else None, "p_fim": ultimo[0] if ultimo else None,
             "sessao": os.path.basename(caminho)[:-6], "cwd": cwd or "", "projeto": os.path.basename((cwd or "").rstrip("/")), "modelo": modelo or "gpt-6-sol",
-            "dia": _dia(inicio, base_dia), "inicio": inicio, "inicio_ep": ini_ep, "fim_ep": fim_ep, "resultado": resultado, "pct": delta, "tokens": tok}
+            "dia": _dia(inicio, base_dia), "inicio": inicio, "inicio_ep": ini_ep, "fim_ep": fim_ep, "resultado": resultado, "pct": delta, "tokens": tok, "passos": _passos.contar(classes)}
 
 
 # ------------------------------------------------------------------ cache e varredura

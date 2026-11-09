@@ -11,7 +11,7 @@ from .segredos import ocultar
 
 ATIVO_S = 900          # sem escrita há mais de 15 min = não está mais rodando
 CAMPOS = ("titulo", "estado", "resultado", "iniciado", "concluido", "atualizado", "modelo", "nivel", "executor", "projeto",
-          "tokens_in", "tokens_out", "tokens_cache", "custo_brl", "sessao_mae")
+          "tokens_in", "tokens_out", "tokens_cache", "custo_brl", "sessao_mae", "passos", "passos_explorar", "passos_agir")
 
 
 def _meta(caminho):
@@ -51,6 +51,11 @@ def _nome_modelo(m):
     return m or "?"
 
 
+def _passos(d):
+    p = d.get("passos") or {}
+    return {"passos": p.get("t", 0), "passos_explorar": p.get("e", 0), "passos_agir": p.get("a", 0)}
+
+
 def tarefa_de_subagente(caminho, tab=None, agora=None):
     """Campos da tarefa de um subagente a partir do transcript (cacheado) e do .meta.json."""
     agora = agora or time.time()
@@ -85,7 +90,7 @@ def tarefa_de_subagente(caminho, tab=None, agora=None):
             "modelo": modelo, "nivel": coletores._nivel_modelo(modelo), "executor": "Claude %s (subagente)" % _nome_modelo(modelo),
             "projeto": d.get("projeto", ""), "tokens_in": sum(v["i"] + v["cw"] for v in tot.values()), "tokens_out": sum(v["o"] for v in tot.values()),
             "tokens_cache": sum(v["cr"] for v in tot.values()), "custo_brl": None if sem_preco and not brl else round(brl, 4),
-            "sessao_mae": os.path.basename(os.path.dirname(os.path.dirname(caminho))), "agente": "subagente:" + d["sessao"][-8:]}
+            "sessao_mae": os.path.basename(os.path.dirname(os.path.dirname(caminho))), "agente": "subagente:" + d["sessao"][-8:], **_passos(d)}
 
 
 def tarefa_de_codex(caminho, fatias, valor_semanal, agora=None):
@@ -103,7 +108,7 @@ def tarefa_de_codex(caminho, fatias, valor_semanal, agora=None):
             "executor": "Codex %s%s" % (d.get("modelo", ""), "" if d.get("originator") == "codex_exec" else " (app/CLI)"),
             "projeto": d.get("projeto", ""), "tokens_in": tk.get("i", 0) + tk.get("cw", 0), "tokens_out": tk.get("o", 0),
             "tokens_cache": tk.get("cr", 0), "custo_brl": round(pts / 100.0 * valor_semanal, 4), "sessao_mae": "",
-            "agente": "codex:" + d["sessao"][-8:], "_inicio": ini, "_pts": pts}
+            "agente": "codex:" + d["sessao"][-8:], "_inicio": ini, "_pts": pts, **_passos(d)}
 
 
 def sincronizar(dias=35, agora=None):
@@ -141,6 +146,8 @@ def sincronizar(dias=35, agora=None):
             with db.conectar() as con:
                 con.execute("UPDATE tarefas SET tokens_in=?, tokens_out=?, tokens_cache=?, custo_brl=? WHERE id=? AND tokens_in+tokens_out=0",
                             (t["tokens_in"], t["tokens_out"], t["tokens_cache"], t["custo_brl"], dono[1]))
+                con.execute("UPDATE tarefas SET passos=?, passos_explorar=?, passos_agir=? WHERE id=?",
+                            (t["passos"], t["passos_explorar"], t["passos_agir"], dono[1]))
             continue
         itens.append(t)
     novas = atualizadas = 0

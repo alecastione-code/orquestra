@@ -4,7 +4,7 @@ import os
 import re
 from datetime import datetime, timedelta
 
-from . import config, custo, custos, db, sellerturbo, transcritos
+from . import config, custo, custos, db, passos as _passos, sellerturbo, transcritos
 
 
 def _semanas(n=4, agora=None):
@@ -32,6 +32,30 @@ def _card(id_, titulo, meta, unidade, serie, melhor, limite=None, dica="", sem_d
         ruim = atual > ant if melhor == "menor" else atual < ant
     return {"id": id_, "titulo": titulo, "meta": meta, "unidade": unidade, "serie": serie, "atual": atual, "melhor_se": melhor,
             "estado": "sem dado" if atual is None else "ruim" if ruim else "ok", "dica": dica}
+
+
+def passos_executores(tarefas, sem, agora=None):
+    """Passos por tarefa dos executores: média semanal, exploração × ação, linha por executor (7 dias) e tarefas que procuraram demais."""
+    ts = [t for t in tarefas if t.get("auto") and (t.get("passos") or 0) > 0]
+    media, expl, agir = [], 0, 0
+    for s in sem:
+        da_sem = [t for t in ts if _dia(t["iniciado"]) in s["dias"]]
+        media.append(round(sum(t["passos"] for t in da_sem) / len(da_sem), 1) if da_sem else None)
+        expl, agir = sum(t["passos_explorar"] for t in da_sem), sum(t["passos_agir"] for t in da_sem)
+    ult = sem[-1]["dias"]
+    recentes = [t for t in ts if _dia(t["iniciado"]) in ult]
+    por = {}
+    for t in recentes:
+        g = por.setdefault(t["executor"] or "?", {"executor": t["executor"] or "?", "tarefas": 0, "passos": 0, "explorar": 0})
+        g["tarefas"] += 1
+        g["passos"] += t["passos"]
+        g["explorar"] += t["passos_explorar"]
+    por_executor = [{"executor": g["executor"], "tarefas": g["tarefas"], "media_passos": round(g["passos"] / g["tarefas"], 1),
+                     "pct_explorar": _passos.pct_explorar(g["passos"], g["explorar"])} for g in por.values()]
+    demais = [{"id": t["id"], "titulo": t["titulo"], "executor": t["executor"], "passos": t["passos"],
+               "pct_explorar": _passos.pct_explorar(t["passos"], t["passos_explorar"])}
+              for t in recentes if _passos.procurou_demais(t["passos"], t["passos_explorar"])]
+    return media, expl, agir, sorted(por_executor, key=lambda x: -x["media_passos"]), sorted(demais, key=lambda x: -x["passos"])
 
 
 def cartoes(agora=None):
@@ -94,6 +118,8 @@ def cartoes(agora=None):
     for s in sem:
         corr.append(sum(1 for m in arquivos if _dia(m) in s["dias"]))
 
+    p_media, p_expl, p_agir, p_exec, p_demais = passos_executores(tarefas, sem, agora)
+
     return [
         _card("tokens_pr", "Tokens do orquestrador por PR publicado", "cair semana a semana", "tokens/PR", tok_orq, "menor",
               dica="delegar mais, briefs melhores" + ("" if prs is not None else " · sem dado do GitHub"), sem_dado=prs is None),
@@ -102,7 +128,9 @@ def cartoes(agora=None):
         _card("perguntas", "Intervenções do dono perguntando estado", "0 por dia", "por semana", perg, "menor", 0, "vigias/avisos que faltaram"),
         _card("tempo_ar", "Tempo até o ar (abrir → conferido)", "cair", "min (mediana)", tempo, "menor", None, "fila, CI e conferência automáticos"),
         _card("correcoes", "Correções do dono viraram regra/memória", "cada uma vira regra", "memórias feedback/semana", corr, "maior", None, "auto-melhoria na hora"),
-    ], {"retrabalho_por_nivel": por_nivel, "semanas": [s["rotulo"] for s in sem], "prs_por_semana": prs_sem}
+        _card("passos", "Passos por tarefa (executores)", "cair · %d explorando / %d agindo" % (p_expl, p_agir), "passos/tarefa", p_media, "menor", None,
+              "brief com arquivo:linha corta a exploração"),
+    ], {"passos_por_executor": p_exec, "procurou_demais": p_demais, "retrabalho_por_nivel": por_nivel, "semanas": [s["rotulo"] for s in sem], "prs_por_semana": prs_sem}
 
 
 def resumo(agora=None):

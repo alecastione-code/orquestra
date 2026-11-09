@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS tarefas (
   modelo TEXT DEFAULT '', tipo TEXT DEFAULT '', quando_sobrar INTEGER NOT NULL DEFAULT 0,
   voltas INTEGER NOT NULL DEFAULT 0, entrega TEXT DEFAULT '', gate_falhou INTEGER NOT NULL DEFAULT 0,
   tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, cota_pts REAL NOT NULL DEFAULT 0,
-  ref TEXT DEFAULT '', sessao_mae TEXT DEFAULT '', auto INTEGER NOT NULL DEFAULT 0, custo_brl REAL, tokens_cache INTEGER NOT NULL DEFAULT 0);
+  ref TEXT DEFAULT '', sessao_mae TEXT DEFAULT '', auto INTEGER NOT NULL DEFAULT 0, custo_brl REAL, tokens_cache INTEGER NOT NULL DEFAULT 0,
+  passos INTEGER NOT NULL DEFAULT 0, passos_explorar INTEGER NOT NULL DEFAULT 0, passos_agir INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS mensagens (
   id INTEGER PRIMARY KEY AUTOINCREMENT, de TEXT NOT NULL, para TEXT NOT NULL, texto TEXT NOT NULL,
   lida INTEGER NOT NULL DEFAULT 0, criado REAL NOT NULL);
@@ -88,7 +89,9 @@ def _migrar(con):
             con.execute("ALTER TABLE cotas ADD COLUMN %s %s" % (nome, tipo))
     colt = [r[1] for r in con.execute("PRAGMA table_info(tarefas)")]
     for nome, tipo in (("ref", "TEXT DEFAULT ''"), ("sessao_mae", "TEXT DEFAULT ''"), ("auto", "INTEGER NOT NULL DEFAULT 0"),
-                       ("custo_brl", "REAL"), ("tokens_cache", "INTEGER NOT NULL DEFAULT 0")):
+                       ("custo_brl", "REAL"), ("tokens_cache", "INTEGER NOT NULL DEFAULT 0"),
+                       ("passos", "INTEGER NOT NULL DEFAULT 0"), ("passos_explorar", "INTEGER NOT NULL DEFAULT 0"),
+                       ("passos_agir", "INTEGER NOT NULL DEFAULT 0")):
         if nome not in colt:
             con.execute("ALTER TABLE tarefas ADD COLUMN %s %s" % (nome, tipo))
     con.execute("CREATE INDEX IF NOT EXISTS ix_tarefas_ref ON tarefas(ref)")

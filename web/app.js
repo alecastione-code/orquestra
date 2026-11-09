@@ -395,6 +395,13 @@ function telaMetricas() {
       h("div", { class: "av-topo" }, h("b", {}, c.titulo), h("span", { class: "est", style: "color:" + (c.estado === "ruim" ? "#ff5d5d" : c.estado === "ok" ? "#5fd39a" : "#a9aaa5") + ";border-color:currentColor" }, c.estado)),
       h("div", { class: "av-nums", style: "grid-template-columns:1fr 1fr" }, h("div", {}, h("b", { style: "font-size:28px" }, c.atual == null ? "—" : c.atual), h("span", {}, c.unidade + " · " + TEND(c.serie))), h("div", {}, h("b", {}, c.meta), h("span", {}, "meta"))),
       miniSerie(c), h("p", { class: "motivo" }, c.estado === "ruim" ? "Se piorar: " + c.dica : c.dica)))),
+    h("section", { class: "card", style: "margin-top:14px" }, h("h2", {}, "Passos por executor", h("em", {}, "esta semana · menos exploração = brief melhor")),
+      (d.passos_por_executor || []).length ? h("div", { class: "tok", style: "grid-template-columns:1fr auto auto auto" }, ["executor", "tarefas", "média de passos", "% explorando"].map((x) => h("span", {}, x)),
+        d.passos_por_executor.map((r) => [h("b", { style: "text-align:left" }, r.executor), h("b", {}, r.tarefas), h("b", {}, r.media_passos), h("b", {}, r.pct_explorar + "%")]))
+        : h("div", { class: "vazio" }, "Nenhuma tarefa de executor com passos medidos esta semana.")),
+    h("section", { class: "card", style: "margin-top:14px" }, h("h2", {}, "Tarefas que procuraram demais", h("em", {}, "> 40 passos ou > 70% explorando")),
+      (d.procurou_demais || []).length ? d.procurou_demais.map((t) => h("div", { class: "pj" }, h("span", {}, t.titulo), h("span", { class: "tempo" }, t.executor), h("b", {}, t.passos + " passos · " + t.pct_explorar + "% explorando")))
+        : h("div", { class: "vazio" }, "Nenhuma esta semana.")),
     h("section", { class: "card", style: "margin-top:14px" }, h("h2", {}, "Retrabalho por nível"), h("div", { class: "kpis" }, [1, 2, 3].map((n) => h("div", { class: "kpi" }, h("b", {}, d.retrabalho_por_nivel[n] == null ? "—" : d.retrabalho_por_nivel[n] + "%"), h("span", {}, "nível " + n + " (meta ≤ 15%)"))))));
 }
 
