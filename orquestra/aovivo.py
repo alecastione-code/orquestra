@@ -312,6 +312,11 @@ class Amostrador:
             vigia.verificar(rows, agora)
         except Exception:
             pass
+        try:
+            from . import gate
+            gate.verificar(rows, agora)
+        except Exception:
+            pass
         tarefas = db.tarefas()
         pegas = [t for t in tarefas if t["estado"] in ("pega", "nova") and t["agente"] and not t.get("auto")]
         pulsos = {p["agente"]: p for p in db.pulsos_recentes(900)}

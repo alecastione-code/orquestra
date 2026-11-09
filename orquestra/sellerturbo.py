@@ -62,7 +62,7 @@ def resumir_prs(prs):
         if g == "falhou" and not gate_de_verdade(falhos, {r.get("name") for r in p.get("labels") or []}):
             g = "fora da vez"
         saida.append({"numero": p["number"], "titulo": p.get("title", ""), "ramo": ramo, "rascunho": p.get("isDraft", False),
-                      "gate": g, "falhos": falhos, "atualizado": p.get("updatedAt"), "url": p.get("url")})
+                      "gate": g, "falhos": falhos, "vez": "fila:vez" in {r.get("name") for r in p.get("labels") or []}, "atualizado": p.get("updatedAt"), "url": p.get("url")})
     return sorted(saida, key=lambda x: x["numero"], reverse=True)
 
 

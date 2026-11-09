@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest import mock
 
-from orquestra import aovivo, db, sellerturbo, timeline, vigia
+from orquestra import aovivo, db, gate, sellerturbo, timeline, vigia
 from tests.base import Base
 
 PR_OK = {"number": 1, "title": "ok", "headRefName": "qa/t1", "isDraft": False, "url": "u",
@@ -98,3 +98,37 @@ class TestLinhaDoTempo(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGateCI(Base):
+    """09/11: o gate do CI (suíte em 2 metades nos actions-runner locais) aparece no Ao vivo com o PR da vez."""
+    CMD = ("/Users/x/actions-runner-seller-turbo-2/_work.noindex/_tool/node/24/bin/node --test --test-concurrency=1 "
+           "--test-shard=1/2 tests/operations/vigia-faturamento-servidor.test.js")
+
+    def rows(self, *linhas):
+        return aovivo.parse_ps("".join("  %d 1 60.0 1000 12:00 S  %s\n" % (pid, cmd) for pid, cmd in linhas))
+
+    def test_metade_da_suite_vira_card_com_pr_maquina_e_tentativa(self):
+        self.escreve("logs/fila-unica.out", "14:20 #318 REVISAR (backend)\n14:47 #318 gate falhou, rerun\n")
+        self.assertEqual(gate.verificar(self.rows((960, self.CMD))), 1)
+        t = db.tarefas("pega")[0]
+        self.assertEqual((t["titulo"], t["projeto"], t["nivel"], t["pid"]), ("Gate #318 · testes 1/2 · máquina 2 · 2ª tentativa", "gate", 0, 960))
+        self.assertEqual(vigia.verificar(self.rows((960, self.CMD))), 0, "o teste com nome do vigia não vira rodada do vigia")
+        gate.verificar(self.rows((960, self.CMD)))
+        self.assertEqual(len(db.tarefas("pega")), 1, "não duplica enquanto roda")
+        gate.verificar(self.rows())
+        self.assertEqual(db.tarefas("pega"), [])
+        self.assertIn("terminaram", db.tarefas("feita")[0]["resultado"])
+
+    def test_pr_da_vez_vem_do_retrato_e_runner_sem_numero_e_maquina_1(self):
+        sellerturbo._cache.update(dados={"prs": [{"numero": 319, "gate": "pendente", "vez": True}, {"numero": 315, "gate": "pendente", "vez": False}]})
+        try:
+            gate.verificar(self.rows((961, self.CMD.replace("seller-turbo-2", "seller-turbo").replace("1/2", "2/2"))))
+            self.assertEqual(db.tarefas("pega")[0]["titulo"], "Gate #319 · testes 2/2 · máquina 1")
+        finally:
+            sellerturbo._cache.update(dados=None)
+
+    def test_vez_no_resumo_dos_prs(self):
+        pr = dict(PR_RODANDO, labels=[{"name": "fila:vez"}])
+        self.assertTrue(sellerturbo.resumir_prs([pr])[0]["vez"])
+        self.assertFalse(sellerturbo.resumir_prs([PR_RODANDO])[0]["vez"])
