@@ -462,10 +462,10 @@ function telaHierarquia() {
       cartao(r.ativos, r.ativos === 1 ? "ativo agora" : "ativos agora"), cartao(r.hoje, "tarefas hoje"),
       cartao(r.pct_abaixo_n3 == null ? "—" : r.pct_abaixo_n3 + "%", "feito abaixo do N3", "meta")),
     h("div", { class: "pir-grade" },
-      h("div", { class: "pir-seta" }, h("span", {}, "mais capaz e caro ↑"), h("span", {}, "mais barato ↓")),
+      h("div", { class: "pir-esq" }, l ? h("aside", { class: "pir-lat" }, h("b", {}, "Navegador"), h("span", {}, semMarca(l.executor)), h("p", {}, l.para_que)) : null,
+        h("div", { class: "pir-seta" }, h("span", {}, "mais capaz e caro ↑"), h("span", {}, "mais barato ↓"))),
       h("div", { class: "pir" }, [...d.niveis].sort((a, b) => b.nivel - a.nivel).map(camada)),
-      h("div", { class: "pir-lado" }, painelHI(d),
-        l ? h("aside", { class: "pir-lat" }, h("b", {}, "Navegador"), h("span", {}, semMarca(l.executor)), h("p", {}, l.para_que)) : null)),
+      painelHI(d)),
     h("section", { class: "card pir-feed" }, h("h2", {}, "Agora", h("em", {}, "ao vivo")),
       d.feed.length ? h("div", { class: "pir-fl" }, [...d.feed].reverse().map((e) => h("div", { class: "pir-fi" + (e.nivel != null ? " n" + e.nivel : "") },
         h("time", {}, new Date(e.quando * 1000).toLocaleTimeString("pt-BR")), h("span", { class: "tag " + (e.nivel != null ? "n" + e.nivel : "n0") }, e.nivel != null ? "N" + e.nivel : "sistema"), h("p", {}, e.texto))))
