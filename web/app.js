@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
 const NIVEL = ["N0 script", "N1 leitura", "N2 código", "N3 decisão"];
-let aba = "visao", cacheAV = null, cacheDia = null, cacheML = null, cacheCU = null, cacheMT = null, periodoCU = "semana", porCU = "modelo", cacheST = null, V = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
+let aba = "visao", cacheAV = null, cacheDia = null, cacheML = null, cacheCU = null, cacheMT = null, periodoCU = "semana", porCU = "modelo", cacheST = null, V = null, cacheHI = null, cacheSkills = [], cacheTar = [], cacheMsg = [], cachePrj = [];
 let digitando = false, recResp = null, filtroSkill = "", abaDesenhada = null;
 
 // Handlers ficam em e._h[tipo] e um único listener delega: o patch troca o handler sem recriar o elemento.
@@ -398,8 +398,26 @@ function telaMetricas() {
     h("section", { class: "card", style: "margin-top:14px" }, h("h2", {}, "Retrabalho por nível"), h("div", { class: "kpis" }, [1, 2, 3].map((n) => h("div", { class: "kpi" }, h("b", {}, d.retrabalho_por_nivel[n] == null ? "—" : d.retrabalho_por_nivel[n] + "%"), h("span", {}, "nível " + n + " (meta ≤ 15%)"))))));
 }
 
+// Pirâmide: N3 no topo (faixa estreita), N0 na base (larga). A regra vem de /api/hierarquia, que lê a skill orquestrar.
+function telaHierarquia() {
+  const d = cacheHI; if (!d) return h("div", { class: "vazio" }, "Carregando…");
+  if (d.erro) return h("div", { class: "alerta" }, d.erro);
+  const faixa = (n) => h("div", { class: "pir-f n" + n.nivel, style: "--larg:" + (46 + (3 - n.nivel) * 18) + "%" },
+    h("div", { class: "pir-t" }, h("b", {}, NIVEL[n.nivel]), h("span", {}, n.executor)),
+    h("p", {}, h("strong", {}, "Para quê: "), n.para_que), h("p", {}, h("strong", {}, "Nunca para: "), n.nunca_para),
+    h("div", { class: "pir-n" }, h("b", {}, n.ativos + " agora · " + n.concluidas_hoje + " hoje")),
+    n.titulos.length ? h("ul", {}, n.titulos.map((t) => h("li", {}, t))) : null);
+  const l = d.lateral;
+  return h("div", {}, h("div", { class: "pir-grade" },
+    h("div", { class: "pir-seta" }, h("span", {}, "mais capaz e mais caro ↑"), h("span", {}, "mais barato ↓")),
+    h("div", { class: "pir" }, [...d.niveis].sort((a, b) => b.nivel - a.nivel).map(faixa)),
+    l ? h("aside", { class: "pir-lat" }, h("b", {}, "Navegador"), h("span", {}, l.executor), h("p", {}, h("strong", {}, "Para quê: "), l.para_que), h("p", {}, h("strong", {}, "Nunca para: "), l.nunca_para)) : null),
+    h("section", { class: "card", style: "margin-top:14px" }, h("h2", {}, "Subir e descer de nível"), h("p", {}, d.subir_descer),
+      h("p", { class: "vazio" }, "Regra lida de " + d.fonte)));
+}
+
 // ---------- ciclo
-const TELAS = { custos: telaCustos, metricas: telaMetricas, melhorias: telaMelhorias, dia: telaDia, seller: telaSeller, visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
+const TELAS = { hierarquia: telaHierarquia, custos: telaCustos, metricas: telaMetricas, melhorias: telaMelhorias, dia: telaDia, seller: telaSeller, visao: telaVisao, aovivo: telaAoVivo, tarefas: telaTarefas, conversa: telaConversa, projetos: telaProjetos, skills: telaSkills };
 // Redesenho incremental: compara a árvore nova com a viva e só toca no que mudou (nada mudou → zero mutações no DOM).
 // Mantém rolagem, foco, texto digitado e animações já tocadas; troca por completo só ao mudar de aba.
 function mesmoTipo(a, b) { return a.nodeType === b.nodeType && (a.nodeType !== 1 || (a.tagName === b.tagName && a.namespaceURI === b.namespaceURI)); }
@@ -445,6 +463,7 @@ async function carregar() {
     if (aba === "tarefas") cacheTar = await api("/api/tarefas");
     if (aba === "conversa") cacheMsg = await api("/api/mensagens?limite=100");
     if (aba === "projetos") cachePrj = await api("/api/projetos");
+    if (aba === "hierarquia") cacheHI = await api("/api/hierarquia").catch((e) => ({ erro: e.message }));
     if (aba === "skills") cacheSkills = await api("/api/skills");
     desenhar();
   } catch (e) { console.error("falha ao atualizar o painel:", e); $("#pulso").classList.add("off"); $("#pulso span").textContent = "sem conexão com o servidor"; }

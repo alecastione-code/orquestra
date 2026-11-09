@@ -49,7 +49,7 @@ class TestPainelNaoPisca(Base):
         db_.cota_registrar("claude-5h", 12.0, __import__("time").time() + 3 * 3600, "teste")
         res = self.rodar()
         self.assertEqual({a: n for a, n in res["mutacoes"].items() if n}, {}, "mutações no DOM com dados iguais: %s" % res["mutacoes"])
-        self.assertEqual(len(res["mutacoes"]), 7)
+        self.assertEqual(len(res["mutacoes"]), 8)
 
     def test_faixas_novas_com_dados_nao_tocam_no_dom(self):
         """Resumo do dia, Esperando você, contexto e tarefas automáticas aparecem com dados e continuam estáveis na coleta seguinte."""

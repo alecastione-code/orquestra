@@ -2,7 +2,7 @@
 <html lang="pt-BR"><head><meta charset="utf-8"><link rel="stylesheet" href="/app.css"></head>
 <body>
 <div class="app"><header class="topo"><div class="marca"><div><b>Orquestra</b><small id="sub"></small></div></div>
-<nav id="abas"><button data-aba="visao" class="on">Visão</button><button data-aba="aovivo">Ao vivo</button><button data-aba="tarefas">Tarefas</button>
+<nav id="abas"><button data-aba="visao" class="on">Visão</button><button data-aba="aovivo">Ao vivo</button><button data-aba="hierarquia">Hierarquia</button><button data-aba="tarefas">Tarefas</button>
 <button data-aba="custos">Custos</button><button data-aba="metricas">Métricas</button><button data-aba="melhorias">Melhorias</button><button data-aba="skills">Skills</button></nav>
 <div class="pulso" id="pulso"><i></i><span>—</span></div></header><main id="main"></main></div>
 <div class="modal" id="modal" hidden><div class="caixa"><h3 id="m-t"></h3><p id="m-p"></p><div class="acoes"><button id="m-n">n</button><button id="m-s">s</button></div></div></div>
@@ -33,7 +33,7 @@ window.__anim = 0; document.addEventListener("animationstart", () => window.__an
     }
     document.body.setAttribute("data-res", JSON.stringify(res)); return;
   }
-  for (const a of ["visao", "aovivo", "tarefas", "custos", "metricas", "melhorias", "skills"]) {
+  for (const a of ["visao", "aovivo", "hierarquia", "tarefas", "custos", "metricas", "melhorias", "skills"]) {
     document.querySelector('#abas [data-aba="' + a + '"]').click(); await carregar(); await assentar();   // espera a 1ª renderização terminar de verdade
     window.__anim = 0; let n = 0;
     const mo = new MutationObserver((m) => { n += m.length; }); mo.observe(main, { subtree: true, childList: true, attributes: true, characterData: true });

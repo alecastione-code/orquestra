@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, acoes, autopiloto, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, executores, painel, trabalhos, orcamento, coletores, config, db, skills
+from . import __version__, acoes, autopiloto, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, sellerturbo, timeline, vigia, aovivo, cerebro, custo, desperdicio, executores, hierarquia, painel, trabalhos, orcamento, coletores, config, db, skills
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -118,6 +118,11 @@ def api_get(caminho, q):
             t["custo"] = custo.resumo(t, tab)
             t["espera"] = orcamento.em_espera(t, cs)
         return ts
+    if caminho == "/api/hierarquia":
+        try:
+            return hierarquia.retrato()
+        except hierarquia.RegraNaoEncontrada as e:
+            raise Erro(404, str(e))
     if caminho == "/api/seller-turbo":
         return sellerturbo.retrato()
     if caminho == "/api/vigia":
