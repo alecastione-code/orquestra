@@ -38,7 +38,8 @@ def verificar(rows, agora=None):
     for r in rows:
         m = ALVO.search(r["cmd"])
         if m and "grep" not in r["cmd"]:
-            vivos[r["pid"]] = (m.group(1) or "1", m.group(2), m.group(3))
+            vivos[r["pid"]] = (m.group(1) or "1", m.group(2), m.group(3), r.get("ppid"))
+    vivos = {pid: v[:3] for pid, v in vivos.items() if v[3] not in vivos}  # o node --test abre filhos com a mesma linha: 1 card por metade
     abertas = [t for t in db.tarefas("pega") if t["projeto"] == "gate"]
     novos = sorted(set(vivos) - {t["pid"] for t in abertas})
     numero = pr_da_vez() if novos else None

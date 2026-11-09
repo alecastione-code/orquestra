@@ -128,6 +128,11 @@ class TestGateCI(Base):
         finally:
             sellerturbo._cache.update(dados=None)
 
+    def test_filho_com_a_mesma_linha_nao_duplica_o_card(self):
+        txt = "  970 1 60.0 1000 12:00 S  %s\n  971 970 50.0 900 11:00 S  %s --heap-prof\n" % (self.CMD, self.CMD)
+        self.assertEqual(gate.verificar(aovivo.parse_ps(txt)), 1)
+        self.assertEqual([t["pid"] for t in db.tarefas("pega")], [970])
+
     def test_vez_no_resumo_dos_prs(self):
         pr = dict(PR_RODANDO, labels=[{"name": "fila:vez"}])
         self.assertTrue(sellerturbo.resumir_prs([pr])[0]["vez"])
