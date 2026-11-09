@@ -70,30 +70,78 @@ def regra(ttl=5):
 FEED_TIPOS = ("tarefa", "gate", "pausa", "lancar", "acao", "alerta", "desperdicio", "fila", "vigia")
 
 
-def retrato():
+def ativos(ag=None):
+    """Quem está ativo agora, numa lista só: os agentes do cabeçalho (servidor.agentes: sessões, subagentes, Codex, pulsos)
+    mais o que só o Ao vivo enxerga (scripts, gates, tarefas pegas). Cabeçalho e pirâmide usam esta mesma conta."""
+    # finalizados ficam retidos no Ao vivo, mas não são "agora"
+    av = {i["id"]: i for i in aovivo.fotografia()["itens"] if i.get("vivo")}
+    out = []
+    for a in ag or []:
+        if a["vivo"]:
+            i = av.pop(a["id"], {})
+            out.append({"id": a["id"], "nivel": a["nivel"], "titulo": a.get("tarefa") or a["nome"], "etapa": i.get("etapa") or i.get("etapa_agente") or "",
+                        "cpu": i.get("cpu"), "tempo_s": i.get("tempo_s"), "estado": i.get("estado") or "ativa"})
+    out += [{"id": i["id"], "nivel": i["nivel"], "titulo": i["titulo"] or i["nome"], "etapa": i["etapa"] or i["etapa_agente"] or "",
+             "cpu": i["cpu"], "tempo_s": i["tempo_s"], "estado": i["estado"]} for i in av.values()]
+    return out
+
+
+def retrato(ag=None):
     """A regra + o que acontece agora em cada nível (agentes ativos do Ao vivo, concluídas hoje) + feed das últimas ações."""
     r = regra()
-    itens = [i for i in aovivo.fotografia()["itens"] if i.get("vivo")]   # finalizados ficam retidos no Ao vivo, mas não são "agora"
+    itens = ativos(ag)
     t = time.localtime()
     zero = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
     todas = db.tarefas()
     feitas = [x for x in todas if x["estado"] in ("feita", "aguardando") and (x["concluido"] or 0) >= zero]
     for n in r["niveis"]:
-        ativos = [i for i in itens if i["nivel"] == n["nivel"]]
-        n["ativos"] = len(ativos)
-        n["titulos"] = [i["titulo"] or i["nome"] for i in ativos][:5]
-        n["agentes"] = [{"id": i["id"], "titulo": i["titulo"] or i["nome"], "etapa": i["etapa"] or i["etapa_agente"] or "",
-                         "cpu": i["cpu"], "tempo_s": i["tempo_s"], "estado": i["estado"]} for i in ativos][:8]
+        daqui = [i for i in itens if i["nivel"] == n["nivel"]]
+        n["ativos"] = len(daqui)
+        n["titulos"] = [i["titulo"] for i in daqui][:5]
+        n["agentes"] = daqui[:8]
         n["concluidas_hoje"] = sum(1 for x in feitas if x["nivel"] == n["nivel"])
     total = sum(n["concluidas_hoje"] for n in r["niveis"])
     barato = sum(n["concluidas_hoje"] for n in r["niveis"] if n["nivel"] < 3)
     r["resumo"] = {"ativos": sum(n["ativos"] for n in r["niveis"]), "hoje": total,
                    "pct_abaixo_n3": round(100 * barato / total) if total else None}
-    nivel_de = {x["id"]: x["nivel"] for x in todas}
-    r["feed"] = []
-    for e in db.eventos(80):
-        if e["tipo"] in FEED_TIPOS and len(r["feed"]) < 8:
-            m = re.search(r"#(\d+)", e["texto"] or "")
-            r["feed"].append({"id": e["id"], "quando": e["quando"], "tipo": e["tipo"], "texto": (e["texto"] or "")[:140],
-                              "nivel": nivel_de.get(int(m[1])) if m else None})
+    por_id = {x["id"]: x for x in todas}
+    r["feed"], vistas = [], set()
+    for e in db.eventos(150):
+        if e["tipo"] not in FEED_TIPOS or len(r["feed"]) >= 8:
+            continue
+        m = re.search(r"#(\d+)", e["texto"] or "")
+        t = por_id.get(int(m[1])) if m else None
+        f = frase(e, t)
+        if f and f not in vistas:
+            vistas.add(f)
+            r["feed"].append({"id": e["id"], "quando": e["quando"], "tipo": e["tipo"], "texto": f[:140], "nivel": t["nivel"] if t else None})
     return r
+
+
+_VERBO = {"pega": "Começou", "feita": "Terminou", "aguardando": "Entregou para revisão"}
+
+
+def frase(e, t):
+    """Evento cru do quadro -> frase com verbo e título da tarefa. None = não diz nada ao dono."""
+    tx, tipo = e["texto"] or "", e["tipo"]
+    tit = t["titulo"] if t else ""
+    m = re.match(r"#\d+ → (\w+)", tx)
+    if tipo == "tarefa" and m:
+        est = m[1]
+        if est == "bloqueada":
+            return "Travou: %s — %s" % ((t["resultado"] or "").replace("BLOQUEADA: ", "").strip()[:80] or "sem motivo", tit)
+        return "%s: %s" % (_VERBO[est], tit) if est in _VERBO and tit else None
+    if tipo == "tarefa" and " revisada por " in tx:
+        return "Revisada pelo orquestrador: %s" % tit if tit else None
+    if tipo == "tarefa" and "voltou da revisão" in tx:
+        return "Voltou para corrigir: %s — %s" % (tit, tx.split(": ", 1)[-1])
+    if tipo == "tarefa":
+        return "Nova tarefa: %s" % (tx.split(" ", 2)[-1]) if tx.startswith("nova #") else None
+    if tipo == "gate" and tit:
+        return "Gate %s: %s" % ("FALHOU" if "FALHOU" in tx else "passou", tit)
+    if tipo == "vigia":
+        v = re.match(r"rodada #\d+: (.+?) em \d+s", tx)
+        return "Rodada do vigia terminou — %s" % v[1] if v else None
+    if tipo == "pausa" and tit:
+        return ("Retomou: %s" % tit) if "retomada" in tx else "Pausou: %s — %s" % (tit, tx.split(": ", 1)[-1])
+    return tx or None

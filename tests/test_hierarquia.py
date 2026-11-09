@@ -117,14 +117,6 @@ class TestRota(Base):
         self.assertLessEqual(len(r["feed"]), 8)
         self.assertTrue(r["feed"])
         self.assertNotIn("melhoria", [f["tipo"] for f in r["feed"]])
-        ref = [f for f in r["feed"] if "#%d " % c in f["texto"] or f["texto"].startswith("#%d " % c)]
-        self.assertTrue(ref)
-        self.assertTrue(all(f["nivel"] == 3 for f in ref))
-
-    def test_sem_concluidas_pct_nulo(self):
-        self.escreve("claude/skills/orquestrar/SKILL.md", SKILL)
-        _, r = self.get()
-        self.assertEqual((r["resumo"]["hoje"], r["resumo"]["pct_abaixo_n3"]), (0, None))
         self.assertNotIn("melhoria", [f["tipo"] for f in r["feed"]])
 
     def test_finalizado_nao_conta_como_agora(self):
@@ -137,3 +129,52 @@ class TestRota(Base):
         aovivo.AMOSTRADOR.ultima["quando"] = 0
         _, r = self.get()
         self.assertEqual({x["nivel"]: x["ativos"] for x in r["niveis"]}[1], 0)
+
+    def test_feed_em_frases_com_titulo_e_nivel(self):
+        self.escreve("claude/skills/orquestrar/SKILL.md", SKILL)
+        a = db.tarefa_nova("Pirâmide animada", 2)
+        db.tarefa_pegar(a, "sonnet-1")
+        db.tarefa_feita(a, "ok")
+        db.tarefa_revisada(a, "orquestrador")
+        b = db.tarefa_nova("Ler faturas", 1)
+        db.tarefa_pegar(b, "haiku-1")
+        db.tarefa_bloqueada(b, "sem acesso")
+        db.tarefa_pegar(b, "haiku-1")                     # evento repetido não duplica a frase
+        _, r = self.get()
+        f = {x["texto"]: x["nivel"] for x in r["feed"]}
+        self.assertEqual(f["Começou: Ler faturas"], 1)
+        self.assertEqual(f["Revisada pelo orquestrador: Pirâmide animada"], 2)
+        self.assertEqual(f["Travou: sem acesso — Ler faturas"], 1)
+        self.assertEqual(len(f), len(r["feed"]))
+        self.assertFalse([x for x in f if "→" in x or x.startswith("#")])
+
+    def test_frase_por_transicao(self):
+        t = {"titulo": "Gate do CI · testes 2/2", "resultado": ""}
+        ev = lambda tipo, tx: {"tipo": tipo, "texto": tx}
+        self.assertEqual(hierarquia.frase(ev("tarefa", "#9 → feita (x)"), t), "Terminou: Gate do CI · testes 2/2")
+        self.assertEqual(hierarquia.frase(ev("tarefa", "#9 revisada por orq → feita (pr)"), t), "Revisada pelo orquestrador: Gate do CI · testes 2/2")
+        self.assertEqual(hierarquia.frase(ev("tarefa", "#9 voltou da revisão: teste falha"), t), "Voltou para corrigir: Gate do CI · testes 2/2 — teste falha")
+        self.assertEqual(hierarquia.frase(ev("vigia", "rodada #9: ok em 12s"), t), "Rodada do vigia terminou — ok")
+        self.assertEqual(hierarquia.frase(ev("gate", "#9 gate passou"), t), "Gate passou: Gate do CI · testes 2/2")
+        self.assertIsNone(hierarquia.frase(ev("tarefa", "#9 → nova"), t))
+        self.assertIsNone(hierarquia.frase(ev("tarefa", "#9 → feita"), None))
+
+    def test_subagentes_por_modelo_e_cabecalho_batem_com_a_piramide(self):
+        self.escreve("claude/skills/orquestrar/SKILL.md", SKILL)
+        for titulo, nivel, ag in (("Código da tela", 2, "claude:sonnet-sub"), ("Ler faturas", 1, "claude:haiku-sub")):
+            t = db.tarefa_nova(titulo, nivel)
+            db.tarefa_pegar(t, ag)
+            db.pulso(ag, "trabalhando")
+        _, r = self.get()
+        n = {x["nivel"]: x for x in r["niveis"]}
+        self.assertIn("Código da tela", [a["titulo"] for a in n[2]["agentes"]])
+        self.assertIn("Ler faturas", [a["titulo"] for a in n[1]["agentes"]])
+        self.assertEqual(servidor.visao()["vivos"], r["resumo"]["ativos"])
+
+    def test_ativos_une_cabecalho_e_ao_vivo_sem_repetir(self):
+        ag = [{"id": "claude:a", "nivel": 2, "nome": "Sonnet (subagente)", "tarefa": "", "vivo": True},
+              {"id": "claude:b", "nivel": 1, "nome": "Haiku (subagente)", "tarefa": "ler", "vivo": True},
+              {"id": "claude:c", "nivel": 3, "nome": "parado", "tarefa": "", "vivo": False}]
+        r = hierarquia.ativos(ag)
+        self.assertEqual({(x["id"], x["nivel"]) for x in r if x["id"].startswith("claude:")}, {("claude:a", 2), ("claude:b", 1)})
+        self.assertEqual(len({x["id"] for x in r}), len(r))

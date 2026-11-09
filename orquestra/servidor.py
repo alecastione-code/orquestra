@@ -90,7 +90,7 @@ def visao():
     alertas = cotas_mod.alertas(cs, len(ret.get("codex_processos", [])))   # uma faixa por IA, só risco real de estouro
     itens_av = aovivo.fotografia()["itens"]
     st = trabalhos.ultimo()
-    return {"codex": cartao_codex(ret, cs), "agentes": ag, "vivos": sum(1 for a in ag if a["vivo"]), "cotas": cs, "alertas": alertas,
+    return {"codex": cartao_codex(ret, cs), "agentes": ag, "vivos": len(hierarquia.ativos(ag)), "cotas": cs, "alertas": alertas,
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
@@ -120,7 +120,7 @@ def api_get(caminho, q):
         return ts
     if caminho == "/api/hierarquia":
         try:
-            return hierarquia.retrato()
+            return hierarquia.retrato(agentes())
         except hierarquia.RegraNaoEncontrada as e:
             raise Erro(404, str(e))
     if caminho == "/api/seller-turbo":
