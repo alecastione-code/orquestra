@@ -350,6 +350,11 @@ def varrer(agora=None, fixadas=()):
     passou = {p["sessao"]: p["nova_titulo"] for p in passagens(agora, todas) if p["estado"] == "passou" and p["nova_turnos"] >= 1}   # a nova já respondeu 1 turno
     filhas = {(f.get("spawnedFrom") or {}).get("sessionId"): f.get("title") or f["sessionId"]
               for f in todas if not f.get("isArchived") and not f.get("lineageDetached")}
+    from . import aovivo
+    try:
+        em_fundo = aovivo.segundo_plano(aovivo.parse_ps(aovivo.ps_texto()))
+    except Exception:
+        em_fundo = {}
     out = []
     with db.conectar() as con:
         for d in todas:
@@ -358,7 +363,7 @@ def varrer(agora=None, fixadas=()):
             cli = d["cliSessionId"]
             arq = _transcript(cli)
             ult = os.path.getmtime(arq) if arq else (int(d.get("lastActivityAt") or 0) / 1000.0)
-            rodando = agora - ult < RODANDO_S or _turno_aberto(d, agora)
+            rodando = agora - ult < RODANDO_S or _turno_aberto(d, agora) or cli in em_fundo   # subagente em segundo plano vivo = rodando
             achado = pr_da_sessao(cli, d.get("title") or "")
             repo_pr, n = achado if achado else (None, None)
             pr = None

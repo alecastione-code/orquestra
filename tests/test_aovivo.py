@@ -233,3 +233,44 @@ class TestTurnoConcluidoNaoEsperaODono(Base):
         r = aovivo.Amostrador().amostrar("", sessoes=sessoes, buscar_energia=False)
         est = {i["id_completo"]: i["estado"] for i in r["itens"] if i.get("id_completo")}
         self.assertEqual(est, {"aaaaaaaa-feito": "terminou", "bbbbbbbb-pergunta": "esperando_dono"})
+
+
+class TestSegundoPlanoVivo(Base):
+    """Executor de briefs terminou o turno mas deixou subagente rodando (09/11): é Ativa e nunca arquivável."""
+    CLI = "cccccccc-executor"
+    PS = "  900     1  0.0 90000  01:00:00 S    claude\n  901   900 80.0 90000  00:30:00 S    node subagente\n"
+
+    def _monta(self):
+        from orquestra import trabalhos
+        self.escreve("claude/sessions/900.json", json.dumps({"sessionId": self.CLI, "pid": 900}))
+        linha = json.dumps({"message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Disparei."}]}})
+        arq = self.escreve("claude/projects/p/%s.jsonl" % self.CLI, linha + "\n")
+        os.utime(arq, (time.time() - 3600,) * 2)
+        self.escreve("app/a/b/local_cccccc.json", json.dumps({
+            "sessionId": "local_cccccc", "cliSessionId": self.CLI, "title": "Executor de briefs", "isArchived": False,
+            "postTurnSummary": {"status_category": "completed", "needs_action": ""}}))
+        antigos = (trabalhos.pr_info, trabalhos.deploys)
+        trabalhos.pr_info, trabalhos.deploys = (lambda *a, **k: None), (lambda *a, **k: [])
+        self.addCleanup(lambda: (setattr(trabalhos, "pr_info", antigos[0]), setattr(trabalhos, "deploys", antigos[1])))
+        return {"id": "cccccccc", "titulo": "Executor de briefs", "projeto": "p", "arquivo": arq, "id_completo": self.CLI, "modelo": "m", "nivel": 1}
+
+    def test_turno_encerrado_com_filho_vivo_e_ativa_e_nao_arquivavel(self):
+        from orquestra import trabalhos
+        s = self._monta()
+        os.environ["ORQUESTRA_PS"] = self.PS
+        it = next(i for i in aovivo.Amostrador().amostrar(self.PS, sessoes=[s], buscar_energia=False)["itens"] if i.get("id_completo") == self.CLI)
+        self.assertEqual(it["estado"], "ativa")
+        self.assertIn("segundo plano", it["motivo"])
+        (t,) = [t for t in trabalhos.status()["trabalhos"] if t["cli"] == self.CLI]
+        self.assertEqual(t["estado"], "rodando")
+        self.assertFalse(t["arquivar"])
+
+    def test_sem_filho_vivo_continua_terminou_e_arquivavel(self):
+        from orquestra import trabalhos
+        s = self._monta()
+        ps = "  900     1  0.0 90000  01:00:00 S    claude\n"
+        os.environ["ORQUESTRA_PS"] = ps
+        it = next(i for i in aovivo.Amostrador().amostrar(ps, sessoes=[s], buscar_energia=False)["itens"] if i.get("id_completo") == self.CLI)
+        self.assertEqual(it["estado"], "terminou")
+        (t,) = [t for t in trabalhos.status()["trabalhos"] if t["cli"] == self.CLI]
+        self.assertEqual(t["estado"], "terminado")

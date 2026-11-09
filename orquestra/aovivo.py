@@ -66,6 +66,23 @@ def pids_claude():
     return mapa
 
 
+SEGUNDO_PLANO_CPU = 5.0     # CPU somada dos descendentes da sessão acima disso = subagente/tarefa em segundo plano vivo
+
+
+def ps_texto():
+    return os.environ["ORQUESTRA_PS"] if "ORQUESTRA_PS" in os.environ else ps_arvore()
+
+
+def segundo_plano(rows):
+    """{sessionId: cpu} das sessões Claude cujos filhos (subagente, Bash em segundo plano) estão trabalhando, mesmo com o turno encerrado."""
+    vivos = {}
+    for cli, pid in pids_claude().items():
+        cpu = sum(r["cpu"] for r in arvore(rows, pid) if r["pid"] != pid)
+        if cpu >= SEGUNDO_PLANO_CPU:
+            vivos[cli] = round(cpu, 1)
+    return vivos
+
+
 def energia_top(pids=None, timeout=12):
     """Impacto de energia do macOS por PID via `top` (sem sudo). Devolve {pid: power} ou None."""
     if os.environ.get("ORQUESTRA_SEM_TOP"):
@@ -295,6 +312,7 @@ class Amostrador:
         fora = _fora_do_quadro(apps)
         pid_de = pids_claude()
         vivos_ps = {r["pid"] for r in rows}
+        em_fundo = segundo_plano(rows)
         for s in (sessoes if sessoes is not None else coletores.retrato().get("claude_sessoes", [])):
             arq = s.get("arquivo")
             if not arq or not os.path.exists(arq) or s.get("id_completo") in fora:
@@ -315,6 +333,8 @@ class Amostrador:
             estado, motivo = classificar(True, None, idade, "S", "", e["aguardando_dono"], None, pend)
             if concluiu:
                 estado, motivo = "terminou", "turno concluído, nada pendente para o dono"
+            if s.get("id_completo") in em_fundo and estado in ("terminou", "quieta", "esperando_dono"):
+                estado, motivo = "ativa", "trabalhando em segundo plano (subagente/tarefa, CPU %.1f%%)" % em_fundo[s["id_completo"]]
             if estado == "quieta" and pend and idade <= TRAVADA_LOG:
                 motivo = "ferramenta rodando há %s (dentro dos 10 min)" % _dur(idade)
             tarefa = next((t for t in pegas if t["agente"] in (s["projeto"], s["id"], "claude:" + s["id"])), None)
