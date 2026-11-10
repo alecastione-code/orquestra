@@ -26,7 +26,7 @@ def cartao(chave="x:1", problema="p", **extra):
 class BaseEfeito(Base):
     def setUp(self):
         super().setUp()
-        efeito._cache.update(t=0, rows=[])
+        efeito._cache.update(t=0, rows=[], s_t=0, s=[])
         efeito._memo.clear()
 
     def velho(self, mid, dias):
@@ -164,7 +164,7 @@ class TestMetricasNovas(BaseEfeito):
     def test_cartoes_novos_no_orq_metricas(self):
         cs, _ = metricas.cartoes()
         ids = [c["id"] for c in cs]
-        for novo in ("custo_dia", "custo_dia_opus", "custo_dia_sonnet", "rodadas_igual_dia", "minutos_gate", "minutos_build"):
+        for novo in efeito.DIARIAS:
             self.assertIn(novo, ids)
         self.assertTrue(all(len(c["serie"]) == 4 for c in cs))
 
@@ -184,7 +184,7 @@ class TestMetricasNovas(BaseEfeito):
             self.assertEqual(efeito.valor("custo_dia_sonnet", dias), 15.0)
 
     def test_minutos_de_gate_e_de_build(self):
-        with mock.patch.object(efeito.sellerturbo, "runs_ci", return_value=[("2026-11-09", 20.0), ("2026-11-09", 10.0), ("2026-11-08", 30.0)]):
+        with mock.patch.object(efeito.sellerturbo, "gate_por_pr", return_value=[("2026-11-09", 20.0), ("2026-11-09", 10.0), ("2026-11-08", 30.0)]):
             self.assertEqual(efeito.valor("minutos_gate", ["2026-11-08", "2026-11-09"]), 20.0)
         with mock.patch.object(efeito.trabalhos, "deploys_minutos", return_value=[("2026-11-09", 14.0)]):
             self.assertEqual(efeito.valor("minutos_build", ["2026-11-09"]), 14.0)
@@ -194,6 +194,90 @@ class TestMetricasNovas(BaseEfeito):
             db.tarefa_nova("Conferir fila 7 no ar", nivel=1)
         hoje = time.strftime("%Y-%m-%d")
         self.assertEqual(efeito.valor("tarefa:conferir fila N no ar", [hoje]), 3.0)
+
+
+def jsonl(*linhas):
+    return "".join(json.dumps(l) + "\n" for l in linhas)
+
+
+def asst(i, usage, content, ts="2026-11-09T12:00:00Z", model="claude-opus-5-5"):
+    return {"type": "assistant", "timestamp": ts, "message": {"id": "m%d" % i, "role": "assistant", "model": model, "usage": usage, "content": content}}
+
+
+class TestSinaisDoTranscript(BaseEfeito):
+    def test_extrai_saida_grande_espera_leituras_piso_e_contexto(self):
+        from orquestra import transcritos
+        u = {"input_tokens": 10, "cache_read_input_tokens": 60000, "cache_creation_input_tokens": 5000, "output_tokens": 5}
+        u2 = {"input_tokens": 10, "cache_read_input_tokens": 100000, "cache_creation_input_tokens": 0, "output_tokens": 5}
+        tu = lambda id_, nome, inp: {"type": "tool_use", "id": id_, "name": nome, "input": inp}
+        grande = {"type": "tool_result", "tool_use_id": "t1", "content": "x" * 35000}
+        pequena = {"type": "tool_result", "tool_use_id": "t2", "content": "y" * 100}
+        p = self.escreve("claude/projects/p/s.jsonl", jsonl(
+            asst(1, u, [tu("t1", "Bash", {"command": "railway logs"}), tu("t2", "Monitor", {})]),
+            {"type": "user", "timestamp": "2026-11-09T12:01:00Z", "message": {"role": "user", "content": [grande, pequena]}},
+            asst(2, u2, [tu("t3", "Bash", {"command": "sleep 30"}), tu("t4", "Bash", {"command": "cat a.py"}), tu("t5", "Read", {"file_path": "/a"})]),
+            asst(2, u2, [tu("t3", "Bash", {"command": "sleep 30"}), tu("t4", "Bash", {"command": "cat a.py"}), tu("t5", "Read", {"file_path": "/a"})])))   # streaming repete
+        d = transcritos.analisar_claude(p)
+        sin = d["sinais"]
+        dia = list(d["dias"])[0]
+        self.assertEqual(sin["saida"][dia], int(35000 / transcritos.BYTES_POR_TOKEN))      # só a saída acima de 20 mil caracteres
+        self.assertEqual(sin["espera"][dia], 2)                                              # Monitor + sleep, sem contar a repetição do streaming
+        self.assertEqual(sin["leituras"], 2)
+        self.assertEqual(sin["primeiro"], 65010)
+        self.assertEqual(sin["ctx"][dia], [65010 + 100010, 2])
+
+
+class TestMetricasPorSessao(BaseEfeito):
+    def sessao(self, sid, sub=False, modelo="claude-opus-5-5", ini="2026-11-09T12:00:00", **sin):
+        from datetime import datetime
+        base = {"saida": {}, "espera": {}, "leituras": 0, "primeiro": None, "ctx": {}}
+        base.update(sin)
+        return {"sessao": sid, "subagente": sub, "modelo": modelo, "dias": {"2026-11-09": {}}, "inicio": datetime.fromisoformat(ini).timestamp(), "sinais": base}
+
+    def test_valores_por_dia(self):
+        ss = [self.sessao("a", saida={"2026-11-09": 1000}, espera={"2026-11-09": 4}, primeiro=70000, ctx={"2026-11-09": [300000, 3]}),
+              self.sessao("b", saida={"2026-11-09": 500}, espera={"2026-11-09": 2}, primeiro=50000, ctx={"2026-11-09": [100000, 1]}),
+              self.sessao("c", sub=True, modelo="claude-sonnet-5-5", leituras=30, primeiro=55000),
+              self.sessao("d", sub=True, modelo="claude-sonnet-5-5", leituras=10)]
+        d = ["2026-11-09"]
+        with mock.patch.object(efeito.transcritos, "carregar", return_value=ss):
+            self.assertEqual(efeito.valor("saida_grande_dia", d), 1500)
+            self.assertEqual(efeito.valor("turnos_espera_dia", d), 6)             # só orquestradores (Opus, não subagente)
+            self.assertEqual(efeito.valor("piso_primeiro_turno", d), 60000)       # só sessões principais
+            self.assertEqual(efeito.valor("leituras_executor", d), 20)            # média por sessão de executor
+            self.assertEqual(efeito.valor("contexto_opus_turno", d), 100000)      # 400000 / 4 turnos
+
+    def test_custo_das_sessoes_de_uma_tarefa_agendada(self):
+        linhas = [{"fonte": "claude", "dia": "2026-11-09", "modelo": "claude-opus-5-5", "brl": 3.0, "sessao": "r1"},
+                  {"fonte": "claude", "dia": "2026-11-09", "modelo": "claude-opus-5-5", "brl": 2.0, "sessao": "r2"},
+                  {"fonte": "claude", "dia": "2026-11-09", "modelo": "claude-opus-5-5", "brl": 50.0, "sessao": "outra"},
+                  {"fonte": "claude", "dia": "2026-11-09", "modelo": "claude-opus-5-5", "brl": 7.0, "sessao": "z1"}]
+        apps = [{"cliSessionId": "r1", "scheduledTaskId": "orquestrador-seller-turbo", "createdAt": "1"}, {"cliSessionId": "r2", "scheduledTaskId": "orquestrador-seller-turbo"},
+                {"cliSessionId": "z1", "scheduledTaskId": "orquestra-arquivador"}]
+        with mock.patch.object(efeito.custos, "linhas", return_value=linhas), mock.patch.object(efeito.trabalhos, "sessoes_app", return_value=apps):
+            self.assertEqual(efeito.valor("custo_rodada_dia", ["2026-11-09"]), 5.0)
+            self.assertEqual(efeito.valor("custo_zelador_dia", ["2026-11-09"]), 7.0)
+
+
+class TestGateEBuild(BaseEfeito):
+    def test_gate_por_pr_vai_do_1o_ao_ultimo_job_e_ignora_main(self):
+        runs = [{"headBranch": "executor/1", "event": "pull_request", "startedAt": "2026-11-09T10:00:00Z", "updatedAt": "2026-11-09T10:20:00Z"},
+                {"headBranch": "executor/1", "event": "pull_request", "startedAt": "2026-11-09T11:00:00Z", "updatedAt": "2026-11-09T11:40:00Z"},
+                {"headBranch": "main", "event": "push", "startedAt": "2026-11-09T10:00:00Z", "updatedAt": "2026-11-09T12:00:00Z"}]
+        sellerturbo = efeito.sellerturbo
+        sellerturbo._gate_pr.update(quando=0, dados=None)
+        with mock.patch.object(sellerturbo, "_rodar", return_value=runs):
+            r = sellerturbo.gate_por_pr()
+        self.assertEqual(len(r), 1)
+        self.assertEqual(round(r[0][1]), 100)                                  # 10:00 → 11:40
+
+    def test_build_do_railway_so_de_deploy_que_foi_ao_ar(self):
+        nos = [{"status": "SUCCESS", "createdAt": "2026-11-10T05:44:00.000Z", "updatedAt": "2026-11-10T06:06:00.000Z", "meta": {"duration": 1}},
+               {"status": "REMOVED", "createdAt": "2026-11-10T04:54:00.000Z", "updatedAt": "2026-11-10T06:06:00.000Z", "meta": {"duration": 3420}},   # entrou no ar 05:09
+               {"status": "REMOVED", "createdAt": "2026-11-10T05:21:00.000Z", "updatedAt": "2026-11-10T06:06:00.000Z", "meta": {}},                       # nunca foi ao ar
+               {"status": "FAILED", "createdAt": "2026-11-10T03:00:00.000Z", "updatedAt": "2026-11-10T03:10:00.000Z", "meta": {"duration": 5}}]
+        r = efeito.trabalhos.minutos_de_build(nos)
+        self.assertEqual([round(m) for _, m in r], [22, 15])
 
 
 class TestCli(BaseEfeito):
@@ -218,6 +302,23 @@ class TestCli(BaseEfeito):
         m = melhorias.lista()[0]
         self.assertEqual((m["estado"], m["metrica"], m["linha_base"], m["meta"], m["efeito"]), ("aplicada", "custo_dia_opus", 227.5, 200.0, "aguardando"))
         self.assertEqual(time.strftime("%Y-%m-%d", time.localtime(m["linha_base_em"])), "2026-11-09")
+
+    def test_comando_com_contagem_zero_fica_sem_medida(self):
+        with mock.patch.object(efeito, "valor", return_value=5.0):
+            mid = melhorias.registrar(cartao("repetido-cmd:abc", "Comando rodado 5× nas sessões", metrica="cmd:abc"), "manual", estado="aplicada")
+        self.velho(mid, 3)
+        with mock.patch.object(efeito, "valor", return_value=0.0):
+            melhorias.medir(dias=2)
+        m = melhorias._get(mid)
+        self.assertEqual((m["efeito"], m["efeito_valor"]), ("sem_medida", None))
+
+    def test_trocar_metrica_recalcula_base_e_meta(self):
+        mid = melhorias.registrar(cartao("t:1", metrica="custo_dia", linha_base=100.0), "manual", estado="aplicada")
+        with mock.patch.object(efeito, "valor", return_value=40.0) as v:
+            rc, out = orq("melhoria", "metrica", str(mid), "saida_grande_dia", "--dias", "2026-11-08,2026-11-09", "--meta-fator", "0.5")
+        v.assert_called_once_with("saida_grande_dia", ["2026-11-08", "2026-11-09"])
+        m = melhorias._get(mid)
+        self.assertEqual((m["metrica"], m["linha_base"], m["meta"], m["efeito"]), ("saida_grande_dia", 40.0, 20.0, "aguardando"))
 
     def test_analisar_dia_tambem_mede(self):
         with mock.patch("orquestra.melhorias.medir", return_value=[]) as med:

@@ -100,6 +100,9 @@ def montar():
     m1 = s.add_parser("melhoria").add_subparsers(dest="sub", required=True)
     for nome in ("aprovar", "recusar", "feita"):
         x = m1.add_parser(nome); x.add_argument("id", type=int)
+    mm = m1.add_parser("metrica", help="troca a métrica do cartão e recalcula a linha de base"); mm.add_argument("id", type=int); mm.add_argument("metrica")
+    mm.add_argument("--dias", help="dias AAAA-MM-DD da linha de base, separados por vírgula"); mm.add_argument("--linha-base", type=float)
+    mm.add_argument("--meta", type=float); mm.add_argument("--meta-fator", type=float, help="meta = linha de base × fator")
     mn = m1.add_parser("nova"); mn.add_argument("--problema", required=True); mn.add_argument("--evidencia", default=""); mn.add_argument("--proposta", default="")
     mn.add_argument("--metrica", default=""); mn.add_argument("--meta", type=float); mn.add_argument("--linha-base", type=float); mn.add_argument("--base-em", help="AAAA-MM-DD")
     mn.add_argument("--aplicada", action="store_true", help="cadastra já aplicada (sem criar tarefa)")
@@ -277,6 +280,9 @@ def main(argv=None, out=None):
                 melhorias.recusar(a.id); P("melhoria %d recusada" % a.id)
             elif a.sub == "feita":
                 melhorias.feita(a.id); P("melhoria %d feita" % a.id)
+            elif a.sub == "metrica":
+                m = melhorias.definir_metrica(a.id, a.metrica, a.dias.split(",") if a.dias else None, a.linha_base, a.meta, a.meta_fator)
+                P("melhoria %d: %s · base %s · meta %s · %s" % (a.id, m["metrica"], m["linha_base"], m["meta"], m["efeito"]))
             else:
                 nova = melhorias._s("manual:%s" % a.problema[:60], a.problema, a.evidencia, a.proposta, a.ganho, a.custo, a.executor, a.risco, 5.0)
                 nova.update(metrica=a.metrica, meta=a.meta, linha_base=a.linha_base,

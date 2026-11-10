@@ -367,6 +367,20 @@ def _iniciar(mid, extra=None, quando=None):
     return _get(mid)
 
 
+def definir_metrica(mid, metrica, dias=None, linha_base=None, meta=None, meta_fator=None):
+    """Troca a métrica de um cartão e recalcula a linha de base (média/valor nos `dias` AAAA-MM-DD, ou `linha_base` explícita). meta_fator: meta = base × fator.
+    Zera o efeito: o cartão volta a aguardar a próxima medição."""
+    _get(mid)
+    base = linha_base if linha_base is not None else (_leitura(metrica, dias) if dias else None)
+    if meta is None and meta_fator is not None and base is not None:
+        meta = base * meta_fator
+    with db.conectar() as con:
+        con.execute("UPDATE melhorias SET metrica=?, linha_base=?, linha_base_em=?, meta=?, efeito=?, efeito_valor=NULL, efeito_em=NULL WHERE id=?",
+                    (metrica, base, db.agora() if base is not None else None, meta, "aguardando" if base is not None else "sem_medida", int(mid)))
+        db.evento(con, "melhoria", "métrica #%s → %s (base %s, meta %s)" % (mid, metrica, base, meta))
+    return _get(mid)
+
+
 def medir(dias=2, agora=None, forcar=False):
     """Para cada cartão aplicado ou feito há pelo menos `dias` dias: lê a métrica de novo e marca o efeito (funcionou/nao_funcionou) comparando
     com a linha de base e a meta. Cartão sem métrica é sem_medida. Mede no máximo uma vez a cada 20 h (forcar ignora). Devolve os cartões medidos."""
@@ -383,7 +397,11 @@ def medir(dias=2, agora=None, forcar=False):
         if not forcar and m["efeito_em"] and agora - m["efeito_em"] < 20 * 3600:
             continue
         v = _leitura(m["metrica"], efeito.dias_depois(m["aplicado_em"], agora))
-        e = efeito.julgar(m["linha_base"], v, m["meta"], efeito.melhor_se(m["metrica"]))
+        if m["metrica"].startswith("cmd:") and not v:      # transcript sem data por comando: contagem 0 pode ser só janela vazia, não prova nada
+            v = None
+            e = "sem_medida"
+        else:
+            e = efeito.julgar(m["linha_base"], v, m["meta"], efeito.melhor_se(m["metrica"]))
         with db.conectar() as con:
             con.execute("UPDATE melhorias SET efeito=?, efeito_valor=?, efeito_em=? WHERE id=?", (e, v, agora, m["id"]))
             db.evento(con, "melhoria-efeito", "#%d %s: base %s → %s (meta %s)" % (m["id"], e, m["linha_base"], v, m["meta"]))

@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime, timedelta
 
-from . import config, custos, db, sellerturbo, trabalhos
+from . import config, custos, db, sellerturbo, trabalhos, transcritos
 
 # id → (título, unidade, melhor_se). As 7 primeiras já existem no `orq metricas` (série semanal); as outras são médias por dia.
 METRICAS = {
@@ -20,10 +20,19 @@ METRICAS = {
     "custo_dia_opus": ("Custo Claude por dia · Opus", "R$/dia", "menor"),
     "custo_dia_sonnet": ("Custo Claude por dia · Sonnet", "R$/dia", "menor"),
     "rodadas_igual_dia": ("Rodadas do orquestrador sem trabalho (igual)", "rodadas/dia", "menor"),
-    "minutos_gate": ("Duração do CI/gate", "min/execução", "menor"),
-    "minutos_build": ("Duração do build até o ar", "min/deploy", "menor"),
+    "minutos_gate": ("Minutos de gate por PR (1º job → último job)", "min/PR", "menor"),
+    "minutos_build": ("Minutos de build no Railway (criação → no ar)", "min/deploy", "menor"),
+    "saida_grande_dia": ("Saídas de ferramenta acima de 20 mil caracteres", "tokens/dia", "menor"),
+    "piso_primeiro_turno": ("Piso: tokens do 1º turno das sessões novas", "tokens/sessão", "menor"),
+    "custo_rodada_dia": ("Custo/dia das rodadas do orquestrador-seller-turbo", "R$/dia", "menor"),
+    "custo_zelador_dia": ("Custo/dia do zelador (orquestra-arquivador)", "R$/dia", "menor"),
+    "turnos_espera_dia": ("Turnos de espera (Monitor/sleep/until) nos orquestradores", "turnos/dia", "menor"),
+    "leituras_executor": ("Leituras de arquivo por sessão de executor", "leituras/sessão", "menor"),
+    "contexto_opus_turno": ("Contexto médio por turno do Opus", "tokens/turno", "menor"),
 }
-DIARIAS = ("custo_dia", "custo_dia_opus", "custo_dia_sonnet", "rodadas_igual_dia", "minutos_gate", "minutos_build")
+DIARIAS = ("custo_dia", "custo_dia_opus", "custo_dia_sonnet", "rodadas_igual_dia", "minutos_gate", "minutos_build", "saida_grande_dia", "piso_primeiro_turno",
+           "custo_rodada_dia", "custo_zelador_dia", "turnos_espera_dia", "leituras_executor", "contexto_opus_turno")
+TAREFA_DE = {"custo_rodada_dia": "orquestrador-seller-turbo", "custo_zelador_dia": "orquestra-arquivador"}
 META_PADRAO = {"gate_1a": 80.0, "retrabalho": 15.0, "perguntas": 0.0}
 RODADA = "orquestrador-seller-turbo"        # scheduledTaskId da rodada automática
 MELHORIA_MINIMA = 0.10                       # melhora abaixo de 10% da linha de base é ruído
@@ -90,6 +99,41 @@ def _rodadas_igual():
     return out
 
 
+def _sessoes():
+    """Análises dos transcripts do Claude com sinais (cache de 5 min)."""
+    if time.time() - _cache.get("s_t", 0) > 300:
+        _cache.update(s_t=time.time(), s=[d for d in transcritos.carregar("claude") if d.get("sinais")])
+    return _cache["s"]
+
+
+def _dia_de(ts):
+    return time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else None
+
+
+def _por_sinais(metrica, dias):
+    """Métricas lidas dos transcripts. Totais por dia (n=1) ou médias por sessão/turno (n = sessões/turnos)."""
+    tot, out = {}, {}
+    for d in _sessoes():
+        sin, ini = d["sinais"], _dia_de(d.get("inicio"))
+        orq = not d["subagente"] and "opus" in (d.get("modelo") or "").lower()
+        if metrica == "saida_grande_dia":
+            for dia in d["dias"]:
+                tot[dia] = tot.get(dia, 0) + sin["saida"].get(dia, 0)
+        elif metrica == "turnos_espera_dia" and orq:
+            for dia in d["dias"]:
+                tot[dia] = tot.get(dia, 0) + sin["espera"].get(dia, 0)
+        elif metrica == "piso_primeiro_turno" and not d["subagente"] and sin.get("primeiro") and ini in dias:
+            a = out.get(ini, (0.0, 0)); out[ini] = (a[0] + sin["primeiro"], a[1] + 1)
+        elif metrica == "leituras_executor" and d["subagente"] and ini in dias:
+            a = out.get(ini, (0.0, 0)); out[ini] = (a[0] + sin["leituras"], a[1] + 1)
+        elif metrica == "contexto_opus_turno" and not d["subagente"]:
+            for dia, (t, n) in sin.get("ctx", {}).items():
+                if dia in dias:
+                    a = out.get(dia, (0.0, 0)); out[dia] = (a[0] + t, a[1] + n)
+    out.update({k: (v, 1) for k, v in tot.items() if k in dias})
+    return out
+
+
 def por_dia(metrica, dias):
     """{dia: (soma, n)} das métricas diárias; a média é soma/n somados nos dias pedidos (ver `agregar`)."""
     dias, out = set(dias), {}
@@ -98,10 +142,16 @@ def por_dia(metrica, dias):
         filtro = {"custo_dia": "", "custo_dia_opus": "opus", "custo_dia_sonnet": "sonnet"}[metrica]
         for d in {r["dia"] for r in rows}:
             out[d] = (sum(r["brl"] for r in rows if r["dia"] == d and filtro in (r["modelo"] or "").lower()), 1)
+    elif metrica in TAREFA_DE:
+        ids = {d.get("cliSessionId") for d in trabalhos.sessoes_app(todas=True) if d.get("scheduledTaskId") == TAREFA_DE[metrica]}
+        rows = [r for r in _linhas() if r["dia"] in dias and r["sessao"] in ids]
+        out = {d: (sum(r["brl"] for r in rows if r["dia"] == d), 1) for d in {r["dia"] for r in rows}}
+    elif metrica in ("saida_grande_dia", "piso_primeiro_turno", "turnos_espera_dia", "leituras_executor", "contexto_opus_turno"):
+        out = _por_sinais(metrica, dias)
     elif metrica == "rodadas_igual_dia":
         out = {d: (n, 1) for d, n in _rodadas_igual().items() if d in dias}
     else:
-        runs = sellerturbo.runs_ci() if metrica == "minutos_gate" else trabalhos.deploys_minutos()
+        runs = sellerturbo.gate_por_pr() if metrica == "minutos_gate" else trabalhos.deploys_minutos()
         for d, m in runs:
             if d in dias:
                 a = out.get(d, (0.0, 0))

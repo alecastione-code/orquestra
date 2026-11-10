@@ -7,6 +7,8 @@ import glob
 import json
 import os
 import re
+import shutil
+import subprocess
 import time
 from datetime import datetime
 
@@ -116,24 +118,56 @@ def deploys(agora=None):
     return out
 
 
+RAILWAY = {"projeto": "a8b63812-ce35-497b-91eb-9cd47aca9707", "servico": "6fbf1b62-255b-4bab-90c2-9d161120aca0", "ambiente": "77a04084-908b-4dbf-aa88-0667c4485e46"}
+
+
+def _railway(query):
+    """Consulta GraphQL pela CLI `railway` (logada; não lê token). {} se não houver CLI/login ou com ORQUESTRA_SEM_GH."""
+    if os.environ.get("ORQUESTRA_SEM_GH"):
+        return {}
+    path = os.pathsep.join([os.path.expanduser("~/.railway/bin"), "/opt/homebrew/bin", "/usr/local/bin", os.environ.get("PATH", "")])
+    exe = shutil.which("railway", path=path)
+    if not exe:
+        return {}
+    try:
+        r = subprocess.run([exe, "api", query], capture_output=True, text=True, timeout=40, env=dict(os.environ, PATH=path, NO_COLOR="1"))
+        return json.loads(r.stdout or "{}") if r.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def minutos_de_build(nos):
+    """[(dia, minutos)] da criação do deploy até ele entrar no ar. SUCCESS: updatedAt é a hora em que entrou no ar. Deploy já substituído (REMOVED) tem
+    updatedAt = hora da remoção e meta.duration = segundos que ficou no ar, então entrou no ar em updatedAt − duration. FAILED e REMOVED sem duration (nunca foi ao ar) ficam de fora."""
+    out = []
+    for n in nos:
+        try:
+            ini, fim = db.parse_instante(n["createdAt"]), db.parse_instante(n["updatedAt"])
+            if n["status"] == "REMOVED":
+                dur = (n.get("meta") or {}).get("duration")
+                if not dur:
+                    continue
+                fim -= float(dur)
+            elif n["status"] != "SUCCESS":
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append((time.strftime("%Y-%m-%d", time.localtime(ini)), max(0.0, (fim - ini) / 60.0)))
+    return out
+
+
 def deploys_minutos(agora=None):
-    """[(dia, minutos)] de cada deploy (criação do deployment → SUCCESS) nos deployments do GitHub. [] se o gh não responder."""
+    """Minutos de build dos deploys do Railway (CLI `railway`), 200 mais recentes. [] sem CLI/login."""
     agora = agora or time.time()
     if agora - _cache.get("build", (0, []))[0] < 600:
         return _cache["build"][1]
-    out = []
+    q = 'query{deployments(first:200,input:{projectId:"%(projeto)s",serviceId:"%(servico)s",environmentId:"%(ambiente)s"}){edges{node{status createdAt updatedAt meta}}}}' % RAILWAY
     try:
-        dono, nome = os.environ.get("ORQUESTRA_REPO", REPO).split("/", 1)
-        q = 'query{repository(owner:"%s",name:"%s"){deployments(last:100){nodes{createdAt statuses(first:20){nodes{state createdAt}}}}}}' % (dono, nome)
-        for d in sellerturbo._rodar(["api", "graphql", "-f", "query=" + q])["data"]["repository"]["deployments"]["nodes"]:
-            ok = [x for x in d["statuses"]["nodes"] if x.get("state") == "SUCCESS"]
-            if ok:
-                ini, fim = db.parse_instante(d["createdAt"]), db.parse_instante(ok[-1]["createdAt"])
-                out.append((time.strftime("%Y-%m-%d", time.localtime(ini)), max(0.0, (fim - ini) / 60.0)))
-    except Exception:
+        nos = [e["node"] for e in _railway(q)["data"]["deployments"]["edges"]]
+    except (KeyError, TypeError):
         return []
-    _cache["build"] = (agora, out)
-    return out
+    _cache["build"] = (agora, minutos_de_build(nos))
+    return _cache["build"][1]
 
 
 # ---------------------------------------------------------------- sessões do app

@@ -151,6 +151,34 @@ def runs_ci(repo=None, max_idade=600):
     return out
 
 
+_gate_pr = {"quando": 0, "dados": None}
+
+
+def gate_por_pr(repo=None, max_idade=600):
+    """[(dia, minutos)] por PR: do início da 1ª execução do gate ao fim da última (todas as execuções do ramo; a main fica de fora). [] se o gh não responder."""
+    from datetime import datetime
+    if time.time() - _gate_pr["quando"] < max_idade and _gate_pr["dados"] is not None:
+        return _gate_pr["dados"]
+    try:
+        runs = _rodar(["run", "list", "--repo", repo or config.repo_seller_turbo(), "--limit", "400", "--json", "headBranch,startedAt,updatedAt,event"], timeout=40)
+    except Exception:
+        return []
+    ramos = {}
+    for r in runs:
+        if r.get("event") != "pull_request" or r.get("headBranch") in (None, "", "main"):
+            continue
+        try:
+            a = datetime.fromisoformat(r["startedAt"].replace("Z", "+00:00"))
+            b = datetime.fromisoformat(r["updatedAt"].replace("Z", "+00:00"))
+        except (KeyError, ValueError, AttributeError):
+            continue
+        x = ramos.setdefault(r["headBranch"], [a, b])
+        x[0], x[1] = min(x[0], a), max(x[1], b)
+    out = [(a.astimezone().strftime("%Y-%m-%d"), (b - a).total_seconds() / 60.0) for a, b in ramos.values()]
+    _gate_pr.update(quando=time.time(), dados=out)
+    return out
+
+
 def ci_minutos(repo=None, max_idade=600):
     """Minutos de CI por dia. None se o gh não responder."""
     runs = runs_ci(repo, max_idade)

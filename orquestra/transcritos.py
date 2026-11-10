@@ -14,7 +14,10 @@ PERGUNTA = re.compile(r"\b(e a[ií]|eai|como t[aá]|como est[aá]|j[aá] termino
 RE_SKILL_PATH = re.compile(r"/skills/([^/]+)/(SKILL\.md|references/.+|scripts/.+)$")
 RE_CMD = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
 BYTES_POR_TOKEN = 3.5
-VERSAO_CLAUDE = 5  # 5: passos (explorar/agir); 4: início/fim, título e resultado (subagentes) e tamanho do contexto; 3: baldes de 1 min por modelo
+LIMITE_SAIDA = 20000        # caracteres de uma saída de ferramenta acima dos quais ela é "grande"
+RE_ESPERA = re.compile(r"\bsleep\s+\d|\buntil\b")
+RE_LEITURA = re.compile(r"^\s*(?:cd [^;&]*&&\s*)?(?:cat|sed -n|head|tail|grep|rg|git grep|nl)\b")
+VERSAO_CLAUDE = 6  # 6: sinais (saída grande, espera, leituras, 1º turno, contexto do Opus); 5: passos (explorar/agir); 4: início/fim, título e resultado (subagentes) e tamanho do contexto; 3: baldes de 1 min por modelo
 VERSAO_CODEX = 6   # 6: passos (explorar/agir); 5: fim e resultado do rollout; 2: guarda a série (hora, % usado) para projetar pelo ritmo das últimas 24 h
 
 
@@ -53,6 +56,7 @@ def analisar_claude(caminho):
     recs, cwd, ids, perguntas = [], None, {}, {}
     usos = {}                                       # id do tool_use -> 'explorar'/'agir' (o streaming repete a mensagem)
     ext = {"t_ini": None, "t_fim": None, "prompt": None, "resultado": None, "ctx": 0}
+    sin = {"saida": {}, "espera": {}, "leituras": 0}   # tokens de saídas > LIMITE_SAIDA por dia; turnos de espera por dia; leituras de arquivo
     with coletores._abrir(caminho, encoding="utf-8", errors="replace") as f:
         for linha in f:
             if not ('"usage"' in linha or '"role":"user"' in linha or '"role": "user"' in linha or (cwd is None and '"cwd"' in linha)):
@@ -96,7 +100,14 @@ def analisar_claude(caminho):
                     if x.get("type") != "tool_use":
                         continue
                     inp = x.get("input") or {}
-                    usos[x.get("id") or len(usos)] = _passos.classificar_claude(x.get("name"), inp)
+                    tid = x.get("id") or len(usos)
+                    if tid not in usos:                 # o streaming repete a mensagem: conta cada chamada uma vez
+                        cmd_ = str(inp.get("command", "")) if x.get("name") == "Bash" else ""
+                        if x.get("name") == "Monitor" or RE_ESPERA.search(cmd_):
+                            sin["espera"][dia] = sin["espera"].get(dia, 0) + 1
+                        if x.get("name") == "Read" or RE_LEITURA.search(cmd_):
+                            sin["leituras"] += 1
+                    usos[tid] = _passos.classificar_claude(x.get("name"), inp)
                     if x.get("name") == "Skill" and inp.get("skill"):
                         recs.append(["skill", str(inp["skill"]), "ferramenta", dia, 0])
                     elif x.get("name") == "Read":
@@ -104,6 +115,12 @@ def analisar_claude(caminho):
                         if mm:
                             recs.append(["leitura", mm.group(1), mm.group(2), dia, _tamanho_skill(mm.group(1), mm.group(2), inp.get("file_path"))])
             elif m.get("role") == "user":
+                for x in m.get("content") if isinstance(m.get("content"), list) else []:
+                    if isinstance(x, dict) and x.get("type") == "tool_result":
+                        c = x.get("content")
+                        n = len(c) if isinstance(c, str) else sum(len(str(y.get("text", ""))) for y in c if isinstance(y, dict)) if isinstance(c, list) else 0
+                        if n > LIMITE_SAIDA:
+                            sin["saida"][dia] = sin["saida"].get(dia, 0) + int(n / BYTES_POR_TOKEN)
                 t = _texto_usuario(m)
                 if not t.strip() or o.get("isMeta"):
                     continue
@@ -122,6 +139,13 @@ def analisar_claude(caminho):
     r["contexto"] = ext["ctx"]
     r["passos"] = _passos.contar(usos.values())
     r["inicio"], r["fim"] = ext["t_ini"], ext["t_fim"]
+    asst = [g[1] for g in recs if g[0] == "asst"]
+    ctx = {}
+    for g in asst:
+        if "opus" in g["modelo"].lower():
+            a = ctx.setdefault(g["dia"], [0, 0]); a[0] += g["i"] + g["cr"] + g["cw"]; a[1] += 1
+    sin.update(primeiro=asst[0]["i"] + asst[0]["cr"] + asst[0]["cw"] if asst else None, ctx=ctx)   # 1º turno = o piso da sessão
+    r["sinais"] = sin
     if r["subagente"]:      # texto só de executor: curto e sem segredo
         r["prompt1"] = next((ocultar(l.strip().lstrip("#").strip(), 300) for l in str(ext["prompt"] or "").splitlines() if l.strip()), "")
         r["resultado"] = _tres_linhas(ext["resultado"])

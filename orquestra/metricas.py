@@ -127,7 +127,10 @@ def cartoes(agora=None):
         pd = efeito.por_dia(mid, todos)
         diarias[mid] = [None if v is None else round(v, 1) for v in (efeito.agregar(pd, s["dias"]) for s in sem)]
     dica = {"custo_dia": "ver `orq custos --semana`", "custo_dia_opus": "orquestrador no Opus: contexto menor e menos turnos", "custo_dia_sonnet": "brief com Mapa, sem espera em loop",
-            "rodadas_igual_dia": "disparar só com evento real", "minutos_gate": "gate paralelo, testes estáveis", "minutos_build": "cache do build (sem --with-deps)"}
+            "rodadas_igual_dia": "disparar só com evento real", "minutos_gate": "gate paralelo, testes estáveis", "minutos_build": "cache do build (sem --with-deps)",
+            "saida_grande_dia": "limitar saída de ferramenta (BASH_MAX_OUTPUT_LENGTH, get-logs com lines)", "piso_primeiro_turno": "lista de skills enxuta",
+            "custo_rodada_dia": "casca mínima, sinal limpo", "custo_zelador_dia": "zelador só quando há o que arquivar", "turnos_espera_dia": "run_in_background em vez de sleep em loop",
+            "leituras_executor": "brief com bloco Mapa", "contexto_opus_turno": "passar a vez com menos contexto"}
 
     return [
         _card("tokens_pr", "Tokens do orquestrador por PR publicado", "cair semana a semana", "tokens/PR", tok_orq, "menor",
@@ -139,7 +142,7 @@ def cartoes(agora=None):
         _card("correcoes", "Correções do dono viraram regra/memória", "cada uma vira regra", "memórias feedback/semana", corr, "maior", None, "auto-melhoria na hora"),
         _card("passos", "Passos por tarefa (executores)", "cair · %d explorando / %d agindo" % (p_expl, p_agir), "passos/tarefa", p_media, "menor", None,
               "brief com arquivo:linha corta a exploração"),
-    ] + [_card(mid, efeito.METRICAS[mid][0], "cair", efeito.METRICAS[mid][1], diarias[mid], "menor", None, dica[mid]) for mid in efeito.DIARIAS], {"passos_por_executor": p_exec, "procurou_demais": p_demais, "retrabalho_por_nivel": por_nivel, "semanas": [s["rotulo"] for s in sem], "prs_por_semana": prs_sem}
+    ] + [_card(mid, efeito.METRICAS[mid][0], "cair", efeito.METRICAS[mid][1], diarias[mid], "menor", None, dica.get(mid, "")) for mid in efeito.DIARIAS], {"passos_por_executor": p_exec, "procurou_demais": p_demais, "retrabalho_por_nivel": por_nivel, "semanas": [s["rotulo"] for s in sem], "prs_por_semana": prs_sem}
 
 
 def resumo(agora=None):
