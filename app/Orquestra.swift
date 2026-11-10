@@ -50,6 +50,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         janela.title = "Orquestra"
+        janela.isReleasedWhenClosed = false   // o X só esconde; reabrir pelo Dock/ícone reusa a mesma janela
         janela.titlebarAppearsTransparent = true
         janela.backgroundColor = NSColor(red: 0.086, green: 0.09, blue: 0.106, alpha: 1)
         janela.appearance = NSAppearance(named: .darkAqua)
@@ -62,6 +63,11 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.title = "◈ …"
+        // menu principal mínimo: dá ao Cmd+Q e a "Orquestra > Sair Orquestra" o terminate de verdade
+        let principal = NSMenu(), appItem = NSMenuItem(), appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Sair Orquestra", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu; principal.addItem(appItem)
+        NSApp.mainMenu = principal
         let m = NSMenu()
         m.addItem(withTitle: "Abrir Orquestra", action: #selector(abrir), keyEquivalent: "o").target = self
         m.addItem(withTitle: "Recarregar painel", action: #selector(recarregar), keyEquivalent: "r").target = self
