@@ -145,12 +145,10 @@ class TestContextoEEspera(Corpo):
         self.mae([user("a", 5000), asst("Posso seguir com o plano B?\ntoken=SEGREDO1")], "velha000-1111-2222-3333-444444444444", idade=1800)
         nova = self.mae([user("a", 5000), asst("Terminei, o que faço agora?")], "nova0000-1111-2222-3333-444444444444", idade=300)
         w = painel.esperando(self.itens())
-        self.assertEqual([x["titulo"] for x in w], ["Sessão velha", w[1]["titulo"]])      # a mais antiga primeiro
+        self.assertEqual([x["titulo"] for x in w], ["Sessão velha"])      # a nova não tem janela no app: nunca espera o dono (10/11)
         self.assertEqual(w[0]["link"], "claude://claude.ai/epitaxy/local_abc-123")
-        self.assertIsNone(w[1]["link"])                                                   # o app não conhece: sem link, só o título
         self.assertTrue(w[0]["frase"].startswith("Posso seguir com o plano B?"))
         self.assertNotIn("SEGREDO1", w[0]["frase"])
-        self.assertGreater(w[0]["parada_s"], w[1]["parada_s"])
         with open(nova, "a") as f:                                                         # a sessão volta a trabalhar
             f.write(asst("rodando", usa_ferramenta=True, stop="tool_use", mid="m2") + "\n")
         self.assertEqual(len(painel.esperando(self.itens())), 1)

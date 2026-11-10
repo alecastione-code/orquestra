@@ -173,7 +173,7 @@ class TestSessaoArquivada(Base):
         r = aovivo.Amostrador().amostrar("", sessoes=sessoes, buscar_energia=False)
         ids = sorted(i["id_completo"] for i in r["itens"] if i.get("id_completo"))
         self.assertEqual(ids, ["cccccccc-viva", "dddddddd-sem-app"])
-        self.assertTrue(all(i["estado"] == "travada" for i in r["itens"]))
+        self.assertTrue(all(i["estado"] == "terminou" for i in r["itens"]))      # sem processo vivo não é travada (10/11)
 
 
 class TestSessaoClaudeComProcesso(Base):
@@ -337,3 +337,53 @@ class TestSegundoPlanoPeloTranscript(Base):
     def test_agent_em_primeiro_plano_ja_resolvido_nao_conta(self):
         arq = self._transcrito(("uso", "T1", "Agent", {}), ("res", "T1", "relatório final"))
         self.assertEqual(self._estado(arq), "terminou")
+
+
+class TestMortaNaoPedeAcao(Base):
+    """10/11: sessão sem processo não é 'esperando dono' (sem janela de app) nem 'travada' (travada = processo vivo sem progresso)."""
+    PS_VIVO = "  900     1  0.0 90000  01:00:00 S    claude\n"
+
+    def _roda(self, cli, texto, com_app, vivo=False, extra=None, stop="end_turn", idade=3000):
+        msg = {"role": "assistant", "stop_reason": stop, "content": [{"type": "text", "text": texto}]}
+        linha = json.dumps(dict({"message": msg}, **(extra or {})))
+        arq = self.escreve("claude/projects/p/%s.jsonl" % cli, linha + "\n")
+        os.utime(arq, (time.time() - idade,) * 2)
+        if com_app:
+            self.escreve("app/a/b/local_x.json", json.dumps({"sessionId": "local_x", "cliSessionId": cli, "title": "Janela", "isArchived": False,
+                                                             "postTurnSummary": {"status_category": "blocked", "needs_action": "decidir X"}}))
+        if vivo:
+            self.escreve("claude/sessions/900.json", json.dumps({"sessionId": cli, "pid": 900}))
+        s = {"id": cli[:8], "titulo": cli, "projeto": "p", "arquivo": arq, "id_completo": cli, "modelo": "m", "nivel": 1}
+        ps = self.PS_VIVO if vivo else ""
+        return next(i for i in aovivo.Amostrador().amostrar(ps, sessoes=[s], buscar_energia=False)["itens"] if i.get("id_completo") == cli)
+
+    def test_sem_janela_de_app_e_sem_processo_termina_em_vez_de_esperar_dono(self):
+        it = self._roda("eeeeeeee-headless", "pronto", com_app=False)
+        self.assertEqual(it["estado"], "terminou")
+
+    def test_sessao_do_app_com_janela_que_terminou_o_turno_espera_o_dono(self):
+        it = self._roda("ffffffff-janela", "posso seguir?", com_app=True)
+        self.assertEqual(it["estado"], "esperando_dono")
+
+    def test_morte_por_erro_de_api_sem_processo_vira_falhou(self):
+        it = self._roda("99999999-rede", "API Error: Can't reach the API server (ENOTFOUND)", com_app=True, stop="stop_sequence",
+                        extra={"isApiErrorMessage": True}, idade=42 * 60)
+        self.assertEqual(it["estado"], "falhou")
+        self.assertEqual(it["motivo"], "caiu por erro de rede; rodadas seguintes da mesma tarefa seguem")
+
+    def test_processo_vivo_sem_progresso_continua_travada(self):
+        it = self._roda("88888888-viva", "rodando", com_app=True, vivo=True, stop="tool_use", idade=42 * 60)
+        self.assertEqual(it["estado"], "travada")
+
+    def test_rodada_agendada_de_titulo_orquestrador_que_morreu_vira_arquivavel_no_status(self):
+        from orquestra import trabalhos
+        cli = "77777777-rodada"
+        self._roda(cli, "API Error: Can't reach the API server (ENOTFOUND)", com_app=False, stop="stop_sequence",
+                   extra={"isApiErrorMessage": True}, idade=42 * 60)
+        self.escreve("app/a/b/local_77.json", json.dumps({"sessionId": "local_77", "cliSessionId": cli, "title": "Orquestrador Seller Turbo (a cada 10 min)",
+                                                          "isArchived": False, "scheduledTaskId": "orquestrador-seller-turbo"}))
+        antigos = (trabalhos.pr_info, trabalhos.deploys)
+        trabalhos.pr_info, trabalhos.deploys = (lambda *a, **k: None), (lambda *a, **k: [])
+        self.addCleanup(lambda: (setattr(trabalhos, "pr_info", antigos[0]), setattr(trabalhos, "deploys", antigos[1])))
+        (t,) = [t for t in trabalhos.status()["trabalhos"] if t["cli"] == cli]
+        self.assertTrue(t["arquivar"], t["arquivar_motivo"])

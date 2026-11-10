@@ -395,7 +395,8 @@ def varrer(agora=None, fixadas=()):
                  "pr": ({"numero": n, "estado": pr["estado"], "url": pr.get("url"), "rascunho": pr.get("rascunho")} if pr else ({"numero": n, "estado": None} if n else None)),
                  "etapas": {k: v for k, v in etapas.items() if k in ETAPAS}, "conferido_por": cf[1] if cf else None,
                  "ultima_frase": ultima_frase(d),
-                 "protegida": bool(PROTEGIDA.search(d.get("title") or "")), "passou_vez": passou.get(d["sessionId"]), "filha_viva": filhas.get(d["sessionId"])}
+                 "protegida": bool(PROTEGIDA.search(d.get("title") or "")) and not d.get("scheduledTaskId"),   # rodada de tarefa agendada não é mãe, mesmo com "Orquestrador" no título
+                 "passou_vez": passou.get(d["sessionId"]), "filha_viva": filhas.get(d["sessionId"])}
             t["arquivar"], t["arquivar_motivo"] = arquivavel(t, fixadas, agora)
             out.append(t)
     return out

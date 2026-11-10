@@ -230,7 +230,7 @@ def etapa_codex(log):
 
 def etapa_claude(arquivo):
     """Última ação do transcript e se a sessão aguarda o dono / tem ferramenta pendente."""
-    r = {"etapa": "", "aguardando_dono": False, "pendente": False, "contexto": None}
+    r = {"etapa": "", "aguardando_dono": False, "pendente": False, "contexto": None, "erro_api": False}
     linhas = _cauda(arquivo, 98304).split("\n")
     for l in reversed(linhas):
         if not l.strip():
@@ -261,6 +261,7 @@ def etapa_claude(arquivo):
                 return r
             if x.get("type") == "text" and x.get("text", "").strip():
                 r["etapa"] = ocultar(x["text"], 150)
+                r["erro_api"] = bool(o.get("isApiErrorMessage")) or x["text"].lstrip().startswith("API Error")
                 r["aguardando_dono"] = m.get("stop_reason") in ("end_turn", None) and not r["pendente"]
                 return r
     return r
@@ -397,6 +398,11 @@ class Amostrador:
                 nasc = None
             pid = pid_de.get(s.get("id_completo"))
             pid = pid if pid in vivos_ps else None          # sessão parada: o app fecha o processo e o .json pode sobrar
+            if pid is None and estado in ("esperando_dono", "travada"):      # 10/11: sem processo não há o que travar, e sem janela de app ninguém espera o dono
+                if e["erro_api"]:
+                    estado, motivo = "falhou", "caiu por erro de rede; rodadas seguintes da mesma tarefa seguem"
+                elif estado == "travada" or not app:
+                    estado, motivo = "terminou", "sem processo; transcript parado há %s" % _dur(idade)
             arv = arvore(rows, pid) if pid else []
             cpu = round(sum(r["cpu"] for r in arv), 1) if pid else None
             rss = sum(r["rss_kb"] for r in arv) // 1024 if pid else None
