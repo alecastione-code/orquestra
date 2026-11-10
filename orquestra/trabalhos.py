@@ -116,6 +116,26 @@ def deploys(agora=None):
     return out
 
 
+def deploys_minutos(agora=None):
+    """[(dia, minutos)] de cada deploy (criação do deployment → SUCCESS) nos deployments do GitHub. [] se o gh não responder."""
+    agora = agora or time.time()
+    if agora - _cache.get("build", (0, []))[0] < 600:
+        return _cache["build"][1]
+    out = []
+    try:
+        dono, nome = os.environ.get("ORQUESTRA_REPO", REPO).split("/", 1)
+        q = 'query{repository(owner:"%s",name:"%s"){deployments(last:100){nodes{createdAt statuses(first:20){nodes{state createdAt}}}}}}' % (dono, nome)
+        for d in sellerturbo._rodar(["api", "graphql", "-f", "query=" + q])["data"]["repository"]["deployments"]["nodes"]:
+            ok = [x for x in d["statuses"]["nodes"] if x.get("state") == "SUCCESS"]
+            if ok:
+                ini, fim = db.parse_instante(d["createdAt"]), db.parse_instante(ok[-1]["createdAt"])
+                out.append((time.strftime("%Y-%m-%d", time.localtime(ini)), max(0.0, (fim - ini) / 60.0)))
+    except Exception:
+        return []
+    _cache["build"] = (agora, out)
+    return out
+
+
 # ---------------------------------------------------------------- sessões do app
 def sessoes_app(todas=False):
     """Sessões do app; `todas` inclui as arquivadas (para achar a sessão nova e as rodadas do arquivador)."""

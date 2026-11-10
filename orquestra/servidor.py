@@ -216,6 +216,8 @@ def api_post(caminho, d):
     if caminho == "/api/melhorias":
         if d.get("acao") == "analisar":
             return {"novas": len(melhorias.analisar("semana" if d.get("periodo") == "semana" else "dia"))}
+        if d.get("acao") == "medir":
+            return {"medidas": len(melhorias.medir(forcar=True))}
         raise Erro(400, "ação desconhecida")
     m = re.match(r"^/api/melhorias/(\d+)$", caminho)
     if m:

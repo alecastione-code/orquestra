@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta
 
-from . import aovivo, coletores, config, custo, db, skills
+from . import aovivo, coletores, config, custo, db, efeito, skills
 
 PERGUNTA_ESTADO = re.compile(r"\b(status|estado|como (est[aá]|anda)|j[aá] terminou|cad[eê]|andamento|em que p[eé]|deu certo)\b", re.I)
 TRIVIAL = re.compile(r"^(ls|cd|pwd|cat|echo|git (status|log|diff|add|commit)|head|tail|sleep|true|which|open)\b")
@@ -193,7 +193,7 @@ def h_metricas(ini, dias):
     out = []
     cs, extra = metricas.cartoes()
     for c in cs:
-        if c["estado"] != "ruim":
+        if c["estado"] != "ruim" or c["id"] in efeito.DIARIAS:     # as diárias servem para medir o efeito, não geram cartão
             continue
         out.append(_s("metrica:" + c["id"], "Métrica fora da meta: %s" % c["titulo"],
                       "meta %s; últimas semanas %s %s (%s)" % (c["meta"], c["serie"], c["unidade"], extra["semanas"]),
@@ -223,8 +223,9 @@ def decidir(s):
     return "sugerida" if classificar_risco(s) == "alto" else "aplicada"
 
 
-def registrar(s, origem="analise"):
-    """Grava sugestão (dedupe pela chave enquanto não foi recusada/feita). Devolve id ou None."""
+def registrar(s, origem="analise", estado=None):
+    """Grava sugestão (dedupe pela chave enquanto não foi recusada/feita). Devolve id ou None.
+    estado="aplicada": cadastra já aplicada (sem criar tarefa). `s` pode trazer metrica, meta, linha_base e linha_base_em."""
     t = db.agora()
     risco = classificar_risco(s)
     with db.conectar() as con:
@@ -235,7 +236,12 @@ def registrar(s, origem="analise"):
                                                               s["executor"], risco, s["prioridade"], origem, t, t))
         mid = cur.lastrowid
         db.evento(con, "melhoria", "sugerida #%d: %s" % (mid, s["problema"]))
-    if decidir(dict(s, risco=risco)) == "aplicada":
+    if estado == "aplicada":
+        with db.conectar() as con:
+            con.execute("UPDATE melhorias SET estado='aplicada' WHERE id=?", (mid,))
+            db.evento(con, "melhoria-aplicada", "melhoria #%d cadastrada como aplicada: %s" % (mid, s["problema"][:100]))
+        _iniciar(mid, s)
+    elif decidir(dict(s, risco=risco)) == "aplicada":
         _aplicar(mid)
     return mid
 
@@ -247,6 +253,7 @@ def _aplicar(mid):
     with db.conectar() as con:
         con.execute("UPDATE melhorias SET estado='aplicada', tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), mid))
         db.evento(con, "melhoria-aplicada", "melhoria #%d aplicada (risco baixo): %s → tarefa #%d" % (mid, m["problema"][:100], tid))
+    _iniciar(mid)
     db.msg("orquestra", "orquestrador", "Melhoria #%d aplicada sozinha (risco baixo): %s → tarefa #%d. Recuse no painel se discordar." % (mid, m["problema"][:90], tid))
 
 
@@ -311,10 +318,86 @@ def recusar(mid, motivo=""):
 
 
 def feita(mid):
-    _get(mid)
+    m = _get(mid)
     with db.conectar() as con:
         con.execute("UPDATE melhorias SET estado='feita', atualizado=? WHERE id=?", (db.agora(), int(mid)))
         db.evento(con, "melhoria", "feita #%s" % mid)
+    if not m["efeito"]:
+        _iniciar(mid)
+
+
+# ------------------------------------------------------------------ efeito: a melhoria funcionou?
+def _leitura(metrica, dias):
+    try:
+        return efeito.valor(metrica, dias)
+    except Exception:       # métrica sem fonte (gh fora, sem transcript): fica sem leitura, não derruba a rodada
+        return None
+
+
+def contar_tarefa(chave, dias):
+    """Tarefas criadas à mão (nível ≤ 2) nesses dias cujo título normalizado é `chave`."""
+    dias = set(dias)
+    return sum(1 for t in db.tarefas() if not t.get("auto") and t["nivel"] <= 2 and _norm(t["titulo"]) == chave
+               and time.strftime("%Y-%m-%d", time.localtime(t["criado"])) in dias)
+
+
+def contar_cmd(prefixo, horas):
+    """Quantas vezes o comando (chave de 60 caracteres) aparece nas sessões tocadas nas últimas `horas`."""
+    return sum(1 for ss in coletores.claude_sessoes(horas=horas) for c in _bash_do_transcript(ss.get("arquivo")) if c[:60] == prefixo)
+
+
+def _iniciar(mid, extra=None, quando=None):
+    """Grava metrica, meta e linha de base de um cartão que acaba de ser aplicado/feito (ou, para cartão antigo, na data dele: `quando`).
+    Sem métrica ou sem linha de base legível o efeito fica sem_medida: nunca se inventa linha de base."""
+    m, extra = _get(mid), extra or {}
+    quando = quando or db.agora()
+    inf = {} if extra.get("metrica") or m["metrica"] else efeito.inferir(m["chave"], m["problema"], m["evidencia"], m["criado"])
+    metrica = extra.get("metrica") or m["metrica"] or inf.get("metrica", "")
+    meta = extra.get("meta") if extra.get("meta") is not None else inf.get("meta") if inf.get("meta") is not None else m["meta"]
+    base, base_em = extra.get("linha_base"), extra.get("linha_base_em")
+    if metrica and base is None:
+        base = inf.get("linha_base")
+        if base is None:
+            base = _leitura(metrica, efeito.dias_antes(quando))
+    if base is not None:
+        base_em = base_em or quando
+    with db.conectar() as con:
+        con.execute("UPDATE melhorias SET metrica=?, meta=?, linha_base=?, linha_base_em=?, efeito=?, aplicado_em=COALESCE(aplicado_em, ?) WHERE id=?",
+                    (metrica, meta, base, base_em, "aguardando" if metrica and base is not None else "sem_medida", quando, mid))
+    return _get(mid)
+
+
+def medir(dias=2, agora=None, forcar=False):
+    """Para cada cartão aplicado ou feito há pelo menos `dias` dias: lê a métrica de novo e marca o efeito (funcionou/nao_funcionou) comparando
+    com a linha de base e a meta. Cartão sem métrica é sem_medida. Mede no máximo uma vez a cada 20 h (forcar ignora). Devolve os cartões medidos."""
+    agora = agora or db.agora()
+    efeito._memo.clear()
+    out = []
+    for m in lista():
+        if m["estado"] not in ("aplicada", "feita"):
+            continue
+        if not m["efeito"]:
+            m = _iniciar(m["id"], quando=m["criado"])
+        if m["efeito"] == "sem_medida" or agora - (m["aplicado_em"] or agora) < dias * 86400:
+            continue
+        if not forcar and m["efeito_em"] and agora - m["efeito_em"] < 20 * 3600:
+            continue
+        v = _leitura(m["metrica"], efeito.dias_depois(m["aplicado_em"], agora))
+        e = efeito.julgar(m["linha_base"], v, m["meta"], efeito.melhor_se(m["metrica"]))
+        with db.conectar() as con:
+            con.execute("UPDATE melhorias SET efeito=?, efeito_valor=?, efeito_em=? WHERE id=?", (e, v, agora, m["id"]))
+            db.evento(con, "melhoria-efeito", "#%d %s: base %s → %s (meta %s)" % (m["id"], e, m["linha_base"], v, m["meta"]))
+        out.append({"id": m["id"], "problema": m["problema"], "metrica": m["metrica"], "efeito": e, "linha_base": m["linha_base"], "efeito_valor": v, "meta": m["meta"]})
+    return out
+
+
+def resumo_efeito():
+    """Contagem dos cartões aplicados/feitos por efeito (sem efeito gravado conta como sem_medida)."""
+    r = {"funcionou": 0, "nao_funcionou": 0, "sem_medida": 0, "aguardando": 0}
+    for m in lista():
+        if m["estado"] in ("aplicada", "feita"):
+            r[m["efeito"] if m["efeito"] in r else "sem_medida"] += 1
+    return r
 
 
 # ------------------------------------------------------------------ rodada diária às 22:00
@@ -336,6 +419,11 @@ def rodada_diaria(agora=None):
     if not deve_rodar(agora):
         return None
     novas = analisar("dia")
+    try:
+        medir()
+    except Exception as e:
+        with db.conectar() as con:
+            db.evento(con, "melhoria", "medir falhou: %s" % e)
     if novas:
         try:
             from . import notificar

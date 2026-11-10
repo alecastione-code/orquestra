@@ -129,26 +129,36 @@ _ci = {"quando": 0, "dados": None}
 _mesclados = {"quando": 0, "dados": None}
 
 
-def ci_minutos(repo=None, max_idade=600):
-    """Minutos de CI por dia (duração de cada run: updatedAt − startedAt). None se o gh não responder."""
+def runs_ci(repo=None, max_idade=600):
+    """[(dia, minutos)] de cada run de CI (updatedAt − startedAt). [] se o gh não responder."""
     from datetime import datetime
     if time.time() - _ci["quando"] < max_idade and _ci["dados"] is not None:
         return _ci["dados"]
     try:
-        runs = _rodar(["run", "list", "--repo", repo or config.repo_seller_turbo(), "--limit", "100", "--json",
+        runs = _rodar(["run", "list", "--repo", repo or config.repo_seller_turbo(), "--limit", "200", "--json",
                        "databaseId,startedAt,updatedAt,workflowName"], timeout=30)
     except Exception:
-        return None
-    por_dia = {}
+        return []
+    out = []
     for r in runs:
         try:
             a = datetime.fromisoformat(r["startedAt"].replace("Z", "+00:00"))
             b = datetime.fromisoformat(r["updatedAt"].replace("Z", "+00:00"))
         except (KeyError, ValueError, AttributeError):
             continue
-        dia = a.astimezone().strftime("%Y-%m-%d")
-        por_dia[dia] = por_dia.get(dia, 0.0) + max(0.0, (b - a).total_seconds() / 60.0)
-    _ci.update(quando=time.time(), dados=por_dia)
+        out.append((a.astimezone().strftime("%Y-%m-%d"), max(0.0, (b - a).total_seconds() / 60.0)))
+    _ci.update(quando=time.time(), dados=out)
+    return out
+
+
+def ci_minutos(repo=None, max_idade=600):
+    """Minutos de CI por dia. None se o gh não responder."""
+    runs = runs_ci(repo, max_idade)
+    if not runs:
+        return None
+    por_dia = {}
+    for dia, m in runs:
+        por_dia[dia] = por_dia.get(dia, 0.0) + m
     return por_dia
 
 

@@ -332,13 +332,21 @@ function telaMelhorias() {
   const l = cacheML || [];
   const agir = (m, ac) => h("button", { class: ac === "recusar" ? "sec" : "", onclick: async () => { try { await api("/api/melhorias/" + m.id, { acao: ac }); await carregar(); } catch (e) { alert(e.message); } } }, { aprovar: "Aprovar", recusar: "Recusar", feita: "Marcar feita" }[ac]);
   const campo = (rot, v) => v ? h("p", { class: "ef" }, h("strong", {}, rot + ": "), v) : null;
+  const EF = { funcionou: ["funcionou", "n1"], nao_funcionou: ["não funcionou", "n3"], sem_medida: ["sem medida", "n0"], aguardando: ["aguardando", ""] };
+  const feitas = l.filter((m) => m.estado === "aplicada" || m.estado === "feita");
+  const conta = (e) => feitas.filter((m) => (EF[m.efeito] ? m.efeito : "sem_medida") === e).length;
+  const num = (v) => v == null ? "—" : Number(v).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+  const selo = (m) => (m.estado === "aplicada" || m.estado === "feita") ? h("span", { class: "tag " + EF[EF[m.efeito] ? m.efeito : "sem_medida"][1] }, EF[EF[m.efeito] ? m.efeito : "sem_medida"][0]) : null;
+  const medida = (m) => m.metrica && m.linha_base != null ? h("p", { class: "ef" }, h("strong", {}, "Efeito: "), m.metrica + " · antes " + num(m.linha_base) + (m.efeito_valor != null ? " → agora " + num(m.efeito_valor) : " → aguardando medição") + (m.meta != null ? " · meta " + num(m.meta) : "")) : null;
   return h("section", { class: "card" }, h("h2", {}, "Melhorias sugeridas", h("em", {}, l.filter((m) => m.estado === "sugerida").length + " para decidir")),
     h("div", { class: "rec" }, h("button", { class: "btn", onclick: async () => { const r = await api("/api/melhorias", { acao: "analisar", periodo: "dia" }); alert(r.novas + " sugestão(ões) nova(s)."); await carregar(); } }, "Analisar agora (dia)"),
-      h("button", { class: "btn sec", onclick: async () => { const r = await api("/api/melhorias", { acao: "analisar", periodo: "semana" }); alert(r.novas + " sugestão(ões) nova(s)."); await carregar(); } }, "Analisar a semana")),
+      h("button", { class: "btn sec", onclick: async () => { const r = await api("/api/melhorias", { acao: "analisar", periodo: "semana" }); alert(r.novas + " sugestão(ões) nova(s)."); await carregar(); } }, "Analisar a semana"),
+      h("button", { class: "btn sec", onclick: async () => { const r = await api("/api/melhorias", { acao: "medir" }); alert(r.medidas + " melhoria(s) medida(s)."); await carregar(); } }, "Medir efeito")),
+    feitas.length ? h("div", { class: "kpis", style: "margin-bottom:12px" }, [["funcionou", "funcionaram"], ["nao_funcionou", "não funcionaram"], ["sem_medida", "sem medida"], ["aguardando", "aguardando"]].map(([e, rot]) => h("div", { class: "kpi" }, h("b", {}, String(conta(e))), h("span", {}, rot)))) : null,
     h("p", { class: "vazio" }, "Rodada automática todo dia às 22:00. Risco baixo e reversível é aplicado sozinho (vira tarefa e avisa o orquestrador); dinheiro, produção, permissões, segredos, apagar ou desligar skill esperam o seu OK."),
     l.filter((m) => m.estado === "aplicada").slice(0, 3).map((m) => h("div", { class: "resp", style: "margin-bottom:8px" }, h("b", {}, "Aplicada sozinha: "), m.problema + " → tarefa #" + m.tarefa_id)),
     l.length ? l.map((m) => h("div", { class: "skill" + (m.estado === "sugerida" ? "" : " off") },
-      h("div", {}, h("b", {}, m.problema), h("span", { class: "tag " + (m.estado === "sugerida" ? "" : m.estado === "aplicada" ? "n1" : "n0") }, m.estado + " · risco " + m.risco), campo("Evidência", m.evidencia), campo("Proposta", m.proposta),
+      h("div", {}, h("b", {}, m.problema), h("span", { class: "tag " + (m.estado === "sugerida" ? "" : m.estado === "aplicada" ? "n1" : "n0") }, m.estado + " · risco " + m.risco), selo(m), campo("Evidência", m.evidencia), campo("Proposta", m.proposta), medida(m),
         h("p", { class: "ef" }, h("strong", {}, "Ganho: "), m.ganho + " · ", h("strong", {}, "Custo: "), m.custo + " · ", h("strong", {}, "Executor: "), m.executor + " · ", h("strong", {}, "Risco: "), m.risco),
         m.tarefa_id ? h("p", { class: "ef" }, "→ tarefa #" + m.tarefa_id) : null),
       h("div", { class: "bt", style: "flex-direction:column" }, m.estado === "sugerida" ? [agir(m, "aprovar"), agir(m, "recusar")] : m.estado === "aprovada" || m.estado === "aplicada" ? [agir(m, "feita"), agir(m, "recusar")] : null)))

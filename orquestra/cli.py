@@ -95,11 +95,14 @@ def montar():
     dr = s.add_parser("diario"); dr.add_argument("linha"); dr.add_argument("--arquivo")
     ml = s.add_parser("melhorias").add_subparsers(dest="sub", required=True)
     ma = ml.add_parser("analisar"); mg = ma.add_mutually_exclusive_group(); mg.add_argument("--dia", action="store_true"); mg.add_argument("--semana", action="store_true")
+    mmed = ml.add_parser("medir", help="mede o efeito dos cartões aplicados/feitos há N dias"); mmed.add_argument("--dias", type=int, default=2); mmed.add_argument("--forcar", action="store_true"); mmed.add_argument("--json", action="store_true")
     mlst = ml.add_parser("lista"); mlst.add_argument("--estado", choices=["sugerida", "aplicada", "aprovada", "recusada", "feita"]); mlst.add_argument("--json", action="store_true")
     m1 = s.add_parser("melhoria").add_subparsers(dest="sub", required=True)
     for nome in ("aprovar", "recusar", "feita"):
         x = m1.add_parser(nome); x.add_argument("id", type=int)
     mn = m1.add_parser("nova"); mn.add_argument("--problema", required=True); mn.add_argument("--evidencia", default=""); mn.add_argument("--proposta", default="")
+    mn.add_argument("--metrica", default=""); mn.add_argument("--meta", type=float); mn.add_argument("--linha-base", type=float); mn.add_argument("--base-em", help="AAAA-MM-DD")
+    mn.add_argument("--aplicada", action="store_true", help="cadastra já aplicada (sem criar tarefa)")
     mn.add_argument("--ganho", default=""); mn.add_argument("--custo", default=""); mn.add_argument("--executor", default="Sonnet"); mn.add_argument("--risco", default="baixo")
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
@@ -248,12 +251,24 @@ def main(argv=None, out=None):
                 P("%d sugestão(ões) nova(s)" % len(novas))
                 for m in novas:
                     P("#%-3d [%.0f] %s\n   ↳ %s" % (m["id"], m["prioridade"], m["problema"], m["proposta"]))
+                if not a.semana:
+                    for m in melhorias.medir():
+                        P("efeito #%-3d %s" % (m["id"], m["efeito"]))
+            elif a.sub == "medir":
+                med = melhorias.medir(a.dias, forcar=a.forcar)
+                if a.json:
+                    P(json.dumps(med, ensure_ascii=False, indent=1))
+                for m in ([] if a.json else med):
+                    P("#%-3d %-13s base %s → %s (meta %s) · %s · %s" % (m["id"], m["efeito"], m["linha_base"], m["efeito_valor"], m["meta"], m["metrica"], m["problema"][:60]))
+                if not a.json:
+                    r = melhorias.resumo_efeito()
+                    P("%d funcionaram · %d não · %d sem medida · %d aguardando" % (r["funcionou"], r["nao_funcionou"], r["sem_medida"], r["aguardando"]))
             else:
                 ls = melhorias.lista(a.estado)
                 if a.json:
                     P(json.dumps(ls, ensure_ascii=False, indent=1))
                 for m in ([] if a.json else ls):
-                    P("#%-3d %-9s [%.0f] %s  (%s · %s)" % (m["id"], m["estado"], m["prioridade"], m["problema"], m["executor"], m["risco"]))
+                    P("#%-3d %-9s %-13s [%.0f] %s  (%s · %s)" % (m["id"], m["estado"], m["efeito"] or "-", m["prioridade"], m["problema"], m["executor"], m["risco"]))
         elif a.cmd == "melhoria":
             from . import melhorias
             if a.sub == "aprovar":
@@ -263,7 +278,10 @@ def main(argv=None, out=None):
             elif a.sub == "feita":
                 melhorias.feita(a.id); P("melhoria %d feita" % a.id)
             else:
-                i = melhorias.registrar(melhorias._s("manual:%s" % a.problema[:60], a.problema, a.evidencia, a.proposta, a.ganho, a.custo, a.executor, a.risco, 5.0), "manual")
+                nova = melhorias._s("manual:%s" % a.problema[:60], a.problema, a.evidencia, a.proposta, a.ganho, a.custo, a.executor, a.risco, 5.0)
+                nova.update(metrica=a.metrica, meta=a.meta, linha_base=a.linha_base,
+                            linha_base_em=datetime.strptime(a.base_em, "%Y-%m-%d").timestamp() if a.base_em else None)
+                i = melhorias.registrar(nova, "manual", "aplicada" if a.aplicada else None)
                 P("melhoria %s" % (i if i else "já existe (mesma chave)"))
         elif a.cmd == "fila":
             from . import orcamento

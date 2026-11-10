@@ -117,7 +117,8 @@ class TestOtimizarEMelhorias(BaseCustos):
 class TestMetricas(BaseCustos):
     def test_cartoes_e_estados(self):
         cs, extra = metricas.cartoes()
-        self.assertEqual([c["id"] for c in cs], ["tokens_pr", "gate_1a", "retrabalho", "perguntas", "tempo_ar", "correcoes", "passos"])
+        self.assertEqual([c["id"] for c in cs], ["tokens_pr", "gate_1a", "retrabalho", "perguntas", "tempo_ar", "correcoes", "passos",
+                                              "custo_dia", "custo_dia_opus", "custo_dia_sonnet", "rodadas_igual_dia", "minutos_gate", "minutos_build"])
         self.assertTrue(all(len(c["serie"]) == 4 for c in cs))
         self.assertEqual(extra["semanas"][-1], "esta")
         # 3 tarefas revisadas: 1 quebrou o gate (67% < 80%) e 2 voltaram (67% > 15%)
@@ -162,7 +163,7 @@ class TestMetricas(BaseCustos):
 
     def test_cli_metricas_e_custos_skills(self):
         self.assertIn("Gate verde", orq("metricas")[1])
-        self.assertEqual(len(json.loads(orq("metricas", "--json")[1])["cartoes"]), 7)
+        self.assertEqual(len(json.loads(orq("metricas", "--json")[1])["cartoes"]), 13)
         self.assertIn("Custo por skill", orq("skills", "custo", "--semana")[1])
 
 

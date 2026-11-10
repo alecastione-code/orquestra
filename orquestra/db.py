@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS melhorias (
   id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL, problema TEXT NOT NULL, evidencia TEXT DEFAULT '',
   proposta TEXT DEFAULT '', ganho TEXT DEFAULT '', custo TEXT DEFAULT '', executor TEXT DEFAULT '', risco TEXT DEFAULT '',
   prioridade REAL NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'sugerida' CHECK(estado IN ('sugerida','aplicada','aprovada','recusada','feita')),
-  tarefa_id INTEGER, origem TEXT DEFAULT 'analise', criado REAL NOT NULL, atualizado REAL NOT NULL);
+  tarefa_id INTEGER, origem TEXT DEFAULT 'analise', criado REAL NOT NULL, atualizado REAL NOT NULL,
+  metrica TEXT DEFAULT '', linha_base REAL, linha_base_em REAL, meta REAL, efeito TEXT DEFAULT '', efeito_valor REAL, efeito_em REAL, aplicado_em REAL);
 CREATE INDEX IF NOT EXISTS ix_melhorias_chave ON melhorias(chave);
 CREATE TABLE IF NOT EXISTS analise_transcript (
   arquivo TEXT PRIMARY KEY, fonte TEXT NOT NULL, mtime REAL NOT NULL, tam INTEGER NOT NULL, dados TEXT NOT NULL);
@@ -98,6 +99,11 @@ def _migrar(con):
     sql_m = con.execute("SELECT sql FROM sqlite_master WHERE name='melhorias'").fetchone()
     if sql_m and "aplicada" not in sql_m[0]:
         _reconstruir(con, "melhorias")
+    colm = [r[1] for r in con.execute("PRAGMA table_info(melhorias)")]
+    for nome, tipo in (("metrica", "TEXT DEFAULT ''"), ("linha_base", "REAL"), ("linha_base_em", "REAL"), ("meta", "REAL"),
+                       ("efeito", "TEXT DEFAULT ''"), ("efeito_valor", "REAL"), ("efeito_em", "REAL"), ("aplicado_em", "REAL")):
+        if nome not in colm:
+            con.execute("ALTER TABLE melhorias ADD COLUMN %s %s" % (nome, tipo))
     """Bancos antigos: amplia o CHECK de estado (reconstrói a tabela) e acrescenta colunas novas."""
     sql = con.execute("SELECT sql FROM sqlite_master WHERE name='tarefas'").fetchone()[0]
     if "aguardando" not in sql:
