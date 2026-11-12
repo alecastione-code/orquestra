@@ -195,6 +195,23 @@ class TestMetricasNovas(BaseEfeito):
         hoje = time.strftime("%Y-%m-%d")
         self.assertEqual(efeito.valor("tarefa:conferir fila N no ar", [hoje]), 3.0)
 
+    def test_tarefa_do_gate_nao_entra_na_medicao(self):
+        db.tarefa_nova("Conferir fila 7 no ar", nivel=1)
+        db.tarefa_nova("Conferir fila 8 no ar", nivel=1, projeto="gate")
+        hoje = time.strftime("%Y-%m-%d")
+        self.assertEqual(efeito.valor("tarefa:conferir fila N no ar", [hoje]), 1.0)
+
+    def test_comando_ignora_atribuicoes_iniciais_e_vazio(self):
+        comando = "curl -s https://x/api/pedidos?status=aberto"
+        linhas = []
+        for c in (comando, "L=x; F=y && " + comando, "L=/caminho/bastante/longo/para/arquivo; F=/outro/caminho"):
+            linhas.append(json.dumps({"message": {"role": "assistant", "content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": c}}]}}))
+        self.escreve("claude/projects/p/s.jsonl", "\n".join(linhas) + "\n")
+        hoje = time.strftime("%Y-%m-%d")
+        self.assertEqual(efeito.valor("cmd:" + comando, [hoje]), 2.0)
+        self.assertEqual(efeito.valor("cmd:L=/caminho", [hoje]), 0.0)
+
 
 def jsonl(*linhas):
     return "".join(json.dumps(l) + "\n" for l in linhas)

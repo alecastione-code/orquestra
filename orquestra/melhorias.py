@@ -339,7 +339,7 @@ def _leitura(metrica, dias):
 def contar_tarefa(chave, dias):
     """Tarefas criadas à mão (nível ≤ 2) nesses dias cujo título normalizado é `chave`."""
     dias = set(dias)
-    return sum(1 for t in db.tarefas() if not t.get("auto") and t["nivel"] <= 2 and _norm(t["titulo"]) == chave
+    return sum(1 for t in db.tarefas() if not t.get("auto") and t.get("projeto") != "gate" and t["nivel"] <= 2 and _norm(t["titulo"]) == chave
                and time.strftime("%Y-%m-%d", time.localtime(t["criado"])) in dias)
 
 
