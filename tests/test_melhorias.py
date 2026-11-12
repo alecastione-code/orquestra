@@ -39,6 +39,21 @@ class TestHeuristicas(Base):
             db.tarefa_nova("Conferir fila %d no ar" % i, nivel=1)
         self.assertIn("repetido-tarefa", self.chaves())
 
+    def test_gate_do_ci_nao_e_tarefa_criada_a_mao(self):
+        for i in range(3):
+            db.tarefa_nova("Gate #%d · testes 1/2 · máquina 2 · 2ª tentativa" % i, nivel=1, projeto="gate")
+        self.assertNotIn("repetido-tarefa", self.chaves())
+
+    def test_comando_apos_atribuicoes_e_contado(self):
+        cmd = "curl -s https://x/api/pedidos?status=aberto"
+        self.escreve("claude/projects/p/s.jsonl", bash("L=x; F=y && " + cmd) * 3)
+        rep = [m for m in melhorias.analisar() if m["chave"].startswith("repetido-cmd:")]
+        self.assertEqual([m["chave"] for m in rep], ["repetido-cmd:" + cmd])
+
+    def test_so_atribuicoes_nao_contam_como_comando(self):
+        self.escreve("claude/projects/p/s.jsonl", bash("L=/caminho/bastante/longo/para/arquivo; F=/outro/caminho") * 3)
+        self.assertNotIn("repetido-cmd", self.chaves())
+
     def test_espera_sem_vigia_quando_dono_pergunta_estado(self):
         db.msg("dono", "orquestrador", "como está o T477? já terminou?")
         self.assertIn("espera-sem-vigia", self.chaves())

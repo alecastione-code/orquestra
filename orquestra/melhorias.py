@@ -11,6 +11,7 @@ from . import aovivo, coletores, config, custo, db, efeito, skills
 
 PERGUNTA_ESTADO = re.compile(r"\b(status|estado|como (est[aá]|anda)|j[aá] terminou|cad[eê]|andamento|em que p[eé]|deu certo)\b", re.I)
 TRIVIAL = re.compile(r"^(ls|cd|pwd|cat|echo|git (status|log|diff|add|commit)|head|tail|sleep|true|which|open)\b")
+ATRIBUICOES_INICIAIS = re.compile(r"^\s*(?:[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\"|[^\s;&]+)\s*(?:(?:;|&&)\s*)?)+")
 NIVEL_DO_EXECUTOR = {"haiku": 1, "sonnet": 2, "orquestrador": 3, "script": 0, "codex": 2}
 
 
@@ -31,7 +32,7 @@ def _norm(txt):
 # ------------------------------------------------------------------ heurísticas
 def h_trabalho_repetido(ini, dias):
     out = []
-    cont = Counter(_norm(t["titulo"]) for t in db.tarefas() if t["criado"] >= ini and t["nivel"] <= 2 and not t.get("auto"))
+    cont = Counter(_norm(t["titulo"]) for t in db.tarefas() if t["criado"] >= ini and t["nivel"] <= 2 and not t.get("auto") and t.get("projeto") != "gate")
     for titulo, n in cont.items():
         if n >= 3:
             out.append(_s("repetido-tarefa:" + titulo, "Mesma tarefa criada %d× à mão" % n, "título normalizado: “%s” (%d vezes no período)" % (titulo, n),
@@ -60,7 +61,8 @@ def _bash_do_transcript(arq):
             o = json.loads(l)
             for x in o["message"]["content"]:
                 if x.get("type") == "tool_use" and x.get("name") == "Bash":
-                    c = aovivo.ocultar((x.get("input") or {}).get("command", ""), 90)
+                    c = ATRIBUICOES_INICIAIS.sub("", (x.get("input") or {}).get("command", "")).strip()
+                    c = aovivo.ocultar(c, 90)
                     if len(c) >= 25 and not TRIVIAL.match(c):
                         saida.append(c)
         except (ValueError, KeyError, TypeError):
