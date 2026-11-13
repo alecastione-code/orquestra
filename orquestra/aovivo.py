@@ -585,16 +585,20 @@ AMOSTRADOR = Amostrador()
 
 
 def fotografia(max_idade=6):
+    """A amostra é do laço; a requisição só amostra se não houver nenhuma ou se ninguém estiver amostrando (13/11: amostra levava 20 s e cada requisição esperava na trava, 60 s+)."""
     if time.time() - AMOSTRADOR.ultima["quando"] > max_idade:
+        if AMOSTRADOR.ultima["quando"] and AMOSTRADOR.lock.locked():
+            return AMOSTRADOR.ultima
         return AMOSTRADOR.amostrar()
     return AMOSTRADOR.ultima
 
 
 def loop(intervalo=3):
     while True:
+        t0 = time.time()
         try:
             AMOSTRADOR.amostrar()
         except Exception as e:  # nunca morre
             import sys
             print("ao-vivo falhou:", e, file=sys.stderr)
-        time.sleep(intervalo)
+        time.sleep(max(intervalo, 2 * (time.time() - t0)))      # amostra lenta não vira laço a 100% de CPU

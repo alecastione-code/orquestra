@@ -525,7 +525,18 @@ function desenhar() {
   if (abaDesenhada !== aba) { main.replaceChildren(...novo.childNodes); abaDesenhada = aba; }
   else patchFilhos(main, novo);
 }
+// 13/11: uma carga por vez. Antes, o setInterval de 5 s disparava outra /api/visao com a anterior ainda aberta;
+// quando o servidor passava de 5 s, os pedidos se empilhavam e o app não abria mais.
+let carregando = false, carregarDeNovo = false;
 async function carregar() {
+  if (carregando) { carregarDeNovo = true; return; }
+  carregando = true;
+  try { await carregarAgora(); } finally {
+    carregando = false;
+    if (carregarDeNovo) { carregarDeNovo = false; setTimeout(carregar, 0); }
+  }
+}
+async function carregarAgora() {
   try {
     V = await api("/api/visao");
     if (aba === "aovivo") cacheAV = await api("/api/ao-vivo");

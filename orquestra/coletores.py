@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from datetime import datetime
 
@@ -277,6 +278,9 @@ _titulos_app = {"mtime": 0, "v": {}, "ids": {}}
 def titulos_do_app():
     """{id da sessão CLI: título} lido dos metadados do app (só `cliSessionId` e `title`; o resto do arquivo é ignorado)."""
     base = config.sessoes_app()
+    if _titulos_app.get("base") == base and time.time() - _titulos_app.get("lido", 0) < 30:
+        return _titulos_app["v"]      # 13/11: era 1 glob + ~1.250 stat por sessão (214 sessões = 9 s por coleta)
+    _titulos_app["lido"] = time.time()
     arqs = glob.glob(os.path.join(base, "*", "*", "local_*.json"))
     try:
         mt = max([os.path.getmtime(p) for p in arqs] + [0])
@@ -412,7 +416,18 @@ def coletar_tudo():
     return d
 
 
+_trava_coleta = threading.Lock()
+
+
 def retrato(max_idade=75):
-    if time.time() - _ultimo["quando"] > max_idade:
+    """Coleta cacheada. Só 1 coleta por vez: quem chega com outra em curso e já há dado recebe o dado anterior (13/11: coletas em paralelo empilhavam)."""
+    if time.time() - _ultimo["quando"] <= max_idade:
+        return _ultimo["dados"]
+    if not _trava_coleta.acquire(blocking=not _ultimo.get("dados")):
+        return _ultimo["dados"]
+    try:
+        if time.time() - _ultimo["quando"] <= max_idade:
+            return _ultimo["dados"]
         return coletar_tudo()
-    return _ultimo["dados"]
+    finally:
+        _trava_coleta.release()
