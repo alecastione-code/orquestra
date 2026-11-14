@@ -150,14 +150,10 @@ def energia_top(pids=None, timeout=12):
 
 def _apps_por_cli():
     """cliSessionId -> json da sessão no app (arquivada, rodada agendada, resumo do turno)."""
+    from .appjson import ler_todas
     apps = {}
-    for p in glob.glob(os.path.join(config.sessoes_app(), "*", "*", "local_*.json")):
-        try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if isinstance(d, dict) and d.get("cliSessionId"):
+    for d in ler_todas():
+        if d.get("cliSessionId"):
             apps[d["cliSessionId"]] = d
     return apps
 

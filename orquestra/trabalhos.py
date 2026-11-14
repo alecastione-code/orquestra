@@ -173,16 +173,8 @@ def deploys_minutos(agora=None):
 # ---------------------------------------------------------------- sessões do app
 def sessoes_app(todas=False):
     """Sessões do app; `todas` inclui as arquivadas (para achar a sessão nova e as rodadas do arquivador)."""
-    out = []
-    for p in glob.glob(os.path.join(config.sessoes_app(), "*", "*", "local_*.json")):
-        try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if isinstance(d, dict) and d.get("cliSessionId") and (todas or not d.get("isArchived")):
-            out.append(d)
-    return out
+    from .appjson import ler_todas
+    return [d for d in ler_todas() if d.get("cliSessionId") and (todas or not d.get("isArchived"))]
 
 
 def _transcript(cli):

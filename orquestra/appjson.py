@@ -1,0 +1,44 @@
+"""Leitura dos JSON de sessão do app Claude com cache por (mtime, tamanho).
+
+14/11: são ~2.800 arquivos; reler e decodificar todos a cada 3 s (Ao vivo) e a cada pedido da Visão
+deixava o servidor a 45–95% de CPU direto. Agora só relê o arquivo que mudou; o resto custa um stat."""
+import glob
+import json
+import os
+import threading
+
+from . import config
+
+_cache = {}          # caminho -> (mtime_ns, tamanho, dict ou None)
+_trava = threading.Lock()
+
+
+def ler_todas():
+    """Lista de dicts (cópias rasas) de todas as sessões do app, arquivadas inclusive."""
+    out, vistos = [], set()
+    for p in glob.glob(os.path.join(config.sessoes_app(), "*", "*", "local_*.json")):
+        vistos.add(p)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        with _trava:
+            c = _cache.get(p)
+        if c and c[0] == st.st_mtime_ns and c[1] == st.st_size:
+            d = c[2]
+        else:
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    d = json.load(f)
+            except (OSError, ValueError):
+                d = None
+            if not isinstance(d, dict):
+                d = None
+            with _trava:
+                _cache[p] = (st.st_mtime_ns, st.st_size, d)
+        if d is not None:
+            out.append(dict(d))
+    with _trava:
+        for p in [p for p in _cache if p not in vistos]:
+            del _cache[p]
+    return out
