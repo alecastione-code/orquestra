@@ -185,61 +185,79 @@ def _nivel_modelo(m):
 
 
 def _ler_transcript(caminho, mtime, tam):
-    chave = caminho
-    c = _cache_transcript.get(chave)
+    """Resumo do transcript. 14/11: incremental: o arquivo só cresce, então relê só os bytes novos desde a última
+    leitura (antes uma sessão ativa era relida inteira, dezenas de MB, a cada coleta)."""
+    c = _cache_transcript.get(caminho)
     if c and c["mtime"] == mtime and c["tam"] == tam:
         return c
-    msgs, cwd, ultimo_modelo = {}, None, None
-    titulo_custom, primeiro, branch = None, None, None
-    with _abrir(caminho, encoding="utf-8", errors="replace") as f:
-        for linha in f:
-            if '"custom-title"' in linha:
-                try:
-                    titulo_custom = json.loads(linha).get("customTitle") or titulo_custom
-                except ValueError:
-                    pass
-                continue
-            quer_prompt = primeiro is None and ('"role":"user"' in linha or '"role": "user"' in linha)
-            if '"usage"' not in linha and not quer_prompt and not (cwd is None and '"cwd"' in linha):
-                continue
+    with _abrir(caminho, "rb") as f:
+        e, pos = None, 0
+        if c and tam >= c["_pos"] and c.get("_estado"):
+            # confere que o começo não mudou (o arquivo só cresceu): os últimos bytes já lidos têm de ser os mesmos
+            f.seek(max(0, c["_pos"] - len(c["_marca"])))
+            if f.read(len(c["_marca"])) == c["_marca"]:
+                e, pos = c["_estado"], c["_pos"]
+        if e is None:
+            e = {"msgs": {}, "cwd": None, "ultimo_modelo": None, "titulo_custom": None, "primeiro": None, "branch": None}
+            pos = 0
+        f.seek(pos)
+        bloco = f.read()
+    msgs = e["msgs"]
+    fim = bloco.rfind(b"\n") + 1          # linha incompleta no fim fica para a próxima leitura
+    for bl in bloco[:fim].splitlines():
+        linha = bl.decode("utf-8", "replace")
+        if '"custom-title"' in linha:
             try:
-                o = json.loads(linha)
+                e["titulo_custom"] = json.loads(linha).get("customTitle") or e["titulo_custom"]
             except ValueError:
-                continue
-            if cwd is None and isinstance(o.get("cwd"), str):
-                cwd = o["cwd"]
-            if branch is None and o.get("gitBranch") not in (None, "", "HEAD"):
-                branch = o["gitBranch"]
-            if quer_prompt and isinstance(o.get("message"), dict) and not o.get("isMeta"):
-                c = o["message"].get("content")
-                t = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text") if isinstance(c, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c) else ""
-                t = t.strip()
-                if t and not t.startswith(("<", "[Request interrupted", "Caveat:")):
-                    primeiro = ocultar(t.splitlines()[0], 70)
-            m = o.get("message") if isinstance(o.get("message"), dict) else None
-            if not m or not isinstance(m.get("usage"), dict):
-                continue
-            modelo = m.get("model")
-            if not modelo or modelo.startswith("<"):
-                continue
-            u = m["usage"]
-            ts = o.get("timestamp")
-            try:
-                dia = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
-            except ValueError:
-                dia = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d")
-            ultimo_modelo = modelo
-            # a mesma mensagem aparece em várias linhas (streaming): vale a última
-            msgs[m.get("id") or o.get("uuid") or len(msgs)] = (
-                modelo, dia, int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
-                int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0))
+                pass
+            continue
+        quer_prompt = e["primeiro"] is None and ('"role":"user"' in linha or '"role": "user"' in linha)
+        if '"usage"' not in linha and not quer_prompt and not (e["cwd"] is None and '"cwd"' in linha):
+            continue
+        try:
+            o = json.loads(linha)
+        except ValueError:
+            continue
+        if not isinstance(o, dict):
+            continue
+        if e["cwd"] is None and isinstance(o.get("cwd"), str):
+            e["cwd"] = o["cwd"]
+        if e["branch"] is None and o.get("gitBranch") not in (None, "", "HEAD"):
+            e["branch"] = o["gitBranch"]
+        if quer_prompt and isinstance(o.get("message"), dict) and not o.get("isMeta"):
+            cont = o["message"].get("content")
+            t = cont if isinstance(cont, str) else " ".join(x.get("text", "") for x in cont if isinstance(x, dict) and x.get("type") == "text") if isinstance(cont, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in cont) else ""
+            t = t.strip()
+            if t and not t.startswith(("<", "[Request interrupted", "Caveat:")):
+                e["primeiro"] = ocultar(t.splitlines()[0], 70)
+        m = o.get("message") if isinstance(o.get("message"), dict) else None
+        if not m or not isinstance(m.get("usage"), dict):
+            continue
+        modelo = m.get("model")
+        if not modelo or modelo.startswith("<"):
+            continue
+        u = m["usage"]
+        ts = o.get("timestamp")
+        try:
+            dia = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
+        except ValueError:
+            dia = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d")
+        e["ultimo_modelo"] = modelo
+        # a mesma mensagem aparece em várias linhas (streaming): vale a última
+        msgs[m.get("id") or o.get("uuid") or len(msgs)] = (
+            modelo, dia, int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
+            int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0))
     tokens = {}
-    for modelo, dia, i, o, ca in msgs.values():
+    for modelo, dia, i, o_, ca in msgs.values():
         t = tokens.setdefault(dia, {}).setdefault(modelo, {"entrada": 0, "saida": 0, "cache": 0})
-        t["entrada"] += i; t["saida"] += o; t["cache"] += ca
-    r = {"mtime": mtime, "tam": tam, "cwd": cwd, "modelo": ultimo_modelo, "tokens": tokens,
-         "titulo_custom": titulo_custom, "primeiro_prompt": primeiro, "branch": branch}
-    _cache_transcript[chave] = r
+        t["entrada"] += i; t["saida"] += o_; t["cache"] += ca
+    r = {"mtime": mtime, "tam": tam, "cwd": e["cwd"], "modelo": e["ultimo_modelo"], "tokens": tokens,
+         "titulo_custom": e["titulo_custom"], "primeiro_prompt": e["primeiro"], "branch": e["branch"],
+         "_pos": pos + fim, "_estado": e,
+         "_marca": (e.get("_marca_ant", b"") + bloco[:fim])[-64:] if pos else bloco[max(0, fim - 64):fim]}
+    e["_marca_ant"] = r["_marca"]
+    _cache_transcript[caminho] = r
     return r
 
 
@@ -276,29 +294,19 @@ _titulos_app = {"mtime": 0, "v": {}, "ids": {}}
 
 
 def titulos_do_app():
-    """{id da sessão CLI: título} lido dos metadados do app (só `cliSessionId` e `title`; o resto do arquivo é ignorado)."""
+    """{id da sessão CLI: título} lido dos metadados do app (só `cliSessionId` e `title`).
+    14/11: usa o cache por arquivo de appjson (só relê o JSON que mudou) e guarda 30 s contados do FIM da leitura;
+    antes qualquer sessão ativa mudava o mtime máximo e as ~2.800 sessões eram relidas inteiras (Visão de 2 min com a máquina carregada)."""
+    from . import appjson
     base = config.sessoes_app()
     if _titulos_app.get("base") == base and time.time() - _titulos_app.get("lido", 0) < 30:
-        return _titulos_app["v"]      # 13/11: era 1 glob + ~1.250 stat por sessão (214 sessões = 9 s por coleta)
-    _titulos_app["lido"] = time.time()
-    arqs = glob.glob(os.path.join(base, "*", "*", "local_*.json"))
-    try:
-        mt = max([os.path.getmtime(p) for p in arqs] + [0])
-    except OSError:
-        mt = 0
-    if mt == _titulos_app["mtime"] and _titulos_app.get("base") == base:
         return _titulos_app["v"]
     v, ids = {}, {}
-    for p in arqs:
-        try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if isinstance(d, dict) and d.get("title") and d.get("cliSessionId"):
+    for d in appjson.ler_todas(com_caminho=True):
+        if d.get("title") and d.get("cliSessionId"):
             v[str(d["cliSessionId"])] = str(d["title"])
-            ids[str(d["cliSessionId"])] = os.path.splitext(os.path.basename(p))[0]      # local_<id>: o que o link do app abre
-    _titulos_app.update(mtime=mt, v=v, ids=ids, base=base)
+            ids[str(d["cliSessionId"])] = os.path.splitext(os.path.basename(d["_arquivo"]))[0]      # local_<id>: o que o link do app abre
+    _titulos_app.update(v=v, ids=ids, base=base, lido=time.time())
     return v
 
 
@@ -420,14 +428,31 @@ _trava_coleta = threading.Lock()
 
 
 def retrato(max_idade=75):
-    """Coleta cacheada. Só 1 coleta por vez: quem chega com outra em curso e já há dado recebe o dado anterior (13/11: coletas em paralelo empilhavam)."""
+    """Coleta cacheada. Só 1 coleta por vez. 14/11: com dado na mão, quem pede nunca espera a coleta: recebe o dado que
+    já existe e, se ele passou de `max_idade`, uma coleta nova sai em 2º plano (antes 1 Visão chegava a coletar 3 vezes)."""
     if time.time() - _ultimo["quando"] <= max_idade:
         return _ultimo["dados"]
-    if not _trava_coleta.acquire(blocking=not _ultimo.get("dados")):
+    if _ultimo.get("dados"):
+        if _trava_coleta.acquire(blocking=False):
+            threading.Thread(target=_coletar_e_soltar, daemon=True).start()
         return _ultimo["dados"]
-    try:
-        if time.time() - _ultimo["quando"] <= max_idade:
+    with _trava_coleta:
+        if time.time() - _ultimo["quando"] <= max_idade and _ultimo.get("dados"):
             return _ultimo["dados"]
         return coletar_tudo()
+
+
+def _coletar_e_soltar():
+    try:
+        coletar_tudo()
+    except Exception as e:  # nunca morre
+        import sys
+        print("coleta falhou:", e, file=sys.stderr)
     finally:
         _trava_coleta.release()
+
+
+def coletar_tudo_uma_vez():
+    """Para o laço de coleta: não roda em paralelo com outra coleta já em curso."""
+    with _trava_coleta:
+        return coletar_tudo()

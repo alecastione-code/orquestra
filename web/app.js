@@ -525,37 +525,48 @@ function desenhar() {
   if (abaDesenhada !== aba) { main.replaceChildren(...novo.childNodes); abaDesenhada = aba; }
   else patchFilhos(main, novo);
 }
-// 13/11: uma carga por vez. Antes, o setInterval de 5 s disparava outra /api/visao com a anterior ainda aberta;
-// quando o servidor passava de 5 s, os pedidos se empilhavam e o app não abria mais.
-let carregando = false, carregarDeNovo = false;
-async function carregar() {
-  if (carregando) { carregarDeNovo = true; return; }
-  carregando = true;
-  try { await carregarAgora(); } finally {
-    carregando = false;
-    if (carregarDeNovo) { carregarDeNovo = false; setTimeout(carregar, 0); }
-  }
+// 14/11: cada fonte (visão e a aba aberta) busca por conta própria, no máximo 1 pedido em voo por fonte
+// (o setInterval não empilha). Antes era 1 carga por vez em série: com a /api/visao lenta, trocar de aba
+// esperava a carga da aba anterior e a tela ficava presa na 1ª página. Agora a aba nova desenha na hora
+// (com o que já tem ou "Carregando…") e redesenha assim que a sua resposta chega.
+const FONTES = {
+  aovivo: [() => "/api/ao-vivo", (d) => { cacheAV = d; }],
+  custos: [() => "/api/custos?periodo=" + periodoCU + "&por=" + porCU, (d) => { cacheCU = d; }],
+  metricas: [() => "/api/metricas", (d) => { cacheMT = d; }],
+  melhorias: [() => "/api/melhorias", (d) => { cacheML = d; }],
+  dia: [() => "/api/linha-do-tempo", (d) => { cacheDia = d; }],
+  seller: [() => "/api/seller-turbo", (d) => { cacheST = d; }],
+  tarefas: [() => "/api/tarefas", (d) => { cacheTar = d; }],
+  conversa: [() => "/api/mensagens?limite=100", (d) => { cacheMsg = d; }],
+  projetos: [() => "/api/projetos", (d) => { cachePrj = d; }],
+  hierarquia: [() => "/api/hierarquia", (d) => { const ant = cacheHI; cacheHI = d; if (abaDesenhada === "hierarquia") sairam(ant, cacheHI); }, (e) => ({ erro: e.message })],
+  skills: [() => "/api/skills", (d) => { cacheSkills = d; }],
+};
+const emVoo = {};
+function buscar(chave, url, guardar, seErro) {
+  const v = emVoo[chave];
+  if (v && v.url === url) return v.p;              // o mesmo pedido já está a caminho: espera o mesmo, não dispara outro
+  let p = api(url);
+  if (seErro) p = p.catch(seErro);
+  const item = { url };
+  item.p = p.then((d) => { if (emVoo[chave] === item) guardar(d); }).finally(() => { if (emVoo[chave] === item) delete emVoo[chave]; });
+  emVoo[chave] = item;
+  return item.p;
 }
-async function carregarAgora() {
-  try {
-    V = await api("/api/visao");
-    if (aba === "aovivo") cacheAV = await api("/api/ao-vivo");
-    if (aba === "custos") cacheCU = await api("/api/custos?periodo=" + periodoCU + "&por=" + porCU);
-    if (aba === "metricas") cacheMT = await api("/api/metricas");
-    if (aba === "melhorias") cacheML = await api("/api/melhorias");
-    if (aba === "dia") cacheDia = await api("/api/linha-do-tempo");
-    if (aba === "seller") cacheST = await api("/api/seller-turbo");
-    if (aba === "tarefas") cacheTar = await api("/api/tarefas");
-    if (aba === "conversa") cacheMsg = await api("/api/mensagens?limite=100");
-    if (aba === "projetos") cachePrj = await api("/api/projetos");
-    if (aba === "hierarquia") { const ant = cacheHI; cacheHI = await api("/api/hierarquia").catch((e) => ({ erro: e.message })); if (abaDesenhada === "hierarquia") sairam(ant, cacheHI); }
-    if (aba === "skills") cacheSkills = await api("/api/skills");
-    desenhar();
-  } catch (e) { console.error("falha ao atualizar o painel:", e); $("#pulso").classList.add("off"); $("#pulso span").textContent = "sem conexão com o servidor"; }
+function semConexao(e) { console.error("falha ao atualizar o painel:", e); $("#pulso").classList.add("off"); $("#pulso span").textContent = "sem conexão com o servidor"; }
+function carregar() {
+  const a = aba, f = FONTES[a];
+  const redesenha = () => { if (aba === a) desenhar(); };
+  const pv = buscar("visao", "/api/visao", (d) => { V = d; });
+  if (pv) pv.then(redesenha, semConexao);
+  const pf = f && buscar(a, f[0](), f[1], f[2]);
+  if (pf) pf.then(redesenha, semConexao);
+  return Promise.all([pv, pf].map((p) => p && p.catch(() => {})));
 }
 $("#abas").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  aba = b.dataset.aba; history.replaceState(null, "", "#" + aba); document.querySelectorAll("#abas button").forEach((x) => x.classList.toggle("on", x === b)); carregar();
+  aba = b.dataset.aba; history.replaceState(null, "", "#" + aba); document.querySelectorAll("#abas button").forEach((x) => x.classList.toggle("on", x === b));
+  desenhar(); carregar();                          // desenha a aba nova já, sem esperar a rede
 });
 { const h0 = (location.hash || "").slice(1); if (TELAS[h0]) { aba = h0; document.querySelectorAll("#abas button").forEach((x) => x.classList.toggle("on", x.dataset.aba === h0)); } }
 carregar();

@@ -88,13 +88,14 @@ def visao():
     ts = db.tarefas()
     contagem = {e: sum(1 for t in ts if t["estado"] == e) for e in db.ESTADOS}
     alertas = cotas_mod.alertas(cs, len(ret.get("codex_processos", [])))   # uma faixa por IA, só risco real de estouro
-    itens_av = aovivo.fotografia()["itens"]
+    foto = aovivo.fotografia()          # 14/11: 1 vez só por Visão (eram 3)
+    itens_av = foto["itens"]
     st = trabalhos.ultimo()
-    return {"codex": cartao_codex(ret, cs), "agentes": ag, "vivos": len(hierarquia.ativos(ag)), "cotas": cs, "alertas": alertas,
+    return {"codex": cartao_codex(ret, cs), "agentes": ag, "vivos": len(hierarquia.ativos(ag, itens_av)), "cotas": cs, "alertas": alertas,
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
             "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
-            "ao_vivo": aovivo.fotografia()["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])) + desperdicio.executores_caros(),
+            "ao_vivo": foto["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])) + desperdicio.executores_caros(),
             "contexto": painel.alertas_contexto(itens_av), "esperando": painel.esperando(itens_av, st), "resumo_dia": painel.resumo_dia(itens_av, cs, status=st), "trabalhos": trabalhos_resumo(st), "arquivador": trabalhos.arquivador(st=st) if st else None, "placar_auto": db.placar_executores(time.time() - 86400 * 7), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "gates_falhos": sellerturbo._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
 
 
@@ -139,11 +140,10 @@ def api_get(caminho, q):
         return db.placar()
     if caminho == "/api/placar-executores":
         return db.placar_executores(time.time() - 86400 * 7)
-    if caminho == "/api/executores":
-        executores.sincronizar()
+    if caminho == "/api/executores":      # a sincronização é do laço de coleta (a cada minuto), não do pedido
         return [t for t in db.tarefas() if t.get("auto")]
-    if caminho == "/api/status":
-        return trabalhos.status()
+    if caminho == "/api/status":          # o laço de status recalcula a cada 30 s (gh pr view etc.)
+        return trabalhos.ultimo() or trabalhos.status()
     if caminho == "/api/resumo-dia":
         return painel.resumo_dia(aovivo.fotografia()["itens"])
     if caminho == "/api/custos":
@@ -168,6 +168,85 @@ def api_get(caminho, q):
     if caminho == "/api/recomendar":
         return cerebro.recomendar((q.get("q") or [""])[0], db.cotas(), db.placar())
     raise Erro(404, "rota inexistente")
+
+
+# Rotas pesadas (subprocessos gh/ps, leitura de transcritos): com a máquina carregada levavam 10-120 s
+# e a tela ficava presa na 1ª aba. 14/11: a resposta fica guardada; passou de CACHE_SEG, quem pede recebe a guardada na
+# hora e o recálculo sai em 2º plano (1 por vez por rota). Só o 1º pedido de cada rota espera (os demais esperam junto,
+# sem calcular de novo). Um POST marca tudo como velho e o GET seguinte espera até ESPERA_POS_POST pelo valor novo.
+_ROTAS_LENTAS = {"/api/visao", "/api/tarefas", "/api/hierarquia", "/api/seller-turbo", "/api/executores", "/api/status",
+                 "/api/resumo-dia", "/api/desperdicio", "/api/custos", "/api/metricas", "/api/skills-custo", "/api/agentes",
+                 "/api/skills", "/api/linha-do-tempo", "/api/ao-vivo"}
+ESPERA_POS_POST = 0.25
+_cache_get = {}
+_cache_trava = threading.Lock()
+
+
+def cache_seg():
+    """Validade da resposta guardada (s). ORQUESTRA_CACHE_SEG=0 desliga (os testes usam 0)."""
+    try:
+        return float(os.environ.get("ORQUESTRA_CACHE_SEG", "15"))
+    except ValueError:
+        return 15.0
+
+
+def api_get_cache(caminho, query):
+    ttl = cache_seg()
+    if ttl <= 0 or caminho not in _ROTAS_LENTAS:
+        return api_get(caminho, parse_qs(query))
+    chave = caminho + "?" + query
+    with _cache_trava:
+        item = _cache_get.get(chave)
+        if item is None:                                   # 1º pedido: calcula aqui; quem chegar junto espera este
+            item = _cache_get[chave] = {"valor": None, "em": 0.0, "pronto": False, "calculando": True, "sujo": False, "ev": threading.Event()}
+            dono = True
+        else:
+            dono = False
+            velho = item["pronto"] and time.time() - item["em"] >= ttl
+            if velho and not item["calculando"]:
+                item["calculando"] = True
+                item["ev"] = threading.Event()
+                threading.Thread(target=_recalcular, args=(chave, caminho, query), daemon=True).start()
+    if dono:
+        return _recalcular(chave, caminho, query, levantar=True)
+    if not item["pronto"]:
+        item["ev"].wait(120)
+        if not item["pronto"]:
+            return api_get(caminho, parse_qs(query))       # o 1º cálculo falhou: tenta por conta própria
+    elif item["sujo"] and item["calculando"]:
+        item["ev"].wait(ESPERA_POS_POST)                   # depois de um POST: dá uma chance ao valor novo
+    return item["valor"]
+
+
+def _recalcular(chave, caminho, query, levantar=False):
+    with _cache_trava:
+        item = _cache_get.get(chave)
+    try:
+        v = api_get(caminho, parse_qs(query))
+    except Exception as e:
+        with _cache_trava:
+            if item is not None:
+                item["calculando"] = False
+                item["ev"].set()
+                if not item["pronto"]:
+                    _cache_get.pop(chave, None)
+        if levantar:
+            raise
+        print("[cache] recálculo de %s falhou: %s" % (caminho, e), file=sys.stderr)
+        return None
+    with _cache_trava:
+        if item is not None:
+            item.update(valor=v, em=time.time(), pronto=True, calculando=False, sujo=False)
+            item["ev"].set()
+    return v
+
+
+def limpar_cache_get():
+    """Depois de um POST: tudo fica velho (o próximo GET recalcula em 2º plano e espera um pouco pelo valor novo)."""
+    with _cache_trava:
+        for item in _cache_get.values():
+            item["em"] = 0.0
+            item["sujo"] = True
 
 
 def api_post(caminho, d):
@@ -282,7 +361,7 @@ class H(BaseHTTPRequestHandler):
                 return self._enviar(200, timeline.markdown((parse_qs(u.query).get("dia") or [None])[0]).encode(), "text/markdown; charset=utf-8")
             if u.path.startswith("/api/"):
                 if metodo == "GET":
-                    return self._enviar(200, api_get(u.path, parse_qs(u.query)))
+                    return self._enviar(200, api_get_cache(u.path, u.query))
                 org = self.headers.get("Origin")
                 if org and not re.match(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", org):
                     raise Erro(403, "origem não permitida")
@@ -292,6 +371,7 @@ class H(BaseHTTPRequestHandler):
                 if n > 1_000_000:
                     raise Erro(413, "corpo grande demais")
                 dados = json.loads(self.rfile.read(n) or b"{}")
+                limpar_cache_get()
                 return self._enviar(200, api_post(u.path, dados))
             if metodo != "GET":
                 raise Erro(405, "método não permitido")
@@ -345,7 +425,7 @@ def coletar_em_loop():
         try:
             transcritos.atualizar()
             executores.sincronizar()
-            coletores.coletar_tudo()
+            coletores.coletar_tudo_uma_vez()
         except Exception as e:  # nunca morre
             print("coleta falhou:", e, file=sys.stderr)
         time.sleep(config.INTERVALO_COLETA)
@@ -360,17 +440,61 @@ def autopiloto_em_loop():
         time.sleep(60)
 
 
+class Servidor(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        """A tela desistiu antes da resposta (BrokenPipe/ConnectionReset): normal, não enche o log com traceback."""
+        e = sys.exc_info()[1]
+        if isinstance(e, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def aquecer(rotas=("/api/visao", "/api/tarefas", "/api/status", "/api/hierarquia", "/api/seller-turbo", "/api/skills",
+                   "/api/custos?periodo=semana&por=modelo", "/api/metricas")):
+    """Na partida: calcula as rotas mais usadas em 2º plano, para nem o 1º pedido da tela esperar."""
+    for r in rotas:
+        caminho, _, query = r.partition("?")
+        try:
+            api_get_cache(caminho, query)
+        except Exception as e:
+            print("[cache] aquecer %s falhou: %s" % (r, e), file=sys.stderr)
+
+
 def criar(porta=None):
-    return ThreadingHTTPServer((config.HOST, porta if porta is not None else config.PORTA), H)
+    return Servidor((config.HOST, porta if porta is not None else config.PORTA), H)
+
+
+LOG_MAX = 5 * 1024 * 1024
+
+
+def aparar_log(caminho=None, maximo=LOG_MAX, manter=512 * 1024):
+    """Na partida: log acima de `maximo` fica só com a cauda (`manter` bytes). O launchd abre o arquivo em modo append."""
+    caminho = caminho or os.path.join(config.casa_orquestra(), "logs", "servidor.log")
+    try:
+        if os.path.getsize(caminho) <= maximo:
+            return False
+        with open(caminho, "rb") as f:
+            f.seek(-manter, 2)
+            cauda = f.read()
+        with open(caminho, "r+b") as f:
+            f.write(b"[log aparado na partida]\n" + cauda[cauda.find(b"\n") + 1:])
+            f.truncate()
+        return True
+    except OSError:
+        return False
 
 
 def main():
+    aparar_log()
     srv = criar()
     threading.Thread(target=coletar_em_loop, daemon=True).start()
     threading.Thread(target=aovivo.loop, daemon=True).start()
     threading.Thread(target=vigias_em_loop, daemon=True).start()
     threading.Thread(target=status_em_loop, daemon=True).start()
     threading.Thread(target=autopiloto_em_loop, daemon=True).start()
+    threading.Thread(target=aquecer, daemon=True).start()
     print("Orquestra em http://%s:%d" % (config.HOST, config.PORTA), flush=True)
     try:
         srv.serve_forever()

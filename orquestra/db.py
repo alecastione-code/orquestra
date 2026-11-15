@@ -59,13 +59,36 @@ def conectar():
         raise RuntimeError("testes não podem abrir o banco de produção (%s): defina ORQUESTRA_DB para uma pasta temporária" % caminho)
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
     espera = float(os.environ.get("ORQUESTRA_DB_TIMEOUT", "30"))
-    con = sqlite3.connect(caminho, timeout=espera)
+    con = sqlite3.connect(caminho, timeout=espera, factory=_Conexao)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=%d" % int(espera * 1000))
-    con.executescript(SCHEMA)
-    _migrar(con)
+    if _chave_esquema(con, caminho) not in _prontos:      # 14/11: esquema e migrações só quando o banco é novo ou o esquema mudou
+        con.execute("PRAGMA journal_mode=WAL")              # (antes: ~40 comandos a cada conexão)
+        con.executescript(SCHEMA)
+        _migrar(con)
+        con.commit()
+        _prontos.add(_chave_esquema(con, caminho))
     return con
+
+
+def _chave_esquema(con, caminho):
+    try:
+        ino = os.stat(caminho).st_ino
+    except OSError:
+        ino = None
+    return (os.path.abspath(caminho), ino, con.execute("PRAGMA schema_version").fetchone()[0])
+
+
+_prontos = set()
+
+
+class _Conexao(sqlite3.Connection):
+    """`with conectar() as con:` grava e FECHA a conexão (o sqlite3 só grava; as abertas se acumulavam até "Too many open files")."""
+    def __exit__(self, *exc):
+        try:
+            return super().__exit__(*exc)
+        finally:
+            self.close()
 
 
 def _ddl(nome):

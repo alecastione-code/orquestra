@@ -18,6 +18,7 @@ class Base(unittest.TestCase):
             "ORQUESTRA_LOGS_CODEX": os.path.join(self.tmp, "logs"),
             "ORQUESTRA_SEM_GH": "1",
             "ORQUESTRA_SEM_TOP": "1",
+            "ORQUESTRA_CACHE_SEG": "0",          # cache de rota do servidor desligado (cada teste tem seu banco)
             "ORQUESTRA_PS": "",
             "ORQUESTRA_STATUS_JSON": os.path.join(self.tmp, "home", "status.json"),
             "ORQUESTRA_FILA_UNICA": os.path.join(self.tmp, "fila-unica.out"),

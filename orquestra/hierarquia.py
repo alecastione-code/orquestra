@@ -70,11 +70,11 @@ def regra(ttl=5):
 FEED_TIPOS = ("tarefa", "gate", "pausa", "lancar", "acao", "alerta", "desperdicio", "fila", "vigia")
 
 
-def ativos(ag=None):
+def ativos(ag=None, itens_av=None):
     """Quem está ativo agora, numa lista só: os agentes do cabeçalho (servidor.agentes: sessões, subagentes, Codex, pulsos)
     mais o que só o Ao vivo enxerga (scripts, gates, tarefas pegas). Cabeçalho e pirâmide usam esta mesma conta."""
     # finalizados ficam retidos no Ao vivo, mas não são "agora"
-    av = {i["id"]: i for i in aovivo.fotografia()["itens"] if i.get("vivo")}
+    av = {i["id"]: i for i in (aovivo.fotografia()["itens"] if itens_av is None else itens_av) if i.get("vivo")}
     out = []
     for a in ag or []:
         if a["vivo"]:

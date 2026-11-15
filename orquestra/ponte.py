@@ -10,7 +10,7 @@ import urllib.request
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from . import aovivo, custos, db, melhorias
+from . import aovivo, config, custos, db, melhorias
 from .segredos import ocultar
 
 # Endereço do painel: ORQUESTRA_PONTE_URL ou o arquivo `ponte_url.txt` na casa do Orquestra (fora do repositório).
@@ -55,16 +55,28 @@ def _iso(t):
     return datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z") if t else None
 
 
+def _do_servidor(rota, calcular):
+    """14/11: a ponte roda num processo próprio a cada 5 min; recalcular aqui (ps, top, ~2.800 JSON, transcritos) custava
+    CPU à toa. Pede ao servidor local, que já tem tudo pronto; só calcula sozinha se ele não responder."""
+    if os.path.abspath(config.caminho_db()) != os.path.abspath(config.banco_de_producao()):
+        return calcular()                     # outro banco (testes): o servidor no ar não fala deste
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d%s" % (config.PORTA, rota), timeout=5) as r:
+            return json.loads(r.read())
+    except Exception:
+        return calcular()
+
+
 def foto(agora=None):
     """Foto no formato do contrato; todo texto ≤ 140 e sem segredo."""
     agora = agora or time.time()
     fila = []
-    for i in aovivo.fotografia()["itens"]:
+    for i in _do_servidor("/api/ao-vivo", aovivo.fotografia)["itens"]:
         if i["estado"] in ("terminou",):
             continue
         fila.append({"id": str(i["id"])[:40], "nome": ocultar(i.get("titulo") or i["nome"], 140), "executor": {"orquestrador": "Orquestrador", "claude": "Claude", "codex": "Codex", "agente": "Agente"}.get(i["tipo"], i["tipo"]),
                      "modelo": str(i.get("modelo") or "?")[:40], "estado": i["estado"], "etapa": ocultar(i.get("etapa_agente") or i.get("etapa") or "", 140)})
-    rel = custos.relatorio("dia", "modelo")
+    rel = _do_servidor("/api/custos?periodo=dia&por=modelo", lambda: custos.relatorio("dia", "modelo"))
     cs = db.cotas()
     ml = melhorias.lista("sugerida")
     corpo = {"geradoEm": _iso(agora), "fila": fila[:40],

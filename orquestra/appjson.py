@@ -13,8 +13,8 @@ _cache = {}          # caminho -> (mtime_ns, tamanho, dict ou None)
 _trava = threading.Lock()
 
 
-def ler_todas():
-    """Lista de dicts (cópias rasas) de todas as sessões do app, arquivadas inclusive."""
+def ler_todas(com_caminho=False):
+    """Lista de dicts (cópias rasas) de todas as sessões do app, arquivadas inclusive. `com_caminho`: cada dict ganha `_arquivo`."""
     out, vistos = [], set()
     for p in glob.glob(os.path.join(config.sessoes_app(), "*", "*", "local_*.json")):
         vistos.add(p)
@@ -37,7 +37,7 @@ def ler_todas():
             with _trava:
                 _cache[p] = (st.st_mtime_ns, st.st_size, d)
         if d is not None:
-            out.append(dict(d))
+            out.append(dict(d, _arquivo=p) if com_caminho else dict(d))
     with _trava:
         for p in [p for p in _cache if p not in vistos]:
             del _cache[p]

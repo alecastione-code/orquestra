@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 
 from . import config, db
@@ -120,66 +121,86 @@ def atualizar(repo=None):
 
 
 def retrato(max_idade=150):
-    if time.time() - _cache["quando"] > max_idade:
+    """14/11: com dado na mão devolve o que existe (o laço dos vigias atualiza a cada 2 min); só busca na hora se não houver nada."""
+    if not _cache["quando"] or (time.time() - _cache["quando"] > max_idade and not _cache["dados"]):
         return atualizar()
     return _cache["dados"]
 
 
 _ci = {"quando": 0, "dados": None}
 _mesclados = {"quando": 0, "dados": None}
+REPETIR_FALHA = 300          # gh falhou: tenta de novo em 5 min (antes tentava a cada pedido, 5 s cada)
 
 
-def runs_ci(repo=None, max_idade=600):
+def _guardado(slot, max_idade, buscar):
+    """Cache dos `gh run/pr list` (minutos de CI mudam devagar). 14/11: com dado na mão, quem pede nunca espera o gh:
+    recebe o que existe e, se passou de `max_idade`, a busca nova sai em 2º plano. Falha também fica guardada."""
+    idade = time.time() - slot["quando"]
+    if slot["quando"] and idade < max_idade:
+        return slot["dados"]
+    if slot["quando"]:
+        if not slot.get("buscando"):
+            slot["buscando"] = True
+            threading.Thread(target=_buscar_no_slot, args=(slot, max_idade, buscar), daemon=True).start()
+        return slot["dados"]
+    return _buscar_no_slot(slot, max_idade, buscar)
+
+
+def _buscar_no_slot(slot, max_idade, buscar):
+    try:
+        v = buscar()
+        slot.update(quando=time.time(), dados=v)
+    except Exception:
+        slot.update(quando=time.time() - max_idade + REPETIR_FALHA)   # mantém o dado anterior (ou None)
+    finally:
+        slot["buscando"] = False
+    return slot["dados"]
+
+
+def runs_ci(repo=None, max_idade=1800):
     """[(dia, minutos)] de cada run de CI (updatedAt − startedAt). [] se o gh não responder."""
     from datetime import datetime
-    if time.time() - _ci["quando"] < max_idade and _ci["dados"] is not None:
-        return _ci["dados"]
-    try:
+
+    def buscar():
         runs = _rodar(["run", "list", "--repo", repo or config.repo_seller_turbo(), "--limit", "200", "--json",
                        "databaseId,startedAt,updatedAt,workflowName"], timeout=30)
-    except Exception:
-        return []
-    out = []
-    for r in runs:
-        try:
-            a = datetime.fromisoformat(r["startedAt"].replace("Z", "+00:00"))
-            b = datetime.fromisoformat(r["updatedAt"].replace("Z", "+00:00"))
-        except (KeyError, ValueError, AttributeError):
-            continue
-        out.append((a.astimezone().strftime("%Y-%m-%d"), max(0.0, (b - a).total_seconds() / 60.0)))
-    _ci.update(quando=time.time(), dados=out)
-    return out
+        out = []
+        for r in runs:
+            try:
+                a = datetime.fromisoformat(r["startedAt"].replace("Z", "+00:00"))
+                b = datetime.fromisoformat(r["updatedAt"].replace("Z", "+00:00"))
+            except (KeyError, ValueError, AttributeError):
+                continue
+            out.append((a.astimezone().strftime("%Y-%m-%d"), max(0.0, (b - a).total_seconds() / 60.0)))
+        return out
+    return _guardado(_ci, max_idade, buscar) or []
 
 
 _gate_pr = {"quando": 0, "dados": None}
 
 
-def gate_por_pr(repo=None, max_idade=600):
+def gate_por_pr(repo=None, max_idade=1800):
     """[(dia, minutos)] por PR: do início da 1ª execução do gate ao fim da última (todas as execuções do ramo; a main fica de fora). [] se o gh não responder."""
     from datetime import datetime
-    if time.time() - _gate_pr["quando"] < max_idade and _gate_pr["dados"] is not None:
-        return _gate_pr["dados"]
-    try:
+
+    def buscar():
         runs = _rodar(["run", "list", "--repo", repo or config.repo_seller_turbo(), "--limit", "400", "--json", "headBranch,startedAt,updatedAt,event"], timeout=40)
-    except Exception:
-        return []
-    ramos = {}
-    for r in runs:
-        if r.get("event") != "pull_request" or r.get("headBranch") in (None, "", "main"):
-            continue
-        try:
-            a = datetime.fromisoformat(r["startedAt"].replace("Z", "+00:00"))
-            b = datetime.fromisoformat(r["updatedAt"].replace("Z", "+00:00"))
-        except (KeyError, ValueError, AttributeError):
-            continue
-        x = ramos.setdefault(r["headBranch"], [a, b])
-        x[0], x[1] = min(x[0], a), max(x[1], b)
-    out = [(a.astimezone().strftime("%Y-%m-%d"), (b - a).total_seconds() / 60.0) for a, b in ramos.values()]
-    _gate_pr.update(quando=time.time(), dados=out)
-    return out
+        ramos = {}
+        for r in runs:
+            if r.get("event") != "pull_request" or r.get("headBranch") in (None, "", "main"):
+                continue
+            try:
+                a = datetime.fromisoformat(r["startedAt"].replace("Z", "+00:00"))
+                b = datetime.fromisoformat(r["updatedAt"].replace("Z", "+00:00"))
+            except (KeyError, ValueError, AttributeError):
+                continue
+            x = ramos.setdefault(r["headBranch"], [a, b])
+            x[0], x[1] = min(x[0], a), max(x[1], b)
+        return [(a.astimezone().strftime("%Y-%m-%d"), (b - a).total_seconds() / 60.0) for a, b in ramos.values()]
+    return _guardado(_gate_pr, max_idade, buscar) or []
 
 
-def ci_minutos(repo=None, max_idade=600):
+def ci_minutos(repo=None, max_idade=1800):
     """Minutos de CI por dia. None se o gh não responder."""
     runs = runs_ci(repo, max_idade)
     if not runs:
@@ -190,21 +211,18 @@ def ci_minutos(repo=None, max_idade=600):
     return por_dia
 
 
-def prs_mesclados(repo=None, max_idade=600):
+def prs_mesclados(repo=None, max_idade=900):
     """PRs mesclados por dia {dia: n}. None se o gh não responder."""
     from datetime import datetime
-    if time.time() - _mesclados["quando"] < max_idade and _mesclados["dados"] is not None:
-        return _mesclados["dados"]
-    try:
+
+    def buscar():
         prs = _rodar(["pr", "list", "--repo", repo or config.repo_seller_turbo(), "--state", "merged", "--limit", "100", "--json", "number,mergedAt"], timeout=30)
-    except Exception:
-        return None
-    por_dia = {}
-    for p in prs:
-        try:
-            dia = datetime.fromisoformat(p["mergedAt"].replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
-            por_dia[dia] = por_dia.get(dia, 0) + 1
-        except (KeyError, ValueError, AttributeError):
-            continue
-    _mesclados.update(quando=time.time(), dados=por_dia)
-    return por_dia
+        por_dia = {}
+        for p in prs:
+            try:
+                dia = datetime.fromisoformat(p["mergedAt"].replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
+                por_dia[dia] = por_dia.get(dia, 0) + 1
+            except (KeyError, ValueError, AttributeError):
+                continue
+        return por_dia
+    return _guardado(_mesclados, max_idade, buscar)

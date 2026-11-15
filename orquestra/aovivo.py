@@ -580,21 +580,31 @@ def _codigo_saida(log):
 AMOSTRADOR = Amostrador()
 
 
+_visto = {"quando": 0}       # último pedido da tela/ponte: sem ninguém olhando, o laço amostra devagar
+
+
 def fotografia(max_idade=6):
-    """A amostra é do laço; a requisição só amostra se não houver nenhuma ou se ninguém estiver amostrando (13/11: amostra levava 20 s e cada requisição esperava na trava, 60 s+)."""
-    if time.time() - AMOSTRADOR.ultima["quando"] > max_idade:
-        if AMOSTRADOR.ultima["quando"] and AMOSTRADOR.lock.locked():
-            return AMOSTRADOR.ultima
-        return AMOSTRADOR.amostrar()
-    return AMOSTRADOR.ultima
+    """A amostra é do laço. 14/11: com amostra na mão, a requisição nunca amostra (só devolve a última); antes, com a máquina
+    carregada, cada Visão amostrava (ps + top + ~2.800 JSON) e esperava 2–60 s. Sem amostra nenhuma, amostra uma vez."""
+    _visto["quando"] = time.time()
+    if AMOSTRADOR.ultima["quando"]:
+        return AMOSTRADOR.ultima
+    return AMOSTRADOR.amostrar()
 
 
-def loop(intervalo=3):
+def intervalo_do_laco(agora=None, ativo=3, ocioso=20, janela=60):
+    """3 s com a tela aberta (pedido no último minuto); 20 s sem ninguém olhando (os vigias seguem vivos, só mais lentos)."""
+    return ativo if (agora or time.time()) - _visto["quando"] < janela else ocioso
+
+
+def loop(intervalo=None):
     while True:
         t0 = time.time()
+        olhando = intervalo_do_laco(t0) == 3
         try:
-            AMOSTRADOR.amostrar()
+            AMOSTRADOR.amostrar(buscar_energia=olhando)     # `top` (energia) só quando alguém vê o Ao vivo
         except Exception as e:  # nunca morre
             import sys
             print("ao-vivo falhou:", e, file=sys.stderr)
-        time.sleep(max(intervalo, 2 * (time.time() - t0)))      # amostra lenta não vira laço a 100% de CPU
+        passo = intervalo or intervalo_do_laco()
+        time.sleep(max(passo, 2 * (time.time() - t0)))      # amostra lenta não vira laço a 100% de CPU
