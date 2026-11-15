@@ -50,7 +50,7 @@ class TestPainelNaoPisca(Base):
         self.escreve("claude/skills/orquestrar/SKILL.md", SKILL)   # a pirâmide (com agente ativo e feed) também não pode piscar
         db_.cota_registrar("claude-5h", 12.0, __import__("time").time() + 3 * 3600, "teste")
         res = self.rodar()
-        self.assertEqual({a: n for a, n in res["mutacoes"].items() if n}, {}, "mutações no DOM com dados iguais: %s" % res["mutacoes"])
+        self.assertEqual({a: n for a, n in res["mutacoes"].items() if n}, {}, "mutações no DOM com dados iguais: %s %s" % (res["mutacoes"], res.get("detalhe")))
         self.assertEqual(len(res["mutacoes"]), 8)
 
     def test_faixas_novas_com_dados_nao_tocam_no_dom(self):
@@ -67,7 +67,7 @@ class TestPainelNaoPisca(Base):
         from orquestra import executores
         executores.sincronizar()
         res = self.rodar()
-        self.assertEqual({a: n for a, n in res["mutacoes"].items() if n}, {}, "mutações no DOM com dados iguais: %s" % res["mutacoes"])
+        self.assertEqual({a: n for a, n in res["mutacoes"].items() if n}, {}, "mutações no DOM com dados iguais: %s %s" % (res["mutacoes"], res.get("detalhe")))
 
     def test_gravacao_de_10s_com_dados_reais_nao_troca_elementos(self):
         """10 s de uso real (5 s de atualização, 3 s no Ao vivo): só texto/números mudam; nenhum elemento é removido ou recriado."""

@@ -36,9 +36,10 @@ window.__anim = 0; document.addEventListener("animationstart", () => window.__an
   for (const a of ["visao", "aovivo", "hierarquia", "tarefas", "custos", "metricas", "melhorias", "skills"]) {
     document.querySelector('#abas [data-aba="' + a + '"]').click(); await carregar(); await assentar();   // espera a 1ª renderização terminar de verdade
     window.__anim = 0; let n = 0;
-    const mo = new MutationObserver((m) => { n += m.length; }); mo.observe(main, { subtree: true, childList: true, attributes: true, characterData: true });
+    const det = []; const anota = (m) => { for (const x of m) if (det.length < 5) { const el = x.target.nodeType === 1 ? x.target : x.target.parentElement; det.push(x.type + " " + String(x.oldValue).slice(0, 60) + " → " + ((el && el.parentElement && el.parentElement.textContent) || "").slice(0, 120)); } };
+    const mo = new MutationObserver((m) => { n += m.length; anota(m); }); mo.observe(main, { subtree: true, childList: true, attributes: true, characterData: true, characterDataOldValue: true, attributeOldValue: true });
     await carregar(); await carregar(); await wait(400);
-    n += mo.takeRecords().length; mo.disconnect();
+    { const r = mo.takeRecords(); n += r.length; anota(r); } mo.disconnect(); if (det.length) (res.detalhe = res.detalhe || {})[a] = det;
     res.mutacoes[a] = n; res.animacoes[a] = window.__anim;
   }
   // foco, texto digitado, aba e rolagem sobrevivem a uma nova coleta igual

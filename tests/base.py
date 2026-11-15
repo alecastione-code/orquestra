@@ -30,6 +30,7 @@ class Base(unittest.TestCase):
         from orquestra import aovivo, coletores
         aovivo.AMOSTRADOR.__init__()                     # o amostrador é um singleton: nada de estado de outro teste
         coletores._ultimo.update(quando=0, dados={})
+        coletores._ultima_exec.update(t=0, v=None)     # 15/11: a "última execução do Codex" de outro teste vazava e o "há N s" mudava entre coletas
         for d in ("codex", "claude/skills", "logs"):
             os.makedirs(os.path.join(self.tmp, d))
 

@@ -9,7 +9,11 @@ from tests.base import Base
 
 
 def iso(seg_atras=0):
-    return datetime.fromtimestamp(time.time() - seg_atras, timezone.utc).isoformat().replace("+00:00", "Z")
+    agora = time.time()
+    hoje = agora - datetime.fromtimestamp(agora).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    if hoje < 6000:                     # 15/11: logo depois da meia-noite "900 s atrás" cai ontem e o relatório do dia zera; comprime sem trocar a ordem
+        seg_atras = seg_atras * (hoje - 1) / 6000
+    return datetime.fromtimestamp(agora - seg_atras, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def asst(texto, modelo="claude-sonnet-5-5", seg=0, i=100, o=500, cr=20_000, cw=1_000, mid="m1", stop="end_turn", usa_ferramenta=False):

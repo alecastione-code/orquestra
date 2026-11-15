@@ -300,7 +300,7 @@ class Amostrador:
 
     def _amostrar(self, ps_txt, agora, sessoes, buscar_energia):
         agora = agora or time.time()
-        ps_txt = ps_txt if ps_txt is not None else ps_arvore()
+        ps_txt = ps_txt if ps_txt is not None else ps_texto()       # ORQUESTRA_PS nos testes: nenhum CI real vira tarefa (15/11)
         rows = parse_ps(ps_txt)
         if buscar_energia:
             self._atualiza_energia(agora)
