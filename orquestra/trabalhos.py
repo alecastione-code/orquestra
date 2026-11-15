@@ -354,7 +354,7 @@ def classificar(rodando, pergunta, pr=None, na_fila=False, noar=None, conferido=
 def arquivavel(t, fixadas=(), agora=None):
     """(sim/não, motivo). Com filha viva (não arquivada nem desligada) nunca. Quem passou a vez sai (menos fixada ou no meio de um turno). Fora isso, nunca: fixada, rodando, com PR aberto, esperando dono, orquestrador/mãe, ou mexida nos últimos 20 min."""
     agora = agora or time.time()
-    if t["sessao"] in fixadas or t["cli"] in fixadas:
+    if t["sessao"] in fixadas or t["cli"] in fixadas or t.get("estrela"):    # 15/11: estrela no app = o dono quer guardar
         return False, "fixada"
     if t.get("filha_viva"):             # arquivar a mãe arquiva junto as filhas paradas: espera elas se desligarem (detach) ou serem arquivadas
         return False, "sessão filha viva: %s" % t["filha_viva"]
@@ -442,7 +442,7 @@ def varrer(agora=None, fixadas=()):
                  "etapas": {k: v for k, v in etapas.items() if k in ETAPAS}, "conferido_por": cf[1] if cf else None,
                  "ultima_frase": ultima_frase(d),
                  "protegida": bool(PROTEGIDA.search(d.get("title") or "")) and not d.get("scheduledTaskId"),   # rodada de tarefa agendada não é mãe, mesmo com "Orquestrador" no título
-                 "passou_vez": passou.get(d["sessionId"]), "filha_viva": filhas.get(d["sessionId"])}
+                 "passou_vez": passou.get(d["sessionId"]), "filha_viva": filhas.get(d["sessionId"]), "estrela": bool(d.get("isStarred") or d.get("isPinned"))}
             t["arquivar"], t["arquivar_motivo"] = arquivavel(t, fixadas, agora)
             out.append(t)
     return out

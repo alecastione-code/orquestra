@@ -61,6 +61,15 @@ class TestPassagem(Sessoes):
         self.assertEqual(arq.get("local_3ba59e0f"), "passou a vez para Orquestrador do painel (continuação)")
         self.assertNotIn("local_3ba59e0f", {x["sessao"] for x in trabalhos.status(fixadas={"local_3ba59e0f"})["arquivar"]})
 
+    def test_estrela_no_app_segura_como_fixada(self):
+        self.app(VELHO, "Seller Turbo continuação", isStarred=True)
+        self.aviso(VELHO, 433_914, 3600)
+        self.app("c0d2098c-1111-2222-3333-444444444444", "Nova", criado=time.time() - 3500, spawnedFrom={"sessionId": "local_3ba59e0f"},
+                 completedTurns=1, lineageDetached=True)
+        st = trabalhos.status()
+        self.assertNotIn("local_3ba59e0f", {x["sessao"] for x in st["arquivar"]})
+        self.assertEqual({t["sessao"]: t["arquivar_motivo"] for t in st["trabalhos"]}["local_3ba59e0f"], "fixada")
+
     def test_filho_vivo_segura_o_pai_e_filho_desligado_libera(self):
         self.app(VELHO, "Seller Turbo continuação")
         self.aviso(VELHO, 433_914, 3600)
