@@ -64,7 +64,11 @@ class TestAuditoria(Base):
         self.nova("Caso antigo", "sem medição", "antigo")
         m = melhorias.lista()[0]
         with db.conectar() as con:
-            con.execute("UPDATE melhorias SET estado='aplicada', criado=?, efeito='sem_medida' WHERE id=?", (time.time() - 10 * 86400, m["id"]))
+            con.execute("UPDATE melhorias SET estado='feita', criado=?, efeito='sem_medida' WHERE id=?", (time.time() - 10 * 86400, m["id"]))
+        self.nova("Caso rebaixado", "aplicada sem tarefa", "rebaixado")
+        r = [x for x in melhorias.lista() if x["id"] != m["id"]][0]
+        with db.conectar() as con:
+            con.execute("UPDATE melhorias SET estado='aplicada', tarefa_id=NULL, criado=?, efeito='sem_medida' WHERE id=?", (time.time() - 10 * 86400, r["id"]))
         script = os.path.join(os.path.dirname(os.path.dirname(__file__)), "scripts", "auditoria-20261122.py")
         a = subprocess.run([sys.executable, script, "--aplicar"], capture_output=True, text=True, env=os.environ.copy())
         self.assertEqual(a.returncode, 0, a.stderr)
@@ -72,6 +76,8 @@ class TestAuditoria(Base):
         b = subprocess.run([sys.executable, script, "--aplicar"], capture_output=True, text=True, env=os.environ.copy())
         self.assertIn("nao_mensuravel=0", b.stdout)
         self.assertEqual(melhorias._get(m["id"])["efeito"], "nao_mensuravel")
+        self.assertEqual(melhorias._get(r["id"])["estado"], "aprovada")        # rebaixada ainda será medida: não congela
+        self.assertEqual(melhorias._get(r["id"])["efeito"], "sem_medida")
         self.assertEqual(melhorias.medir(0, forcar=True), [])
 
     def test_causa_sem_fonte_none(self):
