@@ -100,12 +100,14 @@ def montar():
     m1 = s.add_parser("melhoria").add_subparsers(dest="sub", required=True)
     for nome in ("aprovar", "recusar", "feita"):
         x = m1.add_parser(nome); x.add_argument("id", type=int)
+    mapl = m1.add_parser("aplicada"); mapl.add_argument("id", type=int); mapl.add_argument("--artefato", required=True); mapl.add_argument("--uso", required=True)
     mm = m1.add_parser("metrica", help="troca a métrica do cartão e recalcula a linha de base"); mm.add_argument("id", type=int); mm.add_argument("metrica")
     mm.add_argument("--dias", help="dias AAAA-MM-DD da linha de base, separados por vírgula"); mm.add_argument("--linha-base", type=float)
     mm.add_argument("--meta", type=float); mm.add_argument("--meta-fator", type=float, help="meta = linha de base × fator")
     mn = m1.add_parser("nova"); mn.add_argument("--problema", required=True); mn.add_argument("--evidencia", default=""); mn.add_argument("--proposta", default="")
     mn.add_argument("--metrica", default=""); mn.add_argument("--meta", type=float); mn.add_argument("--linha-base", type=float); mn.add_argument("--base-em", help="AAAA-MM-DD")
-    mn.add_argument("--aplicada", action="store_true", help="cadastra já aplicada (sem criar tarefa)")
+    mn.add_argument("--aplicada", action="store_true", help="cadastra aplicada com evidência de artefato e uso")
+    mn.add_argument("--causa"); mn.add_argument("--artefato"); mn.add_argument("--uso")
     mn.add_argument("--ganho", default=""); mn.add_argument("--custo", default=""); mn.add_argument("--executor", default="Sonnet"); mn.add_argument("--risco", default="baixo")
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
@@ -265,13 +267,17 @@ def main(argv=None, out=None):
                     P("#%-3d %-13s base %s → %s (meta %s) · %s · %s" % (m["id"], m["efeito"], m["linha_base"], m["efeito_valor"], m["meta"], m["metrica"], m["problema"][:60]))
                 if not a.json:
                     r = melhorias.resumo_efeito()
-                    P("%d funcionaram · %d não · %d sem medida · %d aguardando" % (r["funcionou"], r["nao_funcionou"], r["sem_medida"], r["aguardando"]))
+                    P("%d funcionaram · %d não · %d sem medida · %d não mensuráveis · %d aguardando" % (r["funcionou"], r["nao_funcionou"], r["sem_medida"], r["nao_mensuravel"], r["aguardando"]))
             else:
                 ls = melhorias.lista(a.estado)
                 if a.json:
                     P(json.dumps(ls, ensure_ascii=False, indent=1))
+                else:
+                    P("%d sugeridas · %d aprovadas (tarefa criada) · %d aplicadas (com evidência) · %d feitas · %d recusadas" %
+                      tuple(sum(m["estado"] == e for m in ls) for e in ("sugerida", "aprovada", "aplicada", "feita", "recusada")))
                 for m in ([] if a.json else ls):
-                    P("#%-3d %-9s %-13s [%.0f] %s  (%s · %s)" % (m["id"], m["estado"], m["efeito"] or "-", m["prioridade"], m["problema"], m["executor"], m["risco"]))
+                    rotulo = {"aprovada": "aprovada (tarefa criada)", "aplicada": "aplicada (com evidência)"}.get(m["estado"], m["estado"])
+                    P("#%-3d %-26s %-13s [%.0f] %s  (%s · %s)" % (m["id"], rotulo, m["efeito"] or "-", m["prioridade"], m["problema"], m["executor"], m["risco"]))
         elif a.cmd == "melhoria":
             from . import melhorias
             if a.sub == "aprovar":
@@ -280,13 +286,18 @@ def main(argv=None, out=None):
                 melhorias.recusar(a.id); P("melhoria %d recusada" % a.id)
             elif a.sub == "feita":
                 melhorias.feita(a.id); P("melhoria %d feita" % a.id)
+            elif a.sub == "aplicada":
+                melhorias.aplicada(a.id, a.artefato, a.uso); P("melhoria %d aplicada" % a.id)
             elif a.sub == "metrica":
                 m = melhorias.definir_metrica(a.id, a.metrica, a.dias.split(",") if a.dias else None, a.linha_base, a.meta, a.meta_fator)
                 P("melhoria %d: %s · base %s · meta %s · %s" % (a.id, m["metrica"], m["linha_base"], m["meta"], m["efeito"]))
             else:
-                nova = melhorias._s("manual:%s" % a.problema[:60], a.problema, a.evidencia, a.proposta, a.ganho, a.custo, a.executor, a.risco, 5.0)
+                if a.aplicada and (not a.artefato or not a.uso):
+                    raise ValueError("--aplicada exige --artefato e --uso")
+                nova = melhorias._s(melhorias.chave_manual(a.problema, a.causa), a.problema, a.evidencia, a.proposta, a.ganho, a.custo, a.executor, a.risco, 5.0)
                 nova.update(metrica=a.metrica, meta=a.meta, linha_base=a.linha_base,
-                            linha_base_em=datetime.strptime(a.base_em, "%Y-%m-%d").timestamp() if a.base_em else None)
+                            linha_base_em=datetime.strptime(a.base_em, "%Y-%m-%d").timestamp() if a.base_em else None,
+                            artefato=a.artefato, uso=a.uso)
                 i = melhorias.registrar(nova, "manual", "aplicada" if a.aplicada else None)
                 P("melhoria %s" % (i if i else "já existe (mesma chave)"))
         elif a.cmd == "fila":

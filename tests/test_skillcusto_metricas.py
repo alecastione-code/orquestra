@@ -103,7 +103,7 @@ class TestOtimizarEMelhorias(BaseCustos):
         transcritos.atualizar()
         r = skillcusto.otimizar("grande")
         m = melhorias._get(r["melhoria"])
-        self.assertEqual((m["estado"], m["risco"]), ("aplicada", "baixo"))   # edição de texto, reversível → aplica
+        self.assertEqual((m["estado"], m["risco"]), ("aprovada", "baixo"))   # edição de texto, reversível → aplica
         self.assertIn("references/", r["proposta"])
         self.assertEqual(db.tarefa(m["tarefa_id"])["estado"], "nova")
         with self.assertRaises(KeyError):
