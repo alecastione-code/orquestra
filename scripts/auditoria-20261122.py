@@ -31,15 +31,16 @@ def executar(aplicar):
             mid = m["id"]
             tarefa = con.execute("SELECT id, estado, atualizado FROM tarefas WHERE id=?", (m["tarefa_id"],)).fetchone() if m["tarefa_id"] else None
             campos = {}
-            if m["estado"] == "aplicada":
+            tem_evidencia = "evidencia_aplicacao" in cols and bool(m["evidencia_aplicacao"])
+            if m["estado"] == "aplicada" and not tem_evidencia:     # revisão 22/11: com evidência, nunca rebaixa
                 if not tarefa or tarefa["estado"] != "feita":
                     campos["estado"] = "aprovada"
                     mudancas["aprovada"] += 1
-                elif "evidencia_aplicacao" not in cols or not m["evidencia_aplicacao"]:
+                else:
                     dia = datetime.fromtimestamp(tarefa["atualizado"]).strftime("%Y-%m-%d")
                     campos["evidencia_aplicacao"] = "legado: tarefa #%d feita em %s (sem evidência de uso)" % (tarefa["id"], dia)
                     mudancas["legado"] += 1
-            if m["estado"] in ("aplicada", "feita") and (m["efeito"] or "sem_medida") == "sem_medida" and m["criado"] < CORTE:
+            if campos.get("estado", m["estado"]) in ("aplicada", "feita") and (m["efeito"] or "sem_medida") == "sem_medida" and m["criado"] < CORTE:  # rebaixada a aprovada ainda será medida
                 campos.update(efeito="nao_mensuravel", efeito_nota=NOTA)
                 mudancas["nao_mensuravel"] += 1
             alvo = LIGACOES.get(mid) or LIGACOES.get(m["tarefa_id"])
