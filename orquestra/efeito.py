@@ -1,5 +1,6 @@
 """Efeito das melhorias: lê a métrica de um cartão (antes e depois) e julga se funcionou. Só leitura."""
 import glob
+import json
 import os
 import re
 import time
@@ -42,6 +43,8 @@ _memo = {}
 
 
 def melhor_se(metrica):
+    if metrica == "causa:peso-medido-cacabugs" or metrica.startswith("atalho:"):
+        return "maior"
     return METRICAS.get(metrica, ("", "", "menor"))[2]       # cmd:/tarefa: (contagens) e desconhecidas: menor é melhor
 
 
@@ -62,6 +65,59 @@ def dias_depois(ts, agora=None):
     out = []
     while d < hoje:
         out.append(_dia(d)); d += timedelta(days=1)
+    return out
+
+
+def inicio_depois(m):
+    """PRs só contam depois do deploy em produção; sem confirmação, usa a aplicação."""
+    ts = m.get("aplicado_em") or m["criado"]
+    refs = re.findall(r"#(\d+)", " ".join(str(m.get(k) or "") for k in ("ref", "problema", "evidencia", "proposta")))
+    if m.get("tarefa_id"):
+        t = db.tarefa(m["tarefa_id"])
+        refs += re.findall(r"#(\d+)", str(t.get("ref") or "")) if t else []
+    if not refs or os.environ.get("ORQUESTRA_SEM_GH"):
+        return ts
+    try:
+        if "deploy_nodes" not in _memo:
+            q = 'query{deployments(first:200,input:{projectId:"%(projeto)s",serviceId:"%(servico)s",environmentId:"%(ambiente)s"}){edges{node{status updatedAt meta}}}}' % trabalhos.RAILWAY
+            _memo["deploy_nodes"] = [x["node"] for x in trabalhos._railway(q)["data"]["deployments"]["edges"]]
+        nos = _memo["deploy_nodes"]
+        achados = [db.parse_instante(n["updatedAt"]) for n in nos if n.get("status") == "SUCCESS" and
+                   any("#" + r in json.dumps(n.get("meta") or {}) for r in refs)]
+        return max(achados) if achados else ts
+    except (KeyError, TypeError, ValueError, OSError):
+        return ts
+
+
+CAUSAS = {"502-deploy": ("S13", r"(\d+)\s+502"), "timeout-shopee": ("S02", r"(\d+)\s+linhas"),
+          "venda-sem-custo": ("N15", r"(\d+)\s+vendas? sem custo"),
+          "429-paginacao-ml": ("ML-429-paginacao", r"(\d+)\s+pagina[cç][oõ]es desistidas"),
+          "nf-ml-sem-vinculo": ("NF-sem-vinculo", r"(\d+)\s+linhas"),
+          "laco-notas-ml": ("callback-notas-ml", r"(\d+)\s+vezes"),
+          "anuncios-teste": ("N18", r"(\d+)\s+an[uú]ncios? de teste")}
+
+
+def _causa_por_dia(slug, dias):
+    raiz = os.environ.get("ORQUESTRA_QA_DIR") or os.path.expanduser("~/Documents/Codex/2026-10-15/files-pasted-by-the-user-voc/outputs/claude-lote-consertos-20261018/qa")
+    out = {}
+    for p in glob.glob(os.path.join(raiz, "*", "baseline.json")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            continue
+        dia = doc.get("data")
+        if dia not in dias:
+            continue
+        if slug == "peso-medido-cacabugs":
+            n = doc.get("peso_medido_pct")
+        else:
+            chave, padrao = CAUSAS[slug]
+            bug = next((b for b in doc.get("bugs", []) if b.get("chave") == chave), None)
+            match = re.search(padrao, str((bug or {}).get("evidencia") or ""), re.I)
+            n = int(match.group(1)) if match else None
+        if isinstance(n, (int, float)):
+            out[dia] = (float(n), 1)
     return out
 
 
@@ -183,6 +239,17 @@ def valor(metrica, dias, agora=None):
         return agregar(por_dia(metrica, dias), dias)
     if metrica in METRICAS:
         return _semanal(metrica, dias)
+    if metrica.startswith("causa:"):
+        slug = metrica[6:]
+        return agregar(_causa_por_dia(slug, dias), dias) if slug in CAUSAS or slug == "peso-medido-cacabugs" else None
+    if metrica.startswith("atalho:"):
+        from . import melhorias
+        nome = metrica[7:]
+        horas = max(24.0, (time.time() - datetime.strptime(min(dias), "%Y-%m-%d").timestamp()) / 3600)
+        with db.conectar() as con:
+            originais = [r[0][13:] for r in con.execute("SELECT chave FROM melhorias WHERE metrica=? AND chave LIKE 'repetido-cmd:%'", (metrica,))]
+        comandos = {nome, *originais}
+        return sum(melhorias.contar_cmd(c, horas) for c in comandos) / (horas / 24)
     from . import melhorias
     if metrica.startswith("tarefa:"):
         return melhorias.contar_tarefa(metrica[7:], dias) / len(dias)

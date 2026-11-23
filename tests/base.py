@@ -11,6 +11,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="orq-test-")
         self.env = {
             "ORQUESTRA_DB": os.path.join(self.tmp, "db", "o.db"),
+            "ORQUESTRA_QA_DIR": os.path.join(self.tmp, "qa"),
             "ORQUESTRA_CODEX_HOME": os.path.join(self.tmp, "codex"),
             "ORQUESTRA_CLAUDE_HOME": os.path.join(self.tmp, "claude"),
             "ORQUESTRA_SKILLS": os.path.join(self.tmp, "claude", "skills"),

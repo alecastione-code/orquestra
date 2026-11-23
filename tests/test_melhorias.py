@@ -146,16 +146,16 @@ class TestRegraDeDecisao(Base):
             for t in textos:
                 s = dict(base, problema=t, proposta=t, risco="baixo")
                 self.assertEqual(melhorias.classificar_risco(s), esperado, t)
-                self.assertEqual(melhorias.decidir(s), "sugerida" if esperado == "alto" else "aplicada", t)
+                self.assertEqual(melhorias.decidir(s), "sugerida" if esperado == "alto" else "aprovada", t)
         self.assertEqual(melhorias.classificar_risco(dict(base, problema="x", proposta="y", risco="alto")), "alto")  # marcação explícita vence
 
     def test_baixo_risco_e_aplicado_na_hora_com_tarefa_aviso_e_mensagem(self):
         orq("melhoria", "nova", "--problema", "Criar avisador de gate", "--proposta", "script que avisa", "--executor", "Sonnet")
         m = melhorias.lista()[0]
-        self.assertEqual((m["estado"], m["risco"]), ("aplicada", "baixo"))
+        self.assertEqual((m["estado"], m["risco"]), ("aprovada", "baixo"))
         self.assertEqual(db.tarefa(m["tarefa_id"])["estado"], "nova")
-        self.assertTrue([e for e in db.eventos() if e["tipo"] == "melhoria-aplicada"])
-        self.assertTrue([x for x in db.msgs("orquestrador") if "aplicada sozinha" in x["texto"]])
+        self.assertTrue([e for e in db.eventos() if "aprovada automaticamente" in e["texto"]])
+        self.assertTrue([x for x in db.msgs("orquestrador") if "aprovada automaticamente" in x["texto"]])
 
     def test_alto_risco_fica_sugerido_sem_tarefa(self):
         orq("melhoria", "nova", "--problema", "Mexer no preço do Fiprolex", "--proposta", "subir 1%")

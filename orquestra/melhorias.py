@@ -29,6 +29,29 @@ def _norm(txt):
     return re.sub(r"\d+", "N", " ".join(txt.lower().split()))[:80]
 
 
+def normalizar_comando(cmd):
+    cmd = re.sub(r"/private/tmp/claude-[^\s;]+|/tmp/[^\s;]+|[^\s;]*(?:scratchpad|wt-\d+)[^\s;]*", "<caminho>", cmd, flags=re.I)
+    cmd = re.sub(r"\blocal_[0-9a-f-]+\b|\b[0-9a-f]{8}-[0-9a-f-]{27,}\b", "<id>", cmd, flags=re.I)
+    cmd = re.sub(r"\b[0-9a-f]{7,40}\b|\b(?:pid[=: ]*)?\d{4,}\b", "<id>", cmd, flags=re.I)
+    cmd = " ".join(cmd.split())
+    if re.search(r"--fixadas\b|(?:--ids?|--sess(?:ao|ion))\s+<[^>]+>|<ids>|\$\{?\w+", cmd, re.I):
+        return None
+    if len([w for w in cmd.split() if w not in ("<id>", "<caminho>") and not w.startswith("-")]) < 2:
+        return None
+    return cmd
+
+
+def chave_manual(problema, causa=None):
+    if causa:
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", causa):
+            raise ValueError("--causa deve ser um slug minúsculo")
+        return "causa:" + causa
+    txt = problema.lower()
+    txt = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|\b\d{4}-\d{2}-\d{2}\b", "<data>", txt)
+    txt = re.sub(r"\b\d+[ªº°]?\b|\b(?:primeir[ao]|segund[ao]|terceir[ao]|quart[ao]|quint[ao]|sext[ao]|s[eé]tim[ao]|oitav[ao]|non[ao]|d[eé]cim[ao])\b", "<n>", txt)
+    return "manual:" + " ".join(txt.split())[:80]
+
+
 # ------------------------------------------------------------------ heurísticas
 def h_trabalho_repetido(ini, dias):
     out = []
@@ -41,10 +64,12 @@ def h_trabalho_repetido(ini, dias):
     cmds = Counter()
     for s in coletores.claude_sessoes(horas=24 * dias):
         for c in _bash_do_transcript(s.get("arquivo")):
-            cmds[c] += 1
+            c = normalizar_comando(c)
+            if c:
+                cmds[c] += 1
     for c, n in cmds.most_common(5):
         if n >= 3:
-            out.append(_s("repetido-cmd:" + c[:60], "Comando rodado %d× nas sessões" % n, "`%s` (redigido), %d vezes" % (c, n),
+            out.append(_s("repetido-cmd:" + c, "Comando rodado %d× nas sessões" % n, "`%s` (redigido), %d vezes" % (c, n),
                           "Criar um script/atalho (ou comando `orq`) para esse passo e usá-lo nos briefs.", "menos tokens e erro de digitação",
                           "baixo", "Haiku", "baixo", n * 1.5))
     return out
@@ -130,7 +155,7 @@ def h_cota_fora_do_ritmo(ini, dias):
     out = []
     for c in db.cotas():
         if c["acima_ritmo"]:
-            out.append(_s("cota-ritmo:%s:%s" % (c["agente"], datetime.now().strftime("%Y-%m-%d")), "Cota do %s fora do ritmo do dia" % c["agente"],
+            out.append(_s("cota-ritmo:%s" % c["agente"], "Cota do %s fora do ritmo do dia" % c["agente"],
                           "%s (sobra %.0f%%, renova em %.1f dias)" % (c["texto_ritmo"], c["restante"], c["dias_ate_renovar"] or 0),
                           "Adiar o não urgente com `--quando-sobrar` e mandar leitura para Haiku/script; ver o que consumiu em `orq linha-do-tempo`.",
                           "evita zerar a cota antes da renovação", "baixo", "orquestrador", "baixo", 8.0))
@@ -221,29 +246,43 @@ def classificar_risco(s):
 
 
 def decidir(s):
-    """'aplicada' (executa/delega direto) para risco baixo; 'sugerida' (o dono aprova) para risco alto."""
-    return "sugerida" if classificar_risco(s) == "alto" else "aplicada"
+    """Risco baixo cria tarefa aprovada; risco alto aguarda decisão."""
+    return "sugerida" if classificar_risco(s) == "alto" else "aprovada"
 
 
 def registrar(s, origem="analise", estado=None):
-    """Grava sugestão (dedupe pela chave enquanto não foi recusada/feita). Devolve id ou None.
-    estado="aplicada": cadastra já aplicada (sem criar tarefa). `s` pode trazer metrica, meta, linha_base e linha_base_em."""
+    """Grava sugestão por causa; ocorrências de caso aberto só acrescentam evidência."""
+    if estado == "aplicada":
+        if not s.get("artefato") or not s.get("uso") or not re.match(r"^\d{4}-\d{2}-\d{2}:\s*\S", s["uso"]):
+            raise ValueError("aplicada exige artefato e uso datado")
+        datetime.strptime(s["uso"][:10], "%Y-%m-%d")
     t = db.agora()
     risco = classificar_risco(s)
+    evid = " ".join(s["evidencia"].split())[:300]
+    linha = time.strftime("%Y-%m-%d", time.localtime(t)) + ": " + evid
     with db.conectar() as con:
-        if con.execute("SELECT 1 FROM melhorias WHERE chave=?", (s["chave"],)).fetchone():
-            return None
+        anterior = con.execute("SELECT m.*, t.estado AS tarefa_estado FROM melhorias m LEFT JOIN tarefas t ON t.id=m.tarefa_id "
+                               "WHERE m.chave=? ORDER BY m.id DESC LIMIT 1", (s["chave"],)).fetchone()
+        if anterior:
+            aberto = anterior["estado"] in ("sugerida", "aprovada", "aplicada") or (anterior["tarefa_id"] and anterior["tarefa_estado"] != "feita")
+            if aberto:
+                linhas = anterior["evidencia"].splitlines()
+                if linha not in linhas:
+                    con.execute("UPDATE melhorias SET evidencia=?, atualizado=? WHERE id=?", ("\n".join((linhas + [linha])[-10:]), t, anterior["id"]))
+                    db.evento(con, "melhoria-evidencia", "melhoria #%d: %s" % (anterior["id"], linha))
+                return None
+            antigas = [re.sub(r"^\d{4}-\d{2}-\d{2}: ", "", l) for l in anterior["evidencia"].splitlines()]
+            if time.strftime("%Y-%m-%d", time.localtime(anterior["atualizado"])) == time.strftime("%Y-%m-%d", time.localtime(t)) or evid in antigas:
+                return None
         cur = con.execute("INSERT INTO melhorias(chave,problema,evidencia,proposta,ganho,custo,executor,risco,prioridade,origem,criado,atualizado) "
                           "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (s["chave"], s["problema"], s["evidencia"], s["proposta"], s["ganho"], s["custo"],
                                                               s["executor"], risco, s["prioridade"], origem, t, t))
         mid = cur.lastrowid
+        con.execute("UPDATE melhorias SET evidencia=? WHERE id=?", (linha, mid))
         db.evento(con, "melhoria", "sugerida #%d: %s" % (mid, s["problema"]))
     if estado == "aplicada":
-        with db.conectar() as con:
-            con.execute("UPDATE melhorias SET estado='aplicada' WHERE id=?", (mid,))
-            db.evento(con, "melhoria-aplicada", "melhoria #%d cadastrada como aplicada: %s" % (mid, s["problema"][:100]))
-        _iniciar(mid, s)
-    elif decidir(dict(s, risco=risco)) == "aplicada":
+        aplicada(mid, s.get("artefato"), s.get("uso"), s)
+    elif decidir(dict(s, risco=risco)) == "aprovada":
         _aplicar(mid)
     return mid
 
@@ -253,10 +292,25 @@ def _aplicar(mid):
     m = _get(mid)
     tid = _criar_tarefa(m)
     with db.conectar() as con:
-        con.execute("UPDATE melhorias SET estado='aplicada', tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), mid))
-        db.evento(con, "melhoria-aplicada", "melhoria #%d aplicada (risco baixo): %s → tarefa #%d" % (mid, m["problema"][:100], tid))
-    _iniciar(mid)
-    db.msg("orquestra", "orquestrador", "Melhoria #%d aplicada sozinha (risco baixo): %s → tarefa #%d. Recuse no painel se discordar." % (mid, m["problema"][:90], tid))
+        con.execute("UPDATE melhorias SET estado='aprovada', tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), mid))
+        db.evento(con, "melhoria", "melhoria #%d aprovada automaticamente (risco baixo): %s → tarefa #%d" % (mid, m["problema"][:100], tid))
+    db.msg("orquestra", "orquestrador", "Melhoria #%d aprovada automaticamente (risco baixo): %s → tarefa #%d. Recuse no painel se discordar." % (mid, m["problema"][:90], tid))
+
+
+def aplicada(mid, artefato, uso, extra=None):
+    m = _get(mid)
+    if not artefato or not uso or not re.match(r"^\d{4}-\d{2}-\d{2}:\s*\S", uso):
+        raise ValueError("aplicada exige --artefato e --uso 'AAAA-MM-DD: onde foi usado'")
+    datetime.strptime(uso[:10], "%Y-%m-%d")
+    if m["estado"] not in ("sugerida", "aprovada"):
+        raise ValueError("melhoria %s já está %s" % (mid, m["estado"]))
+    if m["tarefa_id"] and db.tarefa(m["tarefa_id"])["estado"] != "feita":
+        raise ValueError("tarefa vinculada ainda não está feita")
+    with db.conectar() as con:
+        con.execute("UPDATE melhorias SET estado='aplicada', evidencia_aplicacao=?, atualizado=? WHERE id=?",
+                    ("artefato: %s; uso: %s" % (artefato, uso), db.agora(), mid))
+        db.evento(con, "melhoria-aplicada", "melhoria #%d aplicada: %s; %s" % (mid, artefato, uso))
+    return _iniciar(mid, extra)
 
 
 def analisar(periodo="dia"):
@@ -324,8 +378,6 @@ def feita(mid):
     with db.conectar() as con:
         con.execute("UPDATE melhorias SET estado='feita', atualizado=? WHERE id=?", (db.agora(), int(mid)))
         db.evento(con, "melhoria", "feita #%s" % mid)
-    if not m["efeito"]:
-        _iniciar(mid)
 
 
 # ------------------------------------------------------------------ efeito: a melhoria funcionou?
@@ -344,8 +396,8 @@ def contar_tarefa(chave, dias):
 
 
 def contar_cmd(prefixo, horas):
-    """Quantas vezes o comando (chave de 60 caracteres) aparece nas sessões tocadas nas últimas `horas`."""
-    return sum(1 for ss in coletores.claude_sessoes(horas=horas) for c in _bash_do_transcript(ss.get("arquivo")) if c[:60] == prefixo)
+    """Conta comandos pela forma estável, sem identificadores de sessão."""
+    return sum(1 for ss in coletores.claude_sessoes(horas=horas) for c in _bash_do_transcript(ss.get("arquivo")) if normalizar_comando(c) == prefixo)
 
 
 def _iniciar(mid, extra=None, quando=None):
@@ -392,13 +444,16 @@ def medir(dias=2, agora=None, forcar=False):
     for m in lista():
         if m["estado"] not in ("aplicada", "feita"):
             continue
+        if not m["evidencia_aplicacao"]:
+            continue
         if not m["efeito"]:
             m = _iniciar(m["id"], quando=m["criado"])
-        if m["efeito"] == "sem_medida" or agora - (m["aplicado_em"] or agora) < dias * 86400:
+        if m["efeito"] in ("sem_medida", "nao_mensuravel") or agora - (m["aplicado_em"] or agora) < dias * 86400:
             continue
         if not forcar and m["efeito_em"] and agora - m["efeito_em"] < 20 * 3600:
             continue
-        v = _leitura(m["metrica"], efeito.dias_depois(m["aplicado_em"], agora))
+        desde = efeito.inicio_depois(m)
+        v = _leitura(m["metrica"], efeito.dias_depois(desde, agora))
         if m["metrica"].startswith("cmd:") and not v:      # transcript sem data por comando: contagem 0 pode ser só janela vazia, não prova nada
             v = None
             e = "sem_medida"
@@ -413,9 +468,9 @@ def medir(dias=2, agora=None, forcar=False):
 
 def resumo_efeito():
     """Contagem dos cartões aplicados/feitos por efeito (sem efeito gravado conta como sem_medida)."""
-    r = {"funcionou": 0, "nao_funcionou": 0, "sem_medida": 0, "aguardando": 0}
+    r = {"funcionou": 0, "nao_funcionou": 0, "sem_medida": 0, "nao_mensuravel": 0, "aguardando": 0}
     for m in lista():
-        if m["estado"] in ("aplicada", "feita"):
+        if m["estado"] in ("aplicada", "feita") or m["efeito"] == "nao_mensuravel":
             r[m["efeito"] if m["efeito"] in r else "sem_medida"] += 1
     return r
 

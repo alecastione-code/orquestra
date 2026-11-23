@@ -19,6 +19,7 @@ def orq(*a):
 
 def cartao(chave="x:1", problema="p", **extra):
     s = melhorias._s(chave, problema, "ev", "prop", "g", "c", "Sonnet", "baixo", 5.0)
+    s.update(artefato="teste.py", uso="2026-11-22: teste isolado")
     s.update(extra)
     return s
 
@@ -128,7 +129,7 @@ class TestAplicarEMedir(BaseEfeito):
         t = time.time() - 5 * DIA
         with db.conectar() as con:
             for chave in ("metrica:gate_1a", "skill-otimizar:x", "metrica:tempo_ar"):
-                con.execute("INSERT INTO melhorias(chave,problema,estado,origem,criado,atualizado) VALUES (?,?,?,?,?,?)", (chave, "p " + chave, "aplicada", "analise", t, t))
+                con.execute("INSERT INTO melhorias(chave,problema,estado,origem,criado,atualizado,evidencia_aplicacao) VALUES (?,?,?,?,?,?,?)", (chave, "p " + chave, "aplicada", "analise", t, t, "legado: teste"))
         with mock.patch.object(efeito, "valor", side_effect=lambda m, dias, agora=None: 90.0 if m == "gate_1a" else None):
             melhorias.medir(dias=2)
         por = {m["chave"]: m for m in melhorias.lista()}
@@ -139,7 +140,7 @@ class TestAplicarEMedir(BaseEfeito):
         self.assertEqual(por["metrica:tempo_ar"]["efeito"], "sem_medida")   # métrica sem série na data: sem linha de base
         self.assertEqual(por["metrica:tempo_ar"]["metrica"], "tempo_ar")
 
-    def test_feita_grava_linha_de_base_se_ainda_nao_tinha(self):
+    def test_feita_sem_uso_nao_inicia_medicao(self):
         with db.conectar() as con:
             t = time.time()
             con.execute("INSERT INTO melhorias(chave,problema,estado,origem,criado,atualizado) VALUES ('perguntas','p','aprovada','manual',?,?)", (t, t))
@@ -148,7 +149,7 @@ class TestAplicarEMedir(BaseEfeito):
             melhorias.feita(mid)
         m = melhorias._get(mid)
         self.assertEqual(m["estado"], "feita")
-        self.assertIn(m["efeito"], ("sem_medida", "aguardando"))
+        self.assertEqual(m["efeito"], "")
 
     def test_resumo_conta_efeitos(self):
         with db.conectar() as con:
@@ -314,7 +315,7 @@ class TestCli(BaseEfeito):
 
     def test_nova_com_metrica_base_e_aplicada(self):
         rc, out = orq("melhoria", "nova", "--problema", "Casca mínima", "--metrica", "custo_dia_opus", "--meta", "200", "--linha-base", "227.5",
-                      "--base-em", "2026-11-09", "--aplicada")
+                      "--base-em", "2026-11-09", "--aplicada", "--artefato", "teste.py", "--uso", "2026-11-22: teste isolado")
         self.assertEqual(rc, 0)
         m = melhorias.lista()[0]
         self.assertEqual((m["estado"], m["metrica"], m["linha_base"], m["meta"], m["efeito"]), ("aplicada", "custo_dia_opus", 227.5, 200.0, "aguardando"))
