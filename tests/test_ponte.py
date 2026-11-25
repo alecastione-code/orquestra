@@ -103,6 +103,25 @@ class TestPonte(Base):
         self.assertFalse(feitos["c3"]["ok"]); self.assertFalse(feitos["c4"]["ok"])
         self.assertTrue(all(len(c["msg"]) <= 200 for c in feitos.values()))
 
+    def test_investigar_chats_parados_avisa_orquestrador(self):
+        ok, resposta = ponte.aplicar({"tipo": "investigar_chats_parados", "alvo": "chat"})
+        self.assertTrue(ok)
+        (mensagem,) = db.msgs("orquestrador")
+        self.assertEqual(mensagem["de"], "painel")
+        self.assertEqual(mensagem["texto"], "Chats parados no painel: rodar a investigação (alvo=chat)")
+        self.assertEqual(resposta, "mensagem ao orquestrador #%d" % mensagem["id"])
+
+    def test_investigar_chats_parados_limita_alvo(self):
+        self.assertTrue(ponte.aplicar({"tipo": "investigar_chats_parados", "alvo": "x" * 80})[0])
+        self.assertEqual(db.msgs("orquestrador")[0]["texto"],
+                         "Chats parados no painel: rodar a investigação (alvo=%s)" % ("x" * 60))
+
+    def test_aplicar_rejeita_alvo_nao_numerico_em_melhoria_e_tipo_desconhecido(self):
+        self.assertFalse(ponte.aplicar({"tipo": "aprovar_melhoria", "alvo": "chat"})[0])
+        self.assertEqual(ponte.aplicar({"tipo": "apagar_tudo", "alvo": "chat"}),
+                         (False, "comando desconhecido: apagar_tudo"))
+        self.assertEqual(db.msgs("orquestrador"), [])
+
     def test_token_errado_nao_vaza_nem_aplica(self):
         os.environ["ORQUESTRA_PONTE_TOKEN"] = "tk-errado"
         r = ponte.sincronizar()
