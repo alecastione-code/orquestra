@@ -1,5 +1,5 @@
 """`orq ponte`: o lado do Mac da Orquestra no WhatsApp. A cada 5 min envia a foto ao painel online e aplica os comandos
-pendentes (aprovar/recusar melhoria). O token fica no Keychain (serviço orquestra-ponte): nunca em arquivo nem em log.
+pendentes (aprovar/recusar melhoria e investigar chats parados). O token fica no Keychain (serviço orquestra-ponte): nunca em arquivo nem em log.
 Sem token = não faz nada e sai calado."""
 import json
 import os
@@ -99,14 +99,20 @@ def _http(metodo, url, tk, corpo=None):
 def aplicar(c):
     """(ok, mensagem ≤ 200) de um comando; nunca levanta."""
     try:
+        tipo = c.get("tipo")
+        if tipo == "investigar_chats_parados":
+            alvo = str(c.get("alvo"))[:60]
+            mid = db.msg(de="painel", para="orquestrador", texto="Chats parados no painel: rodar a investigação (alvo=%s)" % alvo)
+            return True, "mensagem ao orquestrador #%d" % mid
+        if tipo not in ("aprovar_melhoria", "recusar_melhoria"):
+            return False, "comando desconhecido: %s" % str(tipo)[:60]
         alvo = int(c.get("alvo"))
-        if c.get("tipo") == "aprovar_melhoria":
+        if tipo == "aprovar_melhoria":
             tid = melhorias.aprovar(alvo)
             return True, "melhoria %d aprovada → tarefa #%d" % (alvo, tid)
-        if c.get("tipo") == "recusar_melhoria":
+        if tipo == "recusar_melhoria":
             melhorias.recusar(alvo, "pedido pelo WhatsApp")
             return True, "melhoria %d recusada" % alvo
-        return False, "comando desconhecido: %s" % str(c.get("tipo"))[:60]
     except (KeyError, ValueError, TypeError) as e:
         return False, str(e.args[0] if e.args else e)[:200]
 
