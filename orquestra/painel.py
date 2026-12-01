@@ -63,3 +63,55 @@ def resumo_dia(itens=None, cotas=None, agora=None, max_idade=45, status=None):
     if agora is None:
         _cache.update(t=time.time(), v=r)
     return r
+
+
+# ------------------------------------------------------------------ zelador (tarefa agendada orquestra-arquivador)
+FANTASMA_S = 1800
+AVISO_REPETE_S = 2 * 3600
+
+
+def _avisados(caminho, agora):
+    """ids avisados nas últimas 2 h no arquivo do zelador (uma linha "id epoch")."""
+    out = set()
+    try:
+        with open(caminho, encoding="utf-8") as f:
+            for linha in f:
+                p = linha.split()
+                if len(p) == 2 and agora - float(p[1]) < AVISO_REPETE_S:
+                    out.add(p[0])
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def triagem_zelador(itens, fixadas=(), avisados_arq=None, agora=None):
+    """Passos 2 e 3 do zelador sem o modelo filtrar JSON: {fantasmas, decisao, mensagem}.
+    fantasma: travada/esperando/falhou sem processo e parada há > 30 min (acao arquivar se tem app_id local_, senão mover_log);
+    decisao: travada com processo, falhou recente ou com processo, esperando o dono com janela e movimento < 30 min, menos os já avisados há < 2 h.
+    Fixadas, o próprio zelador e o orquestrador "fale aqui" ficam fora."""
+    agora = agora or time.time()
+    fixadas = set(fixadas)
+    avisados = _avisados(avisados_arq, agora) if avisados_arq else set()
+    fantasmas, decisao = [], []
+    for i in itens:
+        nome, app = i.get("nome") or "", i.get("app_id") or ""
+        if i.get("estado") not in ("travada", "esperando_dono", "falhou") or (app and app in fixadas):
+            continue
+        if "zelador" in nome.lower() or "arquivador" in nome.lower() or nome.startswith("ORQUESTRADOR Seller Turbo (fale aqui)"):
+            continue
+        mov = i.get("ultimo_movimento_s")
+        sem_proc = not i.get("processos") or i.get("pid") is None
+        base = {"nome": nome, "estado": i["estado"], "motivo": i.get("motivo") or "", "min": int((mov or 0) // 60), "app_id": app or None}
+        if sem_proc and mov is not None and mov > FANTASMA_S:
+            fantasmas.append(dict(base, acao="arquivar" if app.startswith("local_") else "mover_log", log=i.get("log")))
+            continue
+        recente = mov is not None and mov < FANTASMA_S
+        if (i["estado"] == "travada" and not sem_proc) or (i["estado"] == "falhou" and (not sem_proc or recente)) \
+                or (i["estado"] == "esperando_dono" and app.startswith("local_") and recente):
+            if (app or i.get("id")) not in avisados:
+                decisao.append(base)
+    msg = ""
+    if decisao:
+        msg = "Zelador %s: %d item(ns) pedem decisão:\n" % (datetime.fromtimestamp(agora).strftime("%H:%M"), len(decisao)) + "\n".join(
+            "%s · %s · %s · há %d min · %s" % (d["nome"][:60], d["estado"], d["motivo"][:80], d["min"], d["app_id"] or "sem app_id") for d in decisao)
+    return {"fantasmas": fantasmas, "decisao": decisao, "mensagem": msg}
