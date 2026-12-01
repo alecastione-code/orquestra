@@ -187,6 +187,11 @@ class TestMetricasNovas(BaseEfeito):
     def test_minutos_de_gate_e_de_build(self):
         with mock.patch.object(efeito.sellerturbo, "gate_por_pr", return_value=[("2026-11-09", 20.0), ("2026-11-09", 10.0), ("2026-11-08", 30.0)]):
             self.assertEqual(efeito.valor("minutos_gate", ["2026-11-08", "2026-11-09"]), 20.0)
+        # mediana: um PR aberto a noite toda não puxa o valor
+        with mock.patch.object(efeito.sellerturbo, "gate_por_pr", return_value=[("2026-11-09", 20.0), ("2026-11-09", 30.0), ("2026-11-08", 900.0)]):
+            self.assertEqual(efeito.valor("minutos_gate", ["2026-11-08", "2026-11-09"]), 30.0)
+        with mock.patch.object(efeito.trabalhos, "deploys_minutos", return_value=[("2026-11-12", 711.8), ("2026-11-12", 2.0), ("2026-11-13", 1.8), ("2026-11-13", 1.6)]):
+            self.assertEqual(efeito.valor("minutos_build", ["2026-11-12", "2026-11-13"]), 1.9)
         with mock.patch.object(efeito.trabalhos, "deploys_minutos", return_value=[("2026-11-09", 14.0)]):
             self.assertEqual(efeito.valor("minutos_build", ["2026-11-09"]), 14.0)
 
@@ -288,6 +293,17 @@ class TestGateEBuild(BaseEfeito):
             r = sellerturbo.gate_por_pr()
         self.assertEqual(len(r), 1)
         self.assertEqual(round(r[0][1]), 100)                                  # 10:00 → 11:40
+        self.assertEqual(round(sellerturbo.gate_maquina_por_pr()[0][1]), 60)  # 20 + 40, sem a hora parada entre as execuções
+
+    def test_gate_maquina_une_execucoes_sobrepostas(self):
+        runs = [{"headBranch": "executor/2", "event": "pull_request", "startedAt": "2026-11-09T10:00:00Z", "updatedAt": "2026-11-09T10:30:00Z"},
+                {"headBranch": "executor/2", "event": "pull_request", "startedAt": "2026-11-09T10:10:00Z", "updatedAt": "2026-11-09T10:45:00Z"},
+                {"headBranch": "executor/2", "event": "pull_request", "startedAt": "2026-11-09T12:00:00Z", "updatedAt": "2026-11-09T12:05:00Z"}]
+        sellerturbo = efeito.sellerturbo
+        sellerturbo._gate_pr.update(quando=0, dados=None)
+        with mock.patch.object(sellerturbo, "_rodar", return_value=runs):
+            self.assertEqual(round(sellerturbo.gate_maquina_por_pr()[0][1]), 50)   # 10:00-10:45 + 12:00-12:05
+            self.assertEqual(round(sellerturbo.gate_por_pr()[0][1]), 125)
 
     def test_build_do_railway_so_de_deploy_que_foi_ao_ar(self):
         nos = [{"status": "SUCCESS", "createdAt": "2026-11-10T05:44:00.000Z", "updatedAt": "2026-11-10T06:06:00.000Z", "meta": {"duration": 1}},

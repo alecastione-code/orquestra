@@ -127,7 +127,8 @@ def cartoes(agora=None):
         pd = efeito.por_dia(mid, todos)
         diarias[mid] = [None if v is None else round(v, 1) for v in (efeito.agregar(pd, s["dias"]) for s in sem)]
     dica = {"custo_dia": "ver `orq custos --semana`", "custo_dia_opus": "orquestrador no Opus: contexto menor e menos turnos", "custo_dia_sonnet": "brief com Mapa, sem espera em loop",
-            "rodadas_igual_dia": "disparar só com evento real", "minutos_gate": "gate paralelo, testes estáveis", "minutos_build": "cache do build (sem --with-deps)",
+            "rodadas_igual_dia": "disparar só com evento real", "minutos_gate": "inclui espera pela vez: gate de cada PR mais curto encurta a fila", "minutos_gate_maquina": "afetados enxuto, concorrência, testes sem espera",
+            "minutos_build": "cache do build (sem --with-deps)",
             "saida_grande_dia": "limitar saída de ferramenta (BASH_MAX_OUTPUT_LENGTH, get-logs com lines)", "piso_primeiro_turno": "lista de skills enxuta",
             "custo_rodada_dia": "casca mínima, sinal limpo", "custo_zelador_dia": "zelador só quando há o que arquivar", "turnos_espera_dia": "run_in_background em vez de sleep em loop",
             "leituras_executor": "brief com bloco Mapa", "contexto_opus_turno": "passar a vez com menos contexto"}

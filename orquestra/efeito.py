@@ -21,8 +21,9 @@ METRICAS = {
     "custo_dia_opus": ("Custo Claude por dia · Opus", "R$/dia", "menor"),
     "custo_dia_sonnet": ("Custo Claude por dia · Sonnet", "R$/dia", "menor"),
     "rodadas_igual_dia": ("Rodadas do orquestrador sem trabalho (igual)", "rodadas/dia", "menor"),
-    "minutos_gate": ("Minutos de gate por PR (1º job → último job)", "min/PR", "menor"),
-    "minutos_build": ("Minutos de build no Railway (criação → no ar)", "min/deploy", "menor"),
+    "minutos_gate": ("Minutos de gate por PR (1º job → último job)", "min/PR (mediana)", "menor"),
+    "minutos_gate_maquina": ("Minutos de CI rodando por PR (sem espera)", "min/PR (mediana)", "menor"),
+    "minutos_build": ("Minutos de build no Railway (criação → no ar)", "min/deploy (mediana)", "menor"),
     "saida_grande_dia": ("Saídas de ferramenta acima de 20 mil caracteres", "tokens/dia", "menor"),
     "piso_primeiro_turno": ("Piso: tokens do 1º turno das sessões novas", "tokens/sessão", "menor"),
     "custo_rodada_dia": ("Custo/dia das rodadas do orquestrador-seller-turbo", "R$/dia", "menor"),
@@ -31,8 +32,11 @@ METRICAS = {
     "leituras_executor": ("Leituras de arquivo por sessão de executor", "leituras/sessão", "menor"),
     "contexto_opus_turno": ("Contexto médio por turno do Opus", "tokens/turno", "menor"),
 }
-DIARIAS = ("custo_dia", "custo_dia_opus", "custo_dia_sonnet", "rodadas_igual_dia", "minutos_gate", "minutos_build", "saida_grande_dia", "piso_primeiro_turno",
+DIARIAS = ("custo_dia", "custo_dia_opus", "custo_dia_sonnet", "rodadas_igual_dia", "minutos_gate", "minutos_gate_maquina", "minutos_build", "saida_grande_dia", "piso_primeiro_turno",
            "custo_rodada_dia", "custo_zelador_dia", "turnos_espera_dia", "leituras_executor", "contexto_opus_turno")
+# 01/12: um PR aberto a noite toda ou um deploy de 711 min (12/11) puxavam a média e congelaram o veredito do #73 (build já em 1,8 min).
+# Por PR/deploy, a mediana é a medida justa.
+MEDIANAS = ("minutos_gate", "minutos_gate_maquina", "minutos_build")
 TAREFA_DE = {"custo_rodada_dia": "orquestrador-seller-turbo", "custo_zelador_dia": "orquestra-arquivador"}
 META_PADRAO = {"gate_1a": 80.0, "retrabalho": 15.0, "perguntas": 0.0}
 RODADA = "orquestrador-seller-turbo"        # scheduledTaskId da rodada automática
@@ -207,15 +211,20 @@ def por_dia(metrica, dias):
     elif metrica == "rodadas_igual_dia":
         out = {d: (n, 1) for d, n in _rodadas_igual().items() if d in dias}
     else:
-        runs = sellerturbo.gate_por_pr() if metrica == "minutos_gate" else trabalhos.deploys_minutos()
+        runs = {"minutos_gate": sellerturbo.gate_por_pr, "minutos_gate_maquina": sellerturbo.gate_maquina_por_pr}.get(metrica, trabalhos.deploys_minutos)()
         for d, m in runs:
             if d in dias:
-                a = out.get(d, (0.0, 0))
-                out[d] = (a[0] + m, a[1] + 1)
+                a = out.get(d, (0.0, 0, []))
+                out[d] = (a[0] + m, a[1] + 1, a[2] + [m])
     return out
 
 
 def agregar(pd, dias):
+    """Média (soma/n) nos dias pedidos; métricas por item (MEDIANAS: 3º campo com os valores) usam a mediana."""
+    if any(len(pd[d]) > 2 for d in dias if d in pd):
+        vals = sorted(v for d in dias if d in pd for v in pd[d][2])
+        k = len(vals) // 2
+        return (vals[k] if len(vals) % 2 else (vals[k - 1] + vals[k]) / 2) if vals else None
     n = sum(pd[d][1] for d in dias if d in pd)
     return sum(pd[d][0] for d in dias if d in pd) / n if n else None
 

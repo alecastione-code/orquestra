@@ -179,8 +179,8 @@ def runs_ci(repo=None, max_idade=1800):
 _gate_pr = {"quando": 0, "dados": None}
 
 
-def gate_por_pr(repo=None, max_idade=1800):
-    """[(dia, minutos)] por PR: do início da 1ª execução do gate ao fim da última (todas as execuções do ramo; a main fica de fora). [] se o gh não responder."""
+def _intervalos_por_pr(repo=None, max_idade=1800):
+    """{ramo: [(início, fim), ...]} das execuções de CI de PR (a main fica de fora), ordenados. {} se o gh não responder."""
     from datetime import datetime
 
     def buscar():
@@ -194,10 +194,31 @@ def gate_por_pr(repo=None, max_idade=1800):
                 b = datetime.fromisoformat(r["updatedAt"].replace("Z", "+00:00"))
             except (KeyError, ValueError, AttributeError):
                 continue
-            x = ramos.setdefault(r["headBranch"], [a, b])
-            x[0], x[1] = min(x[0], a), max(x[1], b)
-        return [(a.astimezone().strftime("%Y-%m-%d"), (b - a).total_seconds() / 60.0) for a, b in ramos.values()]
-    return _guardado(_gate_pr, max_idade, buscar) or []
+            ramos.setdefault(r["headBranch"], []).append((a, b))
+        return {k: sorted(v) for k, v in ramos.items()}
+    return _guardado(_gate_pr, max_idade, buscar) or {}
+
+
+def gate_por_pr(repo=None, max_idade=1800):
+    """[(dia, minutos)] por PR: do início da 1ª execução do gate ao fim da última (inclui a espera pela vez e por push novo). [] se o gh não responder."""
+    return [(v[0][0].astimezone().strftime("%Y-%m-%d"), (max(b for _, b in v) - v[0][0]).total_seconds() / 60.0)
+            for v in _intervalos_por_pr(repo, max_idade).values()]
+
+
+def gate_maquina_por_pr(repo=None, max_idade=1800):
+    """[(dia, minutos)] por PR só com CI rodando: união dos intervalos das execuções (sem a espera entre elas). [] se o gh não responder."""
+    out = []
+    for v in _intervalos_por_pr(repo, max_idade).values():
+        total, ini, fim = 0.0, None, None
+        for a, b in v:
+            if fim is None or a > fim:
+                total += (fim - ini).total_seconds() if fim is not None else 0.0
+                ini, fim = a, b
+            else:
+                fim = max(fim, b)
+        total += (fim - ini).total_seconds()
+        out.append((v[0][0].astimezone().strftime("%Y-%m-%d"), total / 60.0))
+    return out
 
 
 def ci_minutos(repo=None, max_idade=1800):
