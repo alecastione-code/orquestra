@@ -4,6 +4,9 @@ from datetime import datetime, timedelta
 
 from . import custo, custos, db, transcritos
 
+# comandos do próprio Claude Code: `/model` entrava como skill (34 usos, R$ 31/uso) e virava sugestão de "otimizar"
+COMANDOS_EMBUTIDOS = {"model", "compact", "clear", "effort", "fast", "config", "permissions", "hooks", "help", "cost", "status", "resume",
+                      "login", "logout", "memory", "context", "usage", "rewind", "exit", "agents", "mcp", "plugin", "add-dir", "doctor", "export"}
 TAM_GRANDE = 12000   # SKILL.md acima disso e usada várias vezes: dividir em references/
 _cache = {"k": None, "t": 0, "v": None}
 
@@ -14,7 +17,7 @@ def _agregar(dias_set, tab):
     for d in transcritos.carregar("claude"):
         t = tarefas.get(d["sessao"][:8])
         for e in d["skills"]:
-            if e["dia"] not in dias_set:
+            if e["dia"] not in dias_set or (e["modo"] == "comando-dono" and e["skill"] in COMANDOS_EMBUTIDOS):
                 continue
             a = agg.setdefault(e["skill"], {"skill": e["skill"], "usos": 0, "carga_tokens": 0, "carga_brl": 0.0, "guiado_tokens": 0, "guiado_brl": 0.0,
                                             "abandonadas": 0, "via_dono": 0, "repetidos": 0, "sessoes": set(), "tarefas": {}})
@@ -26,7 +29,7 @@ def _agregar(dias_set, tab):
             for m, v in modelos.items():
                 a["guiado_tokens"] += v["i"] + v["o"] + v["cr"] + v["cw"]
                 a["guiado_brl"] += custo.custo_brl(m, v["i"], v["o"], v["cr"], tab, v["cw"]) or 0.0
-            a["abandonadas"] += 1 if e["abandonada"] else 0
+            a["abandonadas"] += 1 if e["abandonada"] and e["modo"] != "comando-dono" else 0   # o dono chamou: não é gatilho errado da description
             a["via_dono"] += 1 if e["modo"] == "comando-dono" else 0
             if d["sessao"] not in a["sessoes"]:
                 a["sessoes"].add(d["sessao"])

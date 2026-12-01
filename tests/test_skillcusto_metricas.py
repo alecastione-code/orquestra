@@ -53,7 +53,12 @@ class TestAtribuicaoDeSkill(BaseCustos):
                      user("<command-name>/do-dono</command-name> faça") + asst("a1", o=20) + user("deixa pra lá") + asst("a2", o=500))
         transcritos.atualizar()
         r = {x["skill"]: x for x in skillcusto.relatorio("dia")["skills"]}["do-dono"]
-        self.assertEqual((r["via_dono"], r["abandonadas"]), (1, 1))  # carregada e logo abandonada
+        self.assertEqual((r["via_dono"], r["abandonadas"]), (1, 0))  # o dono chamou e desistiu: não é gatilho errado da description
+
+    def test_comando_embutido_do_claude_code_nao_e_skill(self):
+        self.escreve("claude/projects/-p/sess0003.jsonl", user("<command-name>/model</command-name>") + asst("b1", o=20))
+        transcritos.atualizar()
+        self.assertNotIn("model", {x["skill"] for x in skillcusto.relatorio("dia")["skills"]})
 
     def test_resultado_associado_e_custo_por_resultado(self):
         self.skill("s1")
