@@ -135,6 +135,9 @@ def montar():
     rd = s.add_parser("resumo-dia"); rd.add_argument("--json", action="store_true")
     es = s.add_parser("esperando"); es.add_argument("--json", action="store_true")
     av = s.add_parser("ao-vivo"); av.add_argument("--json", action="store_true")
+    zl = s.add_parser("zelador", help="triagem do Ao vivo para o zelador (JSON: fantasmas, decisao, mensagem)")
+    zl.add_argument("--fixadas", default="", help="ids local_… das sessões fixadas, separados por vírgula")
+    zl.add_argument("--avisados", default=os.path.expanduser("~/.orquestra-zelador-avisados"))
     sc = s.add_parser("skills"); sc.add_argument("acao", nargs="?", choices=["custo"]); sc.add_argument("--semana", action="store_true")
     sc.add_argument("--mes", action="store_true"); sc.add_argument("--json", action="store_true")
     cu = s.add_parser("custos"); cg = cu.add_mutually_exclusive_group(); cg.add_argument("--dia", action="store_true"); cg.add_argument("--semana", action="store_true"); cg.add_argument("--mes", action="store_true")
@@ -407,6 +410,9 @@ def main(argv=None, out=None):
                     P("%s — parada há %s\n   “%s”\n   %s" % (w["titulo"], _dur(w["parada_s"]), w["frase"][:150], w["link"] or "(o app não conhece o id desta sessão)"))
                 if not r:
                     P("ninguém esperando você")
+        elif a.cmd == "zelador":
+            from . import painel
+            P(json.dumps(painel.triagem_zelador(_ao_vivo()["itens"], [x for x in a.fixadas.split(",") if x], a.avisados), ensure_ascii=False, indent=1))
         elif a.cmd == "ao-vivo":
             snap = _ao_vivo()
             if a.json:
