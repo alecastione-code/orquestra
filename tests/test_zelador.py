@@ -31,6 +31,7 @@ class TestTriagemZelador(Base):
         self.assertEqual([d["nome"] for d in r["decisao"]], ["travada viva", "falhou agora", "espera dono"])
         self.assertTrue(r["mensagem"].startswith("Zelador "))
         self.assertIn("3 item(ns)", r["mensagem"])
+        self.assertEqual([d["aviso_id"] for d in r["decisao"]], ["local_b", "claude:falhou a", "local_c"])   # sem app_id: id do Ao vivo
 
     def test_ja_avisado_ha_menos_de_2h_sai_e_vazio_sem_mensagem(self):
         arq = os.path.join(self.tmp, "avisados")
