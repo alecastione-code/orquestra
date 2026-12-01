@@ -523,6 +523,12 @@ def pulso(agente, nota=""):
         con.execute("INSERT INTO pulsos(agente,quando,nota) VALUES (?,?,?)", (agente, agora(), nota))
 
 
+def limpar_pulsos(dias=7):
+    """Só os últimos 15 min de pulso são lidos (pulsos_recentes); o resto só engordava o banco (70 mil linhas em 01/12). Devolve quantas apagou."""
+    with conectar() as con:
+        return con.execute("DELETE FROM pulsos WHERE quando<?", (agora() - dias * 86400,)).rowcount
+
+
 def pulsos_recentes(janela=900):
     with conectar() as con:
         return _linhas(con.execute(

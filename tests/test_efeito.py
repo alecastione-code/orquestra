@@ -352,3 +352,22 @@ class TestCli(BaseEfeito):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTarefaQueSoSaiuDaContagem(BaseEfeito):
+    def test_tarefa_que_segue_sendo_criada_no_gate_nao_vira_funcionou(self):
+        mid = melhorias.registrar(cartao("repetido-tarefa:conferir fila N no ar", metrica="tarefa:conferir fila N no ar", linha_base=3.0),
+                                  "manual", estado="aplicada")
+        self.velho(mid, 3)
+        tid = db.tarefa_nova("Conferir fila 9 no ar", nivel=1, projeto="gate")
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET criado=? WHERE id=?", (time.time() - DIA, tid))
+        melhorias.medir(dias=2)
+        self.assertEqual(melhorias._get(mid)["efeito"], "sem_medida")
+
+    def test_tarefa_que_sumiu_de_verdade_vira_funcionou(self):
+        mid = melhorias.registrar(cartao("repetido-tarefa:conferir fila N no ar", metrica="tarefa:conferir fila N no ar", linha_base=3.0),
+                                  "manual", estado="aplicada")
+        self.velho(mid, 3)
+        melhorias.medir(dias=2)
+        self.assertEqual(melhorias._get(mid)["efeito"], "funcionou")

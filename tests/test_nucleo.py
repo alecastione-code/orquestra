@@ -69,3 +69,13 @@ class TestBancoCli(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLimpezaDePulsos(Base):
+    def test_apaga_so_pulsos_antigos(self):
+        from orquestra import db
+        db.pulso("velho"); db.pulso("novo")
+        with db.conectar() as con:
+            con.execute("UPDATE pulsos SET quando=quando-8*86400 WHERE agente='velho'")
+        self.assertEqual(db.limpar_pulsos(), 1)
+        self.assertEqual([p["agente"] for p in db.pulsos_recentes()], ["novo"])

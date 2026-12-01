@@ -5,7 +5,7 @@ import os
 import sys
 from datetime import datetime
 
-from . import db, skills, cerebro
+from . import config, db, skills, cerebro
 
 
 def _quando(t):
@@ -45,6 +45,22 @@ def _ao_vivo():
     except Exception:
         from . import aovivo
         return aovivo.AMOSTRADOR.amostrar()
+
+
+def _status_do_servidor(fixadas):
+    """O servidor já tem as ~5.000 sessões do app em cache: responde em milissegundos o que a CLI leva 2–3 s para ler do zero.
+    None (calcula local) com banco de teste/cópia (ORQUESTRA_DB) ou sem servidor."""
+    if os.environ.get("ORQUESTRA_DB"):
+        return None
+    import urllib.parse
+    import urllib.request
+    try:
+        q = "?" + urllib.parse.urlencode({"fixadas": ",".join(sorted(fixadas))}) if fixadas else ""
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/status%s" % (config.PORTA, q), timeout=5) as r:
+            d = json.loads(r.read())
+        return d if isinstance(d, dict) and "trabalhos" in d else None
+    except Exception:
+        return None
 
 
 def montar():
@@ -335,7 +351,8 @@ def main(argv=None, out=None):
             import time as _t
             from . import trabalhos
             t0 = _t.perf_counter()
-            r = trabalhos.status(fixadas=set(x for x in a.fixadas.split(",") if x))
+            fix = set(x for x in a.fixadas.split(",") if x)
+            r = _status_do_servidor(fix) or trabalhos.status(fixadas=fix)
             trabalhos.registrar_tempo_status(_t.perf_counter() - t0)       # meta < 1 s; aparece no cartão Arquivador
             if a.json:
                 P(json.dumps(r, ensure_ascii=False, indent=1))

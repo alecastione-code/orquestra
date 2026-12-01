@@ -50,6 +50,10 @@ class TestHeuristicas(Base):
         rep = [m for m in melhorias.analisar() if m["chave"].startswith("repetido-cmd:")]
         self.assertEqual([m["chave"] for m in rep], ["repetido-cmd:" + cmd])
 
+    def test_comando_orq_nao_vira_sugestao_de_atalho(self):
+        self.escreve("claude/projects/p/s.jsonl", bash("orq status --json --sem-fixadas") * 5 + bash("~/.local/bin/orq tarefa feita 12 --resultado ok") * 5)
+        self.assertNotIn("repetido-cmd", self.chaves())
+
     def test_so_atribuicoes_nao_contam_como_comando(self):
         self.escreve("claude/projects/p/s.jsonl", bash("L=/caminho/bastante/longo/para/arquivo; F=/outro/caminho") * 3)
         self.assertNotIn("repetido-cmd", self.chaves())

@@ -34,6 +34,8 @@ def normalizar_comando(cmd):
     cmd = re.sub(r"\blocal_[0-9a-f-]+\b|\b[0-9a-f]{8}-[0-9a-f-]{27,}\b", "<id>", cmd, flags=re.I)
     cmd = re.sub(r"\b[0-9a-f]{7,40}\b|\b(?:pid[=: ]*)?\d{4,}\b", "<id>", cmd, flags=re.I)
     cmd = " ".join(cmd.split())
+    if re.match(r"(?:\S*/)?orq\s", cmd):      # já é um comando `orq`: sugerir "virar comando" não tem sentido
+        return None
     if re.search(r"--fixadas\b|(?:--ids?|--sess(?:ao|ion))\s+<[^>]+>|<ids>|\$\{?\w+", cmd, re.I):
         return None
     if len([w for w in cmd.split() if w not in ("<id>", "<caminho>") and not w.startswith("-")]) < 2:
@@ -395,6 +397,12 @@ def contar_tarefa(chave, dias):
                and time.strftime("%Y-%m-%d", time.localtime(t["criado"])) in dias)
 
 
+def contar_tarefa_qualquer(chave, dias):
+    """Como contar_tarefa, mas conta qualquer tarefa com esse título (automática, do gate, de qualquer nível)."""
+    dias = set(dias)
+    return sum(1 for t in db.tarefas() if _norm(t["titulo"]) == chave and time.strftime("%Y-%m-%d", time.localtime(t["criado"])) in dias)
+
+
 def contar_cmd(prefixo, horas):
     """Conta comandos pela forma estável, sem identificadores de sessão."""
     return sum(1 for ss in coletores.claude_sessoes(horas=horas) for c in _bash_do_transcript(ss.get("arquivo")) if normalizar_comando(c) == prefixo)
@@ -456,6 +464,9 @@ def medir(dias=2, agora=None, forcar=False):
         v = _leitura(m["metrica"], efeito.dias_depois(desde, agora))
         if m["metrica"].startswith("cmd:") and not v:      # transcript sem data por comando: contagem 0 pode ser só janela vazia, não prova nada
             v = None
+            e = "sem_medida"
+        elif m["metrica"].startswith("tarefa:") and not v and contar_tarefa_qualquer(m["metrica"][7:], efeito.dias_depois(desde, agora)):
+            v = None      # a tarefa segue sendo criada (automática ou do gate), só saiu da contagem "à mão": não prova que funcionou
             e = "sem_medida"
         else:
             e = efeito.julgar(m["linha_base"], v, m["meta"], efeito.melhor_se(m["metrica"]))
