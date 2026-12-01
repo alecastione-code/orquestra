@@ -101,7 +101,7 @@ def triagem_zelador(itens, fixadas=(), avisados_arq=None, agora=None):
             continue
         mov = i.get("ultimo_movimento_s")
         sem_proc = not i.get("processos") or i.get("pid") is None
-        base = {"nome": nome, "estado": i["estado"], "motivo": i.get("motivo") or "", "min": int((mov or 0) // 60), "app_id": app or None}
+        base = {"nome": nome, "estado": i["estado"], "motivo": i.get("motivo") or "", "min": int((mov or 0) // 60), "app_id": app or None, "aviso_id": app or i.get("id")}
         if sem_proc and mov is not None and mov > FANTASMA_S:
             fantasmas.append(dict(base, acao="arquivar" if app.startswith("local_") else "mover_log", log=i.get("log")))
             continue
