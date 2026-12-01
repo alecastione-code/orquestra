@@ -143,7 +143,8 @@ def api_get(caminho, q):
     if caminho == "/api/executores":      # a sincronização é do laço de coleta (a cada minuto), não do pedido
         return [t for t in db.tarefas() if t.get("auto")]
     if caminho == "/api/status":          # o laço de status recalcula a cada 30 s (gh pr view etc.)
-        return trabalhos.ultimo() or trabalhos.status()
+        fix = set(x for x in (q.get("fixadas") or [""])[0].split(",") if x)
+        return trabalhos.status(fixadas=fix) if fix else (trabalhos.ultimo() or trabalhos.status())
     if caminho == "/api/resumo-dia":
         return painel.resumo_dia(aovivo.fotografia()["itens"])
     if caminho == "/api/custos":
@@ -399,15 +400,31 @@ class H(BaseHTTPRequestHandler):
 
 def vigias_em_loop():
     while True:
-        try:
-            if time.time() - sellerturbo._cache["quando"] > 120:
-                sellerturbo.atualizar()
-            desperdicio.verificar()
-            orcamento.verificar()
-            melhorias.rodada_diaria()
-        except Exception as e:
-            print("vigia falhou:", e, file=sys.stderr)
+        rodar_vigias()
         time.sleep(30)
+
+
+_limpeza = {"em": 0.0}
+
+
+def _limpar_de_6_em_6h():
+    if time.time() - _limpeza["em"] > 6 * 3600:
+        _limpeza["em"] = time.time()
+        db.limpar_pulsos()
+
+
+def rodar_vigias():
+    """Cada vigia isolado: um transcrito apagado no meio da leitura (corrida rara) não pula os outros."""
+    etapas = (("seller-turbo", lambda: time.time() - sellerturbo._cache["quando"] > 120 and sellerturbo.atualizar()),
+              ("desperdicio", desperdicio.verificar), ("orcamento", orcamento.verificar), ("melhorias", melhorias.rodada_diaria),
+              ("limpeza", _limpar_de_6_em_6h))
+    for nome, f in etapas:
+        try:
+            f()
+        except FileNotFoundError:
+            pass                  # sessão apagada entre listar e ler: a próxima volta (30 s) já não a vê
+        except Exception as e:
+            print("vigia %s falhou:" % nome, e, file=sys.stderr)
 
 
 def status_em_loop():

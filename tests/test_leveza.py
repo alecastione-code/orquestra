@@ -199,3 +199,38 @@ class TestBancoELog(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStatusPeloServidor(Base):
+    """01/12: `orq status --json` lia ~5.000 sessões do app do zero (2,7 s); o servidor já as tem em cache."""
+
+    def test_rota_com_fixadas_calcula_com_elas(self):
+        with mock.patch.object(servidor.trabalhos, "ultimo", return_value={"velho": 1}), \
+             mock.patch.object(servidor.trabalhos, "status", return_value={"novo": 1}) as st:
+            self.assertEqual(servidor.api_get("/api/status", {"fixadas": ["local_a,local_b"]}), {"novo": 1})
+        st.assert_called_once_with(fixadas={"local_a", "local_b"})
+
+    def test_cli_usa_o_servidor_e_cai_para_local_sem_ele(self):
+        from orquestra import cli
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.read.return_value = json.dumps({"trabalhos": [], "contagem": {}}).encode()
+        os.environ.pop("ORQUESTRA_DB")
+        try:
+            with mock.patch("urllib.request.urlopen", return_value=resp) as u:
+                self.assertEqual(cli._status_do_servidor({"local_x"}), {"trabalhos": [], "contagem": {}})
+            self.assertIn("fixadas=local_x", u.call_args[0][0])
+            with mock.patch("urllib.request.urlopen", side_effect=OSError("sem servidor")):
+                self.assertIsNone(cli._status_do_servidor(set()))
+        finally:
+            os.environ["ORQUESTRA_DB"] = self.env["ORQUESTRA_DB"]
+        self.assertIsNone(cli._status_do_servidor(set()))       # banco de teste/cópia: nunca pergunta ao servidor real
+
+
+class TestVigiasIsolados(Base):
+    def test_falha_de_um_vigia_nao_pula_os_outros(self):
+        with mock.patch.object(servidor.sellerturbo, "_cache", {"quando": time.time()}), \
+             mock.patch.object(servidor.desperdicio, "verificar", side_effect=FileNotFoundError("sumiu")), \
+             mock.patch.object(servidor.orcamento, "verificar", side_effect=RuntimeError("x")), \
+             mock.patch.object(servidor.melhorias, "rodada_diaria") as m:
+            servidor.rodar_vigias()
+        m.assert_called_once()
