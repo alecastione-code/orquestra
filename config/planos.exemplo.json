@@ -1,0 +1,7 @@
+{
+  "_aviso": "Copie para planos.json e ajuste. O limite do Claude NAO se digita aqui (`orq cotas-informar`). So o valor semanal do plano do Codex serve de base para o R$ equivalente.",
+  "vigencia": "2026-01-01",
+  "codex": {
+    "valor_semanal_brl": 0.0
+  }
+}

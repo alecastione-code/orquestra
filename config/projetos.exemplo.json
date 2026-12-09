@@ -1,0 +1,31 @@
+{
+  "projetos": [
+    {
+      "nome": "meu-app",
+      "repo": "dono/meu-app",
+      "pasta": "~/projetos/meu-app-logs",
+      "fila": "fila.out",
+      "runner": "fila.sh",
+      "diario": "DIARIO.md",
+      "chat_orquestrador": "painel do meu-app|ferramentas",
+      "chat_fale_aqui": "ORQUESTRADOR Meu App (fale aqui)",
+      "tarefa_rodada": "orquestra-arquivador",
+      "tarefa_orquestrador": "orquestrador-meu-app",
+      "prefixos_ramo": "^(fix/|feat/|t\\d+)",
+      "rotulo_vez": "fila:vez",
+      "gate_suite": "^Suite \\d/\\d$",
+      "runner_ci": "actions-runner-meu-app",
+      "qa": "qa",
+      "prova_pr": {
+        "comando": "npm test\\b",
+        "saida": "# fail 0\\b"
+      },
+      "causas": {
+        "timeout-api": [
+          "B01",
+          "(\\d+)\\s+timeouts"
+        ]
+      }
+    }
+  ]
+}

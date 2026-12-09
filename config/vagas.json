@@ -1,0 +1,10 @@
+{
+  "fator_carga_5m": 0.7,
+  "fator_carga_1m": 0.8,
+  "memoria_livre_min_pct": 25,
+  "processos_pesados": ["release-local.sh", "Runner.Worker"],
+  "jobs_padroes": ["cadeia-.*\\.sh", "vigia-rev-.*\\.sh", "release-local\\.sh", "fila\\.sh"],
+  "job_vencido_s": 7200,
+  "job_encerrar_s": 21600,
+  "jobs_nunca_encerrar": ["fila\\.sh", "publica-sempre", "vigia-merge", "Runner\\.", "actions-runner"]
+}
