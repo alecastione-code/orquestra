@@ -12,6 +12,7 @@ LEITURA_TOOLS = {"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "Noteboo
 CMD_LEITURA = re.compile(r"^\s*(cat|ls|grep|rg|find|head|tail|wc|git\s+(log|diff|status|show|grep)|gh\s+(pr|run)\s+(view|list|checks)|"
                          r"python3?\s+-m\s+(unittest|pytest)|pytest|npm\s+(run\s+)?test|node\s+--test|curl\s+-s)\b")
 _avisados = {}
+_recentes = []
 
 
 def contar(arquivo, agora=None, janela=JANELA_S):
@@ -63,7 +64,7 @@ def executores_caros(agora=None, horas=24, minimo_brl=0.5):
     with db.conectar() as con:
         for t in con.execute("SELECT * FROM tarefas WHERE auto=1 AND nivel=3 AND executor LIKE 'Claude%' AND iniciado>=? ORDER BY custo_brl DESC", (agora - horas * 3600,)):
             if (t["custo_brl"] or 0) >= minimo_brl:
-                out.append({"sessao": t["ref"], "projeto": t["projeto"], "modelo": t["modelo"], "leituras": 0, "total": 0, "tarefa_id": t["id"],
+                out.append({"sessao": t["ref"], "sessao_mae": t["sessao_mae"], "projeto": t["projeto"], "modelo": t["modelo"], "leituras": 0, "total": 0, "tarefa_id": t["id"],
                             "sugestao": "subagente “%s” (#%d) rodou no %s e custou ≈ R$ %.2f equivalente: Sonnet (código) ou Haiku (leitura) bastam." % (
                                 t["titulo"][:60], t["id"], t["modelo"], t["custo_brl"])})
     return out
@@ -73,9 +74,15 @@ def verificar(sessoes=None, agora=None):
     """Emite evento + mensagem ao orquestrador (uma vez a cada 30 min por sessão) e devolve os achados."""
     agora = agora or time.time()
     achados = analisar(sessoes if sessoes is not None else coletores.retrato().get("claude_sessoes", []), agora)
+    _recentes[:] = [a for a in _recentes if agora - a["hora"] < 86400]
+    # Executor caro só alimenta o alerta de teto (1x por tarefa): notificar daria aviso a cada 30 min por 24 h.
+    vistos = {a.get("tarefa_id") for a in _recentes}
+    _recentes.extend({**a, "hora": agora} for a in executores_caros(agora) if a["tarefa_id"] not in vistos)
     for a in achados:
-        if agora - _avisados.get(a["sessao"], 0) > 1800:
-            _avisados[a["sessao"]] = agora
+        chave = (a.get("tarefa_id"), a["sessao"])
+        if agora - _avisados.get(chave, 0) > 1800:
+            _avisados[chave] = agora
+            _recentes.append({**a, "hora": agora})
             txt = "DESPERDÍCIO %s (%s): %s" % (a["projeto"], a["modelo"], a["sugestao"])
             with db.conectar() as con:
                 db.evento(con, "desperdicio", txt)

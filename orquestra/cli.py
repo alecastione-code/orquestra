@@ -169,6 +169,7 @@ def montar():
     ct = s.add_parser("custo-total"); ctg = ct.add_mutually_exclusive_group()
     ctg.add_argument("--dia", action="store_true"); ctg.add_argument("--semana", action="store_true"); ctg.add_argument("--mes", action="store_true")
     ct.add_argument("--json", action="store_true"); ct.add_argument("--por", choices=["classe", "tarefa"], default="classe")
+    s.add_parser("teto").add_argument("--json", action="store_true")
     s.add_parser("rendimento").add_argument("--json", action="store_true")
     mt = s.add_parser("metricas"); mt.add_argument("--json", action="store_true")
     sk = s.add_parser("skill"); sk.add_argument("acao", choices=["ativar", "desativar"]); sk.add_argument("nome")
@@ -618,6 +619,16 @@ def main(argv=None, out=None):
             from . import custo_total
             rel = custo_total.relatorio("mes" if a.mes else "dia" if a.dia else "semana", a.por)
             P(json.dumps(rel, ensure_ascii=False, indent=1) if a.json else custo_total.texto(rel))
+        elif a.cmd == "teto":
+            from . import teto
+            r = teto.resumo()
+            if a.json:
+                P(json.dumps(r, ensure_ascii=False, indent=1))
+            else:
+                P("Orquestrador hoje: R$ %.2f / R$ %.2f" % (r["orquestrador_dia_brl"], r["config"]["teto_dia_brl"]))
+                for t in r["tarefas"]:
+                    P("  #%d %s: orquestrador R$ %.2f / executor R$ %.2f (%.1f%%)" % (t["id"], t["titulo"][:45], t["orquestrador"], t["executor"], t["pct"] or 0))
+                P("Alertados: %s" % (", ".join(r["alertados"]) or "nenhum"))
         elif a.cmd == "rendimento":
             from . import rendimento
             r = rendimento.calcular()

@@ -191,7 +191,8 @@ def relatorio(periodo="semana", por="classe", agora=None):
         g["cota_pts"] += t["cota_pts"]
     point_eligible = [t for t in chosen if baseline[t["classe"]]["cota_pts"] is not None]
     liberated = sum(baseline[t["classe"]]["cota_pts"] - t["claude_cota_pts"] for t in point_eligible) if point_eligible else None
-    return {"periodo": periodo, "tarefas_aceitas": len(chosen), "media_equivalente_api_brl": round(mean(values), 2) if values else None,
+    return {"periodo": periodo, "orquestrador_dia_brl": sum(r["brl"] for r in rows if r["dia"] == agora.strftime("%Y-%m-%d") and r["orquestrador"]),
+            "tarefas_aceitas": len(chosen), "media_equivalente_api_brl": round(mean(values), 2) if values else None,
             "mediana_equivalente_api_brl": round(median(values), 2) if values else None,
             "parcela_orquestrador_pct": round(100 * sum(t["orquestrador"] for t in chosen) / sum(values), 1) if sum(values) else None,
             "equivalente_api_brl": round(sum(values), 2), "cota_pts": round(sum(t["cota_pts"] for t in chosen), 2),
