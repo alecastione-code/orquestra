@@ -146,6 +146,7 @@ def montar():
     pc = s.add_parser("pendentes-conferir", help="confere a seção Pendente da PASSAGEM com PRs e tarefas"); pc.add_argument("arquivo"); pc.add_argument("--aplicar", action="store_true")
     s.add_parser("pr-parados", help="PRs abertos parados (só leitura)"); s.add_parser("prs-mesclados-abertos", help="tarefas abertas ligadas a PR mesclado (só leitura)")
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
+    ap = s.add_parser("autopiloto"); ap.add_argument("acao", nargs="?", choices=["destravar"])
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
     retr = s.add_parser("retrabalho"); retr.add_argument("--dias", type=int, default=7); retr.add_argument("--json", action="store_true")
     retr.add_argument("--reconstruir", action="store_true"); retr.add_argument("--aplicar", action="store_true")
@@ -462,6 +463,10 @@ def main(argv=None, out=None):
                 P("#%-4d EM ESPERA  %s\n   ↳ %s" % (t["id"], t["titulo"], t["espera"]))
             if not fl:
                 P("nenhuma tarefa em espera por orçamento")
+        elif a.cmd == "autopiloto":
+            from . import autopiloto
+            d = autopiloto.destravar() if a.acao == "destravar" else autopiloto.estado()
+            P("autopiloto: %s; religadas sem progresso: %d" % ("freio" if d["freio"] else "liberado", d["seguidas"]))
         elif a.cmd == "desperdicio":
             from . import desperdicio
             ach = desperdicio.analisar(__import__("orquestra.coletores", fromlist=["x"]).claude_sessoes())
