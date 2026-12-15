@@ -472,13 +472,14 @@ def main(argv=None, out=None):
             if not ach and not a.json:
                 P("sem desperdício detectado (limite: >15 leituras/testes em 10 min no nível 3)")
         elif a.cmd == "placar":
-            rs = db.placar()
+            rs = db.placar(custo_ao_vivo=True)
             if a.json:
                 P(json.dumps(rs, ensure_ascii=False, indent=1))
             for r in ([] if a.json else rs):
-                P("N%d %-18s %-9s total %-3d primeira %-3d voltou %-3d quebrou %-3d (%s de primeira)" % (
-                    r["nivel"], r["modelo"] or "?", r["tipo"] or "—", r["total"], r["primeira"] or 0, r["voltou"] or 0, r["quebrou"] or 0,
-                    "%.0f%%" % (r["taxa_primeira"] * 100)))
+                P("N%d %-18s %-16s %-9s total %-3d primeira %-3d voltou %-3d quebrou %-3d defeito 7d %s (+%s prov.) · em observação %d · custo médio %s" % (
+                    r["nivel"], r["modelo"] or "?", r["executor"] or "—", r["tipo"] or "—", r["total"], r["primeira"] or 0,
+                    r["voltou"] or 0, r["quebrou"] or 0, "—" if r["defeito_7d"] is None else str(r["defeito_7d"]), "—" if r["hotfix_provavel_7d"] is None else str(r["hotfix_provavel_7d"]),
+                    r["em_observacao"] or 0, "—" if r["custo_medio_brl"] is None else "R$ %.2f" % r["custo_medio_brl"]))
             if not rs and not a.json:
                 P("placar vazio: nenhuma tarefa revisada ainda")
             if not a.json:

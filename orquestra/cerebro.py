@@ -37,11 +37,13 @@ def tipo_de(descricao):
 
 
 def _taxa(placar, nivel, tipo=None):
-    tot = pri = 0
+    """Nota = (primeira − 2 × defeito_7d) / total elegível; PR em observação fica fora da taxa."""
+    tot = pri = defeitos = 0
     for r in placar or []:
         if r.get("nivel") == nivel and (tipo is None or r.get("tipo") == tipo):
-            tot += r["total"]; pri += r["primeira"] or 0
-    return (pri / tot, tot) if tot else (None, 0)
+            tot += r.get("total_nota", r["total"]); pri += r.get("primeira_nota", r["primeira"]) or 0
+            defeitos += r.get("defeito_7d") or 0
+    return ((pri - 2 * defeitos) / tot, tot) if tot else (None, 0)
 
 
 def recomendar(descricao, cotas=None, placar=None):
@@ -81,7 +83,7 @@ def recomendar(descricao, cotas=None, placar=None):
     else:
         r["porque"] = "Nível 2 por padrão: não achei sinal de leitura simples nem de decisão; sem brief claro, escreva o brief antes de lançar."
 
-    # placar: executor que mal entrega de primeira sobe um nível; o que entrega bem é confirmado
+    # placar: defeito pós-merge pesa duas vezes a falha de primeira
     if r["nivel"] in (1, 2):
         taxa, n = _taxa(placar, r["nivel"], tipo_de(descricao))
         if taxa is None or n < 3:
@@ -90,14 +92,14 @@ def recomendar(descricao, cotas=None, placar=None):
             if taxa < 0.5:
                 antes = r["nivel"]
                 r["nivel"] = antes + 1
-                r["porque"] += " Placar: nível %d entregou de primeira só %.0f%% (n=%d) — subi para o nível %d." % (antes, taxa * 100, n, r["nivel"])
+                r["porque"] += " Placar: nota do nível %d em %.0f%% (n=%d) — subi para o nível %d." % (antes, taxa * 100, n, r["nivel"])
                 if r["nivel"] == 2:
                     r.update(executor="Claude Sonnet", modelo=SONNET)
                 else:
                     r.update(executor="orquestrador", modelo=OPUS)
                 r["placar"] = "subiu"
             elif taxa >= 0.8:
-                r["porque"] += " Placar confirma: %.0f%% de primeira (n=%d)." % (taxa * 100, n)
+                r["porque"] += " Placar confirma: nota %.0f%% (n=%d)." % (taxa * 100, n)
                 r["placar"] = "ok"
 
     # Codex como alternativa barata quando a cota dele está folgada

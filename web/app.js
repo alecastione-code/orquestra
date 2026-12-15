@@ -179,9 +179,9 @@ function telaVisao() {
     cartaoCodex(d.codex), cartaoVagas(d.vagas),
     h("section", { class: "card c5" }, h("h2", {}, "Quadro"),
       h("div", { class: "kpis" }, [["nova", "Novas"], ["pega", "Em andamento"], ["aguardando", "Aguardando revisão"], ["feita", "Feitas"], ["bloqueada", "Bloqueadas"]].map(([e, n]) => h("div", { class: "kpi" }, h("b", {}, c[e] || 0), h("span", {}, n))))),
-    h("section", { class: "card c12" }, h("h2", {}, "Placar por executor", h("em", {}, "entrega de primeira")),
-      d.placar && d.placar.length ? h("div", { class: "tok", style: "grid-template-columns:auto 1fr auto auto auto auto" }, ["nível", "modelo · tipo", "total", "1ª vez", "voltou", "quebrou"].map((x) => h("span", {}, x)),
-        d.placar.map((r) => [h("b", { style: "text-align:left" }, "N" + r.nivel), h("b", { style: "text-align:left" }, (r.modelo || "?") + " · " + (r.tipo || "—")), h("b", {}, r.total), h("b", {}, Math.round(r.taxa_primeira * 100) + "%"), h("b", {}, r.voltou || 0), h("b", {}, r.quebrou || 0)]))
+    h("section", { class: "card c12" }, h("h2", {}, "Placar por executor", h("em", {}, "entrega de primeira e defeitos em 7 dias")),
+      d.placar && d.placar.length ? h("div", { class: "tok", style: "grid-template-columns:auto 1fr auto auto auto auto auto auto auto" }, ["nível", "modelo · executor · tipo", "total", "1ª vez", "voltou", "quebrou", "defeito 7d", "observação", "custo médio"].map((x) => h("span", {}, x)),
+        d.placar.map((r) => [h("b", { style: "text-align:left" }, "N" + r.nivel), h("b", { style: "text-align:left" }, (r.modelo || "?") + " · " + (r.executor || "—") + " · " + (r.tipo || "—")), h("b", {}, r.total), h("b", {}, Math.round(r.taxa_primeira * 100) + "%"), h("b", {}, r.voltou || 0), h("b", {}, r.quebrou || 0), h("b", { title: "hotfix provável (arquivo em comum), fora da nota: " + (r.hotfix_provavel_7d == null ? "—" : r.hotfix_provavel_7d) }, r.defeito_7d == null ? "—" : r.defeito_7d + (r.hotfix_provavel_7d ? " (+" + r.hotfix_provavel_7d + " prov.)" : "")), h("b", {}, r.em_observacao || 0), h("b", {}, r.custo_medio_brl == null ? "—" : RS(r.custo_medio_brl))]))
         : h("div", { class: "vazio" }, "Sem tarefas revisadas ainda — o placar nasce quando o orquestrador aprova ou devolve.")),
     placarAuto(d.placar_auto), agendadasEEventos(d),
     h("section", { class: "card c7" }, h("h2", {}, "Tokens de hoje por modelo"),

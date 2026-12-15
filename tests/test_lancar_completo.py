@@ -79,19 +79,21 @@ class TestLancarCompleto(Base):
             lancar.lancar(self.brief, 'gpt-6-sol', self.repo, pr_novo=True, branch='fix/novo')
 
     def test_pr_reaproveita_worktree_e_titulo(self):
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'repo': self.remote}]}))
         self.git('branch', 'fix/existente')
         wt = os.path.join(self.tmp, 'ja-existe')
         self.git('worktree', 'add', wt, 'fix/existente')
-        self.orq('--pr', '42')
+        self.orq('--projeto', 'meu-app', '--pr', '42')
         t = db.tarefas()[0]
         self.assertEqual(t['titulo'], 'Ajuste do PR #42: Corrigir pedido')
         self.assertIn('Pasta: ' + os.path.realpath(wt), t['brief'])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'wt-fix-existente')))
 
     def test_pr_cria_worktree_quando_falta(self):
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'repo': self.remote}]}))
         self.git('branch', 'fix/existente')
         self.git('push', 'origin', 'fix/existente')
-        self.orq('--pr', '43')
+        self.orq('--projeto', 'meu-app', '--pr', '43')
         self.assertEqual(subprocess.run(['git', '-C', os.path.join(self.tmp, 'wt-fix-existente'), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip(), 'fix/existente')
 
     def _projeto_base_local(self):
@@ -114,13 +116,14 @@ class TestLancarCompleto(Base):
         self.git('add', '.')
         self.git('commit', '-m', 'so local')
         self.orq('--pr-novo', '--branch', 'fix/padrao')
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'wt-fix-padrao', 'local.txt')))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, 'wt-fix-padrao', 'local.txt')))
 
     def test_base_git_local_pr_usa_ramo_local_sem_origin(self):
         self._projeto_base_local()
         self.git('branch', 'fix/existente')
-        lancar.lancar(self.brief, 'gpt-6-sol', self.repo, pr=44, projeto='orq')
-        self.assertEqual(subprocess.run(['git', '-C', os.path.join(self.tmp, 'wt-fix-existente'), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip(), 'fix/existente')
+        with self.assertRaisesRegex(ValueError, 'PR exige projeto com repo configurado'):
+            lancar.lancar(self.brief, 'gpt-6-sol', self.repo, pr=44, projeto='orq')
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'wt-fix-existente')))
 
     def test_leitura_nao_cria_worktree_e_peso_leve(self):
         self.orq('--leitura')
@@ -136,6 +139,15 @@ class TestLancarCompleto(Base):
         with db.conectar() as con:
             self.assertEqual([r['sandbox'] for r in con.execute('SELECT sandbox FROM lancamentos ORDER BY tarefa_id')],
                              ['workspace-write', 'workspace-write'])
+
+    def test_resultado_padrao_de_codigo_fica_ao_lado_do_brief_externo(self):
+        os.environ['FAKE_USE_PROMPT'] = '1'
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'codigo.py')
+        self.orq('--esperar')
+        destino = os.path.join(self.tmp, 'brief-RESULTADO.md')
+        self.assertTrue(os.path.isfile(destino))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, 'brief-RESULTADO.md')))
+        self.assertEqual(self.git('show', '--pretty=', '--name-only', 'HEAD'), 'codigo.py')
 
     def test_acesso_total_exige_motivo_e_registra_evento(self):
         out = io.StringIO()
@@ -203,12 +215,15 @@ class TestLancarCompleto(Base):
         texto = db.tarefas()[0]['brief']
         self.assertIn('Regras fixas do projeto meu-app:\n- Registrar todo teste novo em scripts/release-check.cjs.\n- Rodar o censo.\n', texto)
 
-    def test_projeto_sem_regras_brief_preserva_texto_atual(self):
+    def test_projeto_sem_regras_brief_preserva_texto_e_inclui_resultado_padrao(self):
         self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app'}]}))
         with mock.patch.object(lancar, 'checar_cota'), mock.patch.object(lancar, '_despachar', return_value={'iniciado': True}):
             lancar.lancar(self.brief, 'gpt-6-sol', self.repo, projeto='meu-app')
-        self.assertEqual(db.tarefas()[0]['brief'],
-                         'Pasta: %s; branch: atual; PR: nenhum\n# Corrigir pedido\nFazer trabalho.\n' % self.repo)
+        texto = db.tarefas()[0]['brief']
+        self.assertIn('Pasta: %s; branch: atual; PR: nenhum\n' % self.repo, texto)
+        self.assertIn('Grave o resultado em: %s\n' % os.path.join(
+            os.path.dirname(os.environ['ORQUESTRA_DB']), 'resultados', 'O1', 'RESULTADO.md'), texto)
+        self.assertTrue(texto.endswith('# Corrigir pedido\nFazer trabalho.\n'))
 
     def test_codex_com_82_pct_disponivel_mantem_sol(self):
         db.cota_registrar('codex', 18, time.time() + 136 * 3600, 'teste')
@@ -324,17 +339,17 @@ class TestLancarCompleto(Base):
         self.assertEqual(db.tarefas()[0]['estado'], 'aguardando')
         self.assertIn('RESULTADO DO LOG (arquivo não gravado pelo Codex)', db.tarefas()[0]['resultado'])
 
-    def test_uso_antigo_sem_resultado_nao_bloqueia(self):
+    def test_uso_antigo_sem_resultado_explicito_usa_destino_padrao(self):
         self.orq()
         t = db.tarefas()[0]
         self.assertIn('Corrigir pedido', t['titulo'])
-        self.assertNotIn('Grave o resultado em:', t['brief'])
+        self.assertIn('Grave o resultado em:', t['brief'])
         limite = time.monotonic() + 3
         while t['etapa'] != 'terminou (rc 0)' and time.monotonic() < limite:
             time.sleep(0.02)
             t = db.tarefa(t['id'])
-        self.assertEqual(t['estado'], 'pega')
-        self.assertEqual(t['etapa'], 'terminou (rc 0)')
+        self.assertEqual(t['estado'], 'aguardando')
+        self.assertEqual(t['etapa'], 'sem alterações')
 
     def test_uso_antigo_esperar_nao_trava(self):
         tid = db.tarefa_nova('Teste', brief='')
@@ -342,11 +357,12 @@ class TestLancarCompleto(Base):
         self.assertEqual(lancar.esperar_resultado(tid), 'TERMINOU #%d: terminou (rc 0)' % tid)
 
     def test_commit_mensagem_push_e_resultado_externo(self):
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'repo': self.remote}]}))
         os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'hello.txt')
         os.environ['FAKE_USE_PROMPT'] = '1'
         resultado = os.path.join(self.tmp, 'resultado.md')
         os.environ['FAKE_RESULT'] = resultado
-        self.orq('--resultado', resultado, '--esperar')
+        self.orq('--projeto', 'meu-app', '--resultado', resultado, '--esperar')
         t = db.tarefas()[0]
         self.assertEqual(t['estado'], 'aguardando')
         self.assertEqual(self.git('log', '-1', '--format=%s'), 'Título do teste')
@@ -387,15 +403,68 @@ class TestLancarCompleto(Base):
         self.assertEqual(self.git('status', '--porcelain'), '')
 
     def test_pr_novo_faz_push_e_cria_pr(self):
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'repo': self.remote}]}))
         wt = os.path.join(self.tmp, 'wt-fix-novo')
         os.environ['FAKE_CHANGE'] = os.path.join(wt, 'hello.txt')
-        self.orq('--pr-novo', '--branch', 'fix/novo', '--esperar')
+        self.orq('--projeto', 'meu-app', '--pr-novo', '--branch', 'fix/novo', '--esperar')
         remoto = subprocess.run(['git', '--git-dir', self.remote, 'rev-parse', 'refs/heads/fix/novo'],
                                 capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(remoto, subprocess.run(['git', '-C', wt, 'rev-parse', 'HEAD'],
                                                 capture_output=True, text=True, check=True).stdout.strip())
         t = db.tarefa(1)
         self.assertIn('PR ', t['etapa'], (t['estado'], t['resultado']))
+
+    def test_sem_projeto_commita_sem_fetch_ou_push(self):
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'local.txt')
+        git_real = commit.git
+        comandos = []
+        def registrar(pasta, *args, **kwargs):
+            comandos.append(args)
+            return git_real(pasta, *args, **kwargs)
+        with mock.patch.object(commit, 'git', side_effect=registrar):
+            self.orq('--esperar')
+        self.assertFalse(any(args[0] in ('fetch', 'push') for args in comandos))
+        self.assertIn('commit local; push desligado (sem repo configurado)', db.tarefa(1)['etapa'])
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '2')
+
+    def test_sem_projeto_mas_origin_de_projeto_configurado_publica(self):
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'repo': self.remote}]}))
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'local.txt')
+        git_real = commit.git
+        comandos = []
+        def registrar(pasta, *args, **kwargs):
+            comandos.append(args)
+            return git_real(pasta, *args, **kwargs)
+        with mock.patch.object(commit, 'git', side_effect=registrar):
+            self.orq('--esperar')
+        self.assertTrue(any(args[0] == 'fetch' for args in comandos), comandos)
+        self.assertIn('push concluído', db.tarefa(1)['etapa'])
+
+    def test_repo_configurado_com_origin_diferente_nao_publica(self):
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'repo': 'dono/outro'}]}))
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'local.txt')
+        git_real = commit.git
+        comandos = []
+        def registrar(pasta, *args, **kwargs):
+            comandos.append(args)
+            return git_real(pasta, *args, **kwargs)
+        with mock.patch.object(commit, 'git', side_effect=registrar):
+            self.orq('--projeto', 'meu-app', '--esperar')
+        self.assertFalse(any(args[0] in ('fetch', 'push') for args in comandos))
+        self.assertIn('push desligado (sem repo configurado)', db.tarefa(1)['etapa'])
+
+    def test_publicar_remoto_false_nao_publica(self):
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'repo': self.remote, 'publicar_remoto': False}]}))
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'local.txt')
+        git_real = commit.git
+        comandos = []
+        def registrar(pasta, *args, **kwargs):
+            comandos.append(args)
+            return git_real(pasta, *args, **kwargs)
+        with mock.patch.object(commit, 'git', side_effect=registrar):
+            self.orq('--projeto', 'meu-app', '--esperar')
+        self.assertFalse(any(args[0] in ('fetch', 'push') for args in comandos))
+        self.assertIn('push desligado (sem repo configurado)', db.tarefa(1)['etapa'])
 
     def test_env_novo_bloqueia_e_notifica(self):
         os.environ['FAKE_CHANGE'] = os.path.join(self.repo, '.env')
@@ -440,6 +509,45 @@ class TestLancarCompleto(Base):
         self.orq('--esperar')
         self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
         self.assertTrue(any(e['tipo'] == 'commit' and 'sem alterações' in e['texto'] for e in db.eventos()))
+
+    def _finalizar_com_arquivos_novos(self, arquivos, alterado=None):
+        head = self.git('rev-parse', 'HEAD')
+        for nome, conteudo in arquivos.items():
+            self.escreve('repo/' + nome, conteudo)
+        if alterado:
+            self.escreve('repo/' + alterado, 'código alterado\n')
+        mensagem = self.escreve('mensagem.txt', 'Commit do teste\n')
+        detalhe = commit.finalizar(5508, self.repo, head, 'executor/teste', None, False,
+                                   mensagem, None, 'teste', remoto=False)
+        return detalhe
+
+    def test_finalizar_tira_resultados_briefs_novos_e_residuo_do_indice(self):
+        self.escreve('repo/brief-y-RESULTADO.md', 'resíduo anterior\n')
+        detalhe = self._finalizar_com_arquivos_novos({
+            'O5508-RESULTADO.md': 'resultado\n',
+            'brief-x.md': 'brief novo\n',
+            'codigo.py': 'código\n',
+        })
+        nomes_commit = self.git('show', '--pretty=', '--name-only', 'HEAD').splitlines()
+        self.assertEqual(nomes_commit, ['codigo.py'])
+        self.assertIn('fora do commit:', detalhe)
+        for nome in ('O5508-RESULTADO.md', 'brief-x.md', 'brief-y-RESULTADO.md'):
+            self.assertIn(nome, detalhe)
+            self.assertTrue(os.path.isfile(os.path.join(self.repo, nome)))
+
+    def test_finalizar_so_resultado_novo_retorna_sem_alteracoes(self):
+        detalhe = self._finalizar_com_arquivos_novos({'tarefa-RESULTADO.txt': 'resultado\n'})
+        self.assertIn('sem alterações', detalhe)
+        self.assertIn('tarefa-RESULTADO.txt', detalhe)
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+
+    def test_finalizar_mantem_resultado_rastreado_modificado_no_commit(self):
+        self.escreve('repo/RESULTADO.md', 'rastreado\n')
+        self.git('add', '.')
+        self.git('commit', '-m', 'adiciona resultado rastreado')
+        detalhe = self._finalizar_com_arquivos_novos({}, alterado='RESULTADO.md')
+        self.assertIn('commit ', detalhe)
+        self.assertEqual(self.git('show', '--pretty=', '--name-only', 'HEAD'), 'RESULTADO.md')
 
     def test_acesso_total_nao_commita(self):
         os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'hello.txt')
@@ -495,7 +603,8 @@ class TestLancarCompleto(Base):
         with db.conectar() as con:
             con.execute("INSERT INTO fila_codex(tarefa_id,peso,urgente,pasta,criado,resultado_arquivo,avisar,sandbox) VALUES (?,?,?,?,?,?,?,?)",
                         (tid, 'leve', 0, self.repo, time.time(), None, '', 'read-only'))
-        saida = lancar.esperar_resultado(tid)
+        with mock.patch.object(lancar, '_pid_ativo', return_value=False):
+            saida = lancar.esperar_resultado(tid)
         self.assertEqual(saida, 'TERMINOU #%d: terminou (rc 7)' % tid)
         self.assertEqual(db.tarefa(tid)['etapa'], 'terminou (rc 7)')
 

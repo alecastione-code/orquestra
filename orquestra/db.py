@@ -66,6 +66,11 @@ CREATE TABLE IF NOT EXISTS jobs_vistos (
   pid INTEGER PRIMARY KEY, comando TEXT NOT NULL, primeira_vez REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs_encerrados (
   quando REAL NOT NULL, pid INTEGER NOT NULL, comando TEXT NOT NULL, log TEXT, parado_s INTEGER);
+CREATE TABLE IF NOT EXISTS pos_merge (
+  repo TEXT NOT NULL, pr INTEGER NOT NULL, tarefa_id INTEGER, mesclado_em TEXT NOT NULL,
+  revert INTEGER NOT NULL DEFAULT 0, hotfix INTEGER NOT NULL DEFAULT 0, hotfix_forca TEXT DEFAULT '',
+  bug INTEGER NOT NULL DEFAULT 0, detalhe TEXT DEFAULT '', janela_fechada INTEGER NOT NULL DEFAULT 0,
+  conferido_em REAL NOT NULL, PRIMARY KEY(repo, pr));
 """
 
 
@@ -405,15 +410,54 @@ def tarefa_gate(tid, falhou=True):
         evento(con, "gate", "#%s gate %s" % (tid, "FALHOU" if falhou else "passou"))
 
 
-def placar(agrupar=("nivel", "modelo", "tipo")):
-    """Entrega por executor: de primeira / voltou da revisão / quebrou o gate."""
-    cols = ",".join(agrupar)
+_custos_placar = {"quando": 0, "mapa": {}}
+
+
+def atualizar_custos_placar():
+    """Custo por tarefa aceita (custo_total, ~10 s): o servidor chama em fundo; o placar só lê o cache."""
+    from . import custo_total
+    try:
+        mapa = {t["id"]: t["equivalente_api_brl"] for t in custo_total.relatorio("mes", "tarefa")["itens"]}
+    except (OSError, ValueError):
+        return
+    _custos_placar.update(quando=time.time(), mapa=mapa)
+
+
+def placar(agrupar=("nivel", "modelo", "executor", "tipo"), custo_ao_vivo=False):
+    """Entrega por executor, defeitos de PRs com janela de sete dias fechada e custo médio aceito.
+
+    defeito_7d = revert, bug ou hotfix explícito. Hotfix 'provavel' (arquivo em comum) fica à parte em
+    hotfix_provavel_7d e fora da nota: na conferência de 14/12, 4 de 5 eram falsos (issue #3)."""
+    cols = ",".join("t." + c for c in agrupar)
     with conectar() as con:
         rs = _linhas(con.execute(
-            "SELECT %s, COUNT(*) total, SUM(entrega='primeira' AND voltas=0) primeira, SUM(voltas>0) voltou, SUM(entrega='quebrou') quebrou "
-            "FROM tarefas WHERE estado='feita' AND (entrega<>'' OR voltas>0) GROUP BY %s ORDER BY total DESC" % (cols, cols)))
+            "SELECT %s, COUNT(*) total, SUM(entrega='primeira' AND voltas=0) primeira, SUM(voltas>0) voltou, SUM(entrega='quebrou') quebrou, "
+            "SUM(COALESCE(p.em_observacao,0)) em_observacao, "
+            "SUM(COALESCE(p.janela_fechada,0)) janela_fechada, "
+            "SUM(COALESCE(p.defeito,0)) defeito_7d, SUM(COALESCE(p.provavel,0)) hotfix_provavel_7d, "
+            "SUM(CASE WHEN p.tarefa_id IS NULL OR p.em_observacao=0 THEN 1 ELSE 0 END) total_nota, "
+            "SUM(CASE WHEN p.tarefa_id IS NULL OR p.em_observacao=0 THEN entrega='primeira' AND voltas=0 ELSE 0 END) primeira_nota "
+            "FROM tarefas t LEFT JOIN (SELECT tarefa_id, SUM(janela_fechada=0) em_observacao, "
+            "SUM(janela_fechada) janela_fechada, "
+            "SUM(CASE WHEN janela_fechada=1 THEN CASE WHEN revert OR bug OR hotfix_forca='explicito' THEN 1.0 "
+            "ELSE 0 END ELSE 0 END) defeito, "
+            "SUM(janela_fechada=1 AND hotfix_forca='provavel' AND NOT revert AND NOT bug) provavel "
+            "FROM pos_merge WHERE tarefa_id IS NOT NULL GROUP BY tarefa_id) p ON p.tarefa_id=t.id "
+            "WHERE t.estado='feita' AND (t.entrega<>'' OR t.voltas>0) GROUP BY %s ORDER BY total DESC" % (cols, cols)))
+    repos = {p.get("nome") for p in config.projetos() if p.get("repo")}
+    padrao = config.projeto().get("nome")
+    if custo_ao_vivo:
+        atualizar_custos_placar()
+    custos = _custos_placar["mapa"]
+    with conectar() as con:
+        tarefas = _linhas(con.execute("SELECT id,projeto,nivel,modelo,tipo,executor FROM tarefas WHERE estado='feita'"))
     for r in rs:
         r["taxa_primeira"] = round((r["primeira"] or 0) / r["total"], 2) if r["total"] else None
+        relacionados = [t for t in tarefas if all(t[k] == r[k] for k in agrupar)]
+        valores = [custos[t["id"]] for t in relacionados if t["id"] in custos]
+        r["custo_medio_brl"] = round(sum(valores) / len(valores), 2) if valores else None
+        if not any((t["projeto"] or padrao) in repos for t in relacionados):
+            r["defeito_7d"] = r["hotfix_provavel_7d"] = None
     return rs
 
 

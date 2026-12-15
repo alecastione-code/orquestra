@@ -148,11 +148,15 @@ def _git(pasta, *args):
 
 
 def _pasta_trabalho(pasta, branch=None, pr=None, projeto="", atualizar=False):
-    base_local = "" if atualizar else (config.projeto(projeto or None).get("base_git") or "")
+    projeto_config = config.projeto(projeto or None)
+    remoto = commit.publicar_remoto(pasta, config.projeto(projeto) if projeto else {})
+    base_local = "" if atualizar or (pr and remoto) else (projeto_config.get("base_git") or "")
     repo = _git(pasta, "rev-parse", "--show-toplevel")
-    if atualizar:
+    if atualizar and remoto:
         commit.git(repo, "fetch", "origin")
     if pr:
+        if not remoto:
+            raise ValueError("PR exige projeto com repo configurado e origin correspondente")
         visto = subprocess.run(["gh", "pr", "view", str(pr), "--json", "headRefName"],
                                cwd=repo, capture_output=True, text=True)
         if visto.returncode:
@@ -170,19 +174,22 @@ def _pasta_trabalho(pasta, branch=None, pr=None, projeto="", atualizar=False):
     if os.path.exists(destino):
         raise ValueError("pasta já existe: %s" % destino)
     if pr:
-        if not base_local and not atualizar:
+        if remoto and not base_local and not atualizar:
             _git(repo, "fetch", "origin", branch)
         if _git(repo, "branch", "--list", branch):
             _git(repo, "worktree", "add", destino, branch)
         else:
-            remoto = "origin/" + branch
-            if base_local and not _git(repo, "branch", "-r", "--list", remoto):
+            ramo_remoto = "origin/" + branch
+            if not remoto:
+                raise ValueError("PR exige projeto com repo configurado e origin correspondente")
+            if base_local and not _git(repo, "branch", "-r", "--list", ramo_remoto):
                 raise ValueError("branch %s não existe local nem em origin" % branch)
-            _git(repo, "worktree", "add", "-b", branch, destino, remoto)
+            _git(repo, "worktree", "add", "-b", branch, destino, ramo_remoto)
     else:
-        if not base_local and not atualizar:
+        if remoto and not base_local and not atualizar:
             _git(repo, "fetch", "origin")
-        _git(repo, "worktree", "add", "-b", branch, destino, base_local or commit.base_remota(repo))
+        base = base_local or (commit.base_remota(repo) if remoto else "HEAD")
+        _git(repo, "worktree", "add", "-b", branch, destino, base)
     return destino, branch
 
 
@@ -235,8 +242,19 @@ def lancar(brief, modelo, pasta, titulo=None, projeto="", forcar=False, peso=Non
         titulo = "Ajuste do PR #%s: %s" % (pr, titulo)
     slug = re.sub(r"[^a-z0-9]+", "-", os.path.splitext(os.path.basename(brief))[0].lower()).strip("-") or "tarefa"
     antigo = not (pr_novo or pr or leitura or resultado)
-    resultado = (os.path.abspath(os.path.expanduser(resultado)) if resultado else
-                 None if antigo else os.path.join(pasta, slug + "-RESULTADO.md"))
+    resultado = os.path.abspath(os.path.expanduser(resultado)) if resultado else None
+    if not leitura and not resultado:
+        try:
+            repo = _git(pasta, "rev-parse", "--show-toplevel")
+            pasta_brief = os.path.dirname(os.path.realpath(brief))
+            if os.path.commonpath([os.path.realpath(repo), pasta_brief]) == os.path.realpath(repo):
+                resultado = os.path.join(os.path.dirname(os.path.abspath(config.caminho_db())),
+                                         "resultados", "O{tid}", "RESULTADO.md")
+            else:
+                resultado = os.path.join(pasta_brief, slug + "-RESULTADO.md")
+        except ValueError:
+            if not antigo:
+                resultado = os.path.join(pasta, slug + "-RESULTADO.md")
     if resultado:
         if os.path.isdir(resultado):
             resultado = os.path.join(resultado, "RESULTADO.md")
@@ -260,6 +278,8 @@ def lancar(brief, modelo, pasta, titulo=None, projeto="", forcar=False, peso=Non
         contexto += "Regras fixas do projeto %s:\n%s\n" % (projeto_config["nome"], "\n".join("- %s" % regra for regra in regras_brief))
     texto = contexto + texto
     tid = db.tarefa_nova(titulo, MODELOS[modelo], projeto, "Codex " + modelo, texto)
+    if resultado and "{tid}" in resultado:
+        resultado = resultado.replace("{tid}", str(tid))
     if resultado_prompt and resultado_prompt != resultado:
         texto = texto.replace("O{tid}", "O%d" % tid)
         with db.conectar() as con:
@@ -343,7 +363,9 @@ def _despachar(tid):
                    "Escreva a mensagem do commit (1ª linha = título, ≤ 72 car.; depois corpo) em $ORQ_COMMIT_MSG.\n")
         if os.path.isdir(os.path.join(pasta, ".git")) or os.path.isfile(os.path.join(pasta, ".git")):
             try:
-                head, base, conflitos = commit.preparar(pasta, not primeiro["pr_novo"])
+                projeto = config.projeto(t["projeto"]) if t.get("projeto") else {}
+                remoto = commit.publicar_remoto(pasta, projeto)
+                head, base, conflitos = commit.preparar(pasta, not primeiro["pr_novo"], remoto)
                 if conflitos:
                     prompt += "\nHá conflito de merge com %s nestes arquivos: %s; resolva editando os arquivos; não rode git add/commit.\n" % (base, ", ".join(conflitos))
                 extras = json.loads(primeiro["dirs_extra"] or "[]")
@@ -534,8 +556,10 @@ def finalizar(tid, rc):
             if mudados:
                 raise ValueError("alteração fora da pasta: %s" % ", ".join(mudados))
             mensagem = os.path.join(os.path.dirname(os.path.abspath(config.caminho_db())), "commits", "O%d.txt" % tid)
+            projeto = config.projeto(t["projeto"]) if t.get("projeto") else {}
+            remoto = commit.publicar_remoto(r["pasta"], projeto)
             detalhe = commit.finalizar(tid, r["pasta"], r["head_inicial"], r["branch"], r["pr"],
-                                      r["pr_novo"], mensagem, caminho, t["titulo"])
+                                      r["pr_novo"], mensagem, caminho, t["titulo"], remoto)
             db.tarefa_etapa(tid, detalhe)
             with db.conectar() as con:
                 db.evento(con, "commit", "tarefa #%d: %s" % (tid, detalhe))

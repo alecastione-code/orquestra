@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from urllib.parse import urlsplit
 
 from . import config
 
@@ -36,7 +37,39 @@ def base_remota(pasta):
     return "origin/" + m.group(1) if m else "origin/main"
 
 
-def preparar(pasta, branch_existente=False):
+def _repo_normalizado(repo):
+    repo = (repo or "").strip().rstrip("/")
+    if not repo:
+        return ""
+    if os.path.isabs(repo):
+        return "file://" + os.path.realpath(repo)
+    if re.match(r"^[^/@:]+@[^:]+:.+$", repo):
+        host, caminho = repo.split(":", 1)
+        repo = "ssh://%s/%s" % (host, caminho)
+    elif "://" not in repo:
+        repo = "https://github.com/" + repo
+    partes = urlsplit(repo)
+    caminho = partes.path.strip("/")
+    if caminho.endswith(".git"):
+        caminho = caminho[:-4]
+    return (partes.hostname or "").lower() + "/" + caminho.lower()
+
+
+def publicar_remoto(pasta, projeto):
+    """Fetch/merge/push/PR só se o origin da pasta é o repo do projeto (sem projeto: o que bater com o origin)."""
+    origin = git(pasta, "config", "--get", "remote.origin.url", aceitar=(1,)).stdout.strip()
+    if not origin:
+        return False
+    candidatos = [projeto] if isinstance(projeto, dict) and projeto else config.projetos()
+    for p in candidatos:
+        if p.get("repo") and _repo_normalizado(origin) == _repo_normalizado(p["repo"]):
+            return p.get("publicar_remoto") is not False
+    return False
+
+
+def preparar(pasta, branch_existente=False, remoto=True):
+    if not remoto:
+        return git(pasta, "rev-parse", "HEAD").stdout.strip(), "", []
     git(pasta, "fetch", "origin")
     base = base_remota(pasta)
     conflito = []
@@ -151,12 +184,22 @@ def conferir(pasta, head_inicial):
     return caminhos
 
 
-def finalizar(tid, pasta, head_inicial, branch, pr, pr_novo, mensagem, resultado, titulo_tarefa):
+def finalizar(tid, pasta, head_inicial, branch, pr, pr_novo, mensagem, resultado, titulo_tarefa, remoto=True):
     caminhos = conferir(pasta, head_inicial)
     merge = git(pasta, "rev-parse", "-q", "--verify", "MERGE_HEAD", aceitar=(1, 128)).returncode == 0
     if not caminhos and not merge:
         return "sem alterações"
     git(pasta, "add", "-A")
+    fora_commit = []
+    adicionados = git(pasta, "diff", "--cached", "--name-only", "-z", "--diff-filter=A", head_inicial).stdout.split("\0")
+    for caminho in adicionados:
+        nome = os.path.basename(caminho)
+        if fnmatch.fnmatch(nome, "*RESULTADO*") or fnmatch.fnmatch(nome, "brief-*.md"):
+            fora_commit.append(caminho)
+    if fora_commit:
+        git(pasta, "reset", "-q", "--", *fora_commit)
+    if git(pasta, "diff", "--cached", "--quiet", aceitar=(1,)).returncode == 0 and not merge:
+        return "sem alterações%s" % ("; fora do commit: %s" % ", ".join(fora_commit) if fora_commit else "")
     if os.path.isfile(mensagem):
         with open(mensagem, encoding="utf-8") as f:
             texto = f.read()
@@ -171,6 +214,9 @@ def finalizar(tid, pasta, head_inicial, branch, pr, pr_novo, mensagem, resultado
         raise ValueError("título do commit excede 72 caracteres")
     git(pasta, "commit", "-F", mensagem)
     sha = git(pasta, "rev-parse", "HEAD").stdout.strip()
+    sufixo = "; fora do commit: %s" % ", ".join(fora_commit) if fora_commit else ""
+    if not remoto:
+        return "commit %s; commit local; push desligado (sem repo configurado)%s" % (sha, sufixo)
     if pr_novo:
         git(pasta, "push", "-u", "origin", branch)
         corpo = ""
@@ -183,4 +229,4 @@ def finalizar(tid, pasta, head_inicial, branch, pr, pr_novo, mensagem, resultado
         git(pasta, "push", "origin", "HEAD:" + branch)
     else:
         git(pasta, "push", "origin", "HEAD")
-    return "commit %s; push concluído%s" % (sha, "; PR %s" % pr if pr else "")
+    return "commit %s; push concluído%s%s" % (sha, "; PR %s" % pr if pr else "", sufixo)
