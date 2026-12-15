@@ -29,6 +29,7 @@ class Base(unittest.TestCase):
             "ORQUESTRA_SKILLS_OFF": os.path.join(self.tmp, "claude", "skills-desativadas"),
             "ORQUESTRA_LOGS_CODEX": os.path.join(self.tmp, "logs"),
             "ORQUESTRA_SEM_GH": "1",
+            "ORQUESTRA_CODEX_BIN": os.path.join(self.tmp, "sem-codex"),      # nenhum teste lança Codex de verdade
             "ORQUESTRA_SEM_TOP": "1",
             "ORQUESTRA_CACHE_SEG": "0",          # cache de rota do servidor desligado (cada teste tem seu banco)
             "ORQUESTRA_PS": "",

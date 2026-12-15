@@ -5,6 +5,9 @@ PORTA = 4747
 HOST = "127.0.0.1"
 INTERVALO_COLETA = 60
 
+# config/qualidade.json: mínimo de gate verde na primeira tentativa (85%)
+# e máximo de tarefas com ajuste na semana (15%). Lidos por custo_total.
+
 # Nunca lidos pelos coletores, em qualquer pasta.
 ARQUIVOS_PROIBIDOS = ("auth.json", ".env", "credentials.json", "token", "tokens.json", "id_rsa", "id_ed25519")
 
@@ -15,6 +18,13 @@ def _p(var, padrao):
 
 def casa_orquestra():
     return _p("ORQUESTRA_HOME", "~/Library/Application Support/Orquestra")
+
+
+def fonte_orquestra():
+    """Checkout git do Orquestra onde o Codex trabalha as melhorias (env ORQUESTRA_FONTE, senão chave "fonte" do projeto "orquestra" em projetos.json,
+    para o CLI funcionar sem a env do launchd). Vazio = não lança sozinho."""
+    v = projeto("orquestra").get("fonte") if any(p["nome"] == "orquestra" for p in projetos()) else ""
+    return _p("ORQUESTRA_FONTE", v if isinstance(v, str) else "")
 
 
 def caminho_db():

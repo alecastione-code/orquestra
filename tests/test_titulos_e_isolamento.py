@@ -141,3 +141,19 @@ class TestTituloDaSessao(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAppjsonSemCamposPesados(Base):
+    def test_cache_nao_guarda_campos_pesados_e_mantem_os_usados(self):
+        from orquestra import appjson
+        app = os.path.join(self.tmp, "app-sessoes")
+        os.environ["ORQUESTRA_APP_SESSIONS"] = app
+        self.addCleanup(os.environ.pop, "ORQUESTRA_APP_SESSIONS", None)
+        self.escreve("app-sessoes/c/w/local_a.json", json.dumps({
+            "cliSessionId": "x", "title": "T", "isArchived": False, "remoteMcpServersConfig": {"a": "y" * 1000},
+            "promptAppendSnapshot": "z" * 1000, "sessionPermissionUpdates": [1], "scratchPromptRecents": [2],
+            "toolSurfaceSnapshot": [3], "folderPlace": {"k": 1}}))
+        d = appjson.ler_todas()[0]
+        self.assertEqual((d["cliSessionId"], d["title"], d["isArchived"]), ("x", "T", False))
+        self.assertFalse(set(appjson.PESADOS) & set(d))
+        self.assertFalse(set(appjson.PESADOS) & set(appjson._cache[next(iter(appjson._cache))][2]))

@@ -6,7 +6,7 @@ import sys
 import time
 from unittest import mock
 
-from orquestra import cli, db, lancar
+from orquestra import cli, commit, db, lancar
 from tests.base import Base
 
 
@@ -28,7 +28,24 @@ class TestLancarCompleto(Base):
         self.codex = self.escreve('bin/codex', '#!' + sys.executable + '\n'
             'import os, sys, time\n'
             'time.sleep(float(os.environ.get("FAKE_DELAY", "0")))\n'
+            'if os.environ.get("FAKE_TOUCH_DATA"):\n'
+            '    dados = os.path.dirname(os.environ["ORQUESTRA_DB"])\n'
+            '    os.makedirs(os.path.join(dados, "alertas"), exist_ok=True)\n'
+            '    for nome in ("alertas/novo.json", os.path.basename(os.environ["ORQUESTRA_DB"]) + ".vagas.lock", "status.json"):\n'
+            '        with open(os.path.join(dados, nome), "w") as f: f.write("{}")\n'
+            'if os.environ.get("FAKE_WRITE_EXTERNAL"):\n'
+            '    for i in range(5):\n'
+            '        with open(os.environ["FAKE_WRITE_EXTERNAL"], "w") as f: f.write("writer tick %d\\n" % i)\n'
+            '        time.sleep(0.2)\n'
+            'change = os.environ.get("FAKE_CHANGE")\n'
+            'if change:\n'
+            '    with open(change, "w") as f: f.write(os.environ.get("FAKE_CONTENT", "hello\\n"))\n'
+            '    if os.environ.get("ORQ_COMMIT_MSG"):\n'
+            '        with open(os.environ["ORQ_COMMIT_MSG"], "w") as f: f.write("Título do teste\\n\\nCorpo do teste\\n")\n'
             'path = os.environ.get("FAKE_RESULT")\n'
+            'if os.environ.get("FAKE_USE_PROMPT"):\n'
+            '    for linha in sys.argv[-1].splitlines():\n'
+            '        if linha.startswith("Grave o resultado em: "): path = linha.split(": ", 1)[1]\n'
             'if path:\n'
             '    with open(path, "w") as f: f.write(os.environ.get("FAKE_TEXT", "Pronto\\nTeste OK\\nPendente nada\\nExtra\\n"))\n')
         os.chmod(self.codex, 0o755)
@@ -39,7 +56,7 @@ class TestLancarCompleto(Base):
         os.environ['PATH'] = os.path.join(self.tmp, 'bin') + os.pathsep + self.old_path
 
     def tearDown(self):
-        for k in ('ORQUESTRA_CODEX_BIN', 'FAKE_RESULT', 'FAKE_TEXT', 'FAKE_DELAY'):
+        for k in ('ORQUESTRA_CODEX_BIN', 'FAKE_RESULT', 'FAKE_TEXT', 'FAKE_DELAY', 'FAKE_CHANGE', 'FAKE_CONTENT', 'FAKE_USE_PROMPT', 'FAKE_TOUCH_DATA', 'FAKE_WRITE_EXTERNAL'):
             os.environ.pop(k, None)
         os.environ['PATH'] = self.old_path
         super().tearDown()
@@ -77,12 +94,121 @@ class TestLancarCompleto(Base):
         self.orq('--pr', '43')
         self.assertEqual(subprocess.run(['git', '-C', os.path.join(self.tmp, 'wt-fix-existente'), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip(), 'fix/existente')
 
+    def _projeto_base_local(self):
+        arq = self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'orq', 'base_git': 'main', 'commit_pelo_orquestra': False}]}))
+        os.environ['ORQUESTRA_PROJETOS'] = arq
+        self.addCleanup(os.environ.pop, 'ORQUESTRA_PROJETOS', None)
+
+    def test_base_git_local_parte_do_main_local_sem_fetch(self):
+        self._projeto_base_local()
+        self.git('remote', 'set-url', 'origin', os.path.join(self.tmp, 'nao-existe.git'))  # fetch falharia
+        self.escreve('repo/local.txt', 'so local\n')
+        self.git('add', '.')
+        self.git('commit', '-m', 'so local')
+        lancar.lancar(self.brief, 'gpt-6-sol', self.repo, pr_novo=True, branch='executor/novo-local', projeto='orq')
+        wt = os.path.join(self.tmp, 'wt-executor-novo-local')
+        self.assertTrue(os.path.exists(os.path.join(wt, 'local.txt')))
+
+    def test_padrao_continua_origin_main(self):
+        self.escreve('repo/local.txt', 'so local\n')
+        self.git('add', '.')
+        self.git('commit', '-m', 'so local')
+        self.orq('--pr-novo', '--branch', 'fix/padrao')
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'wt-fix-padrao', 'local.txt')))
+
+    def test_base_git_local_pr_usa_ramo_local_sem_origin(self):
+        self._projeto_base_local()
+        self.git('branch', 'fix/existente')
+        lancar.lancar(self.brief, 'gpt-6-sol', self.repo, pr=44, projeto='orq')
+        self.assertEqual(subprocess.run(['git', '-C', os.path.join(self.tmp, 'wt-fix-existente'), 'branch', '--show-current'], capture_output=True, text=True).stdout.strip(), 'fix/existente')
+
     def test_leitura_nao_cria_worktree_e_peso_leve(self):
         self.orq('--leitura')
         with db.conectar() as con:
             item = con.execute('SELECT * FROM fila_codex').fetchone()
         self.assertEqual((item['pasta'], item['peso']), (self.repo, 'leve'))
+        self.assertEqual(item['sandbox'], 'read-only')
         self.assertEqual(len(self.git('worktree', 'list').splitlines()), 1)
+
+    def test_sandbox_padrao_de_codigo_e_pr_novo(self):
+        self.orq()
+        self.orq('--pr-novo', '--branch', 'fix/seguro')
+        with db.conectar() as con:
+            self.assertEqual([r['sandbox'] for r in con.execute('SELECT sandbox FROM lancamentos ORDER BY tarefa_id')],
+                             ['workspace-write', 'workspace-write'])
+
+    def test_acesso_total_exige_motivo_e_registra_evento(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, 'stderr', out):
+            rc = cli.main(['lancar', 'codex', '--brief', self.brief, '--dir', self.repo,
+                           '--sandbox', 'danger-full-access'], io.StringIO())
+        self.assertEqual(rc, 2)
+        self.assertIn('--motivo-acesso', out.getvalue())
+        self.assertEqual(db.tarefas(), [])
+        self.orq('--sandbox', 'danger-full-access', '--motivo-acesso', 'Precisa alterar arquivo externo')
+        self.assertIn('Acesso total: Precisa alterar arquivo externo', db.tarefas()[0]['brief'])
+        self.assertTrue(any(e['tipo'] == 'acesso-total' and 'Precisa alterar arquivo externo' in e['texto']
+                            for e in db.eventos()))
+
+    def test_comando_workspace_write_libera_git_common_resultado_isolado_e_dirs_extra(self):
+        extra = os.path.join(self.tmp, 'extra')
+        os.makedirs(extra)
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'dirs_escrita': [extra]}]}))
+        resultado = os.path.join(self.tmp, 'fora', 'RESULTADO.md')
+        popen_real = subprocess.Popen
+        comandos = []
+        def iniciar(comando, *args, **kwargs):
+            if comando[0] != '/bin/sh':
+                return popen_real(comando, *args, **kwargs)
+            comandos.append(comando)
+            return mock.Mock(pid=456)
+        with mock.patch.object(lancar.subprocess, 'Popen', side_effect=iniciar):
+            self.orq('--pr-novo', '--branch', 'fix/dirs', '--projeto', 'meu-app', '--resultado', resultado)
+        comando = comandos[0]
+        comum = os.path.realpath(os.path.join(self.repo, '.git'))
+        self.assertIn(['--sandbox', 'workspace-write'], [comando[i:i+2] for i in range(len(comando))])
+        self.assertIn(['-c', 'sandbox_workspace_write.network_access=true'], [comando[i:i+2] for i in range(len(comando))])
+        dirs = [comando[i+1] for i, arg in enumerate(comando[:-1]) if arg == '--add-dir']
+        resultado_isolado = os.path.join(os.path.dirname(os.environ['ORQUESTRA_DB']), 'resultados', 'O1')
+        self.assertEqual(set(dirs), {comum, resultado_isolado, extra, os.path.dirname(os.environ['ORQUESTRA_DB'])})
+        self.assertNotIn(os.path.dirname(resultado), dirs)
+
+    def test_leitura_com_resultado_externo_usa_diretorio_isolado(self):
+        resultado = os.path.join(self.tmp, 'leitura', 'RESULTADO.md')
+        os.makedirs(os.path.dirname(resultado))
+        popen_real = subprocess.Popen
+        comandos = []
+        def iniciar(comando, *args, **kwargs):
+            if comando[0] != '/bin/sh':
+                return popen_real(comando, *args, **kwargs)
+            comandos.append(comando)
+            return mock.Mock(pid=456)
+        with mock.patch.object(lancar.subprocess, 'Popen', side_effect=iniciar):
+            self.orq('--leitura', '--resultado', resultado)
+        comando = comandos[0]
+        self.assertIn(['--sandbox', 'workspace-write'], [comando[i:i+2] for i in range(len(comando))])
+        pasta_isolada = os.path.join(os.path.dirname(os.environ['ORQUESTRA_DB']), 'resultados', 'O1')
+        self.assertIn(['-C', pasta_isolada], [comando[i:i+2] for i in range(len(comando))])
+        self.assertNotIn(self.repo, comando)
+        self.assertNotIn(os.path.dirname(resultado), [comando[i+1] for i, arg in enumerate(comando[:-1]) if arg == '--add-dir'])
+        self.assertIn('Grave o resultado em: ' + os.path.join(pasta_isolada, 'RESULTADO.md'), db.tarefas()[0]['brief'])
+        with db.conectar() as con:
+            self.assertEqual(con.execute('SELECT sandbox FROM fila_codex').fetchone()['sandbox'], 'read-only')
+
+    def test_regras_brief_do_projeto_entram_no_texto_da_tarefa(self):
+        regras = ['Registrar todo teste novo em scripts/release-check.cjs.', 'Rodar o censo.']
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'regras_brief': regras}]}))
+        with mock.patch.object(lancar, 'checar_cota'), mock.patch.object(lancar, '_despachar', return_value={'iniciado': True}):
+            lancar.lancar(self.brief, 'gpt-6-sol', self.repo, projeto='meu-app')
+        texto = db.tarefas()[0]['brief']
+        self.assertIn('Regras fixas do projeto meu-app:\n- Registrar todo teste novo em scripts/release-check.cjs.\n- Rodar o censo.\n', texto)
+
+    def test_projeto_sem_regras_brief_preserva_texto_atual(self):
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app'}]}))
+        with mock.patch.object(lancar, 'checar_cota'), mock.patch.object(lancar, '_despachar', return_value={'iniciado': True}):
+            lancar.lancar(self.brief, 'gpt-6-sol', self.repo, projeto='meu-app')
+        self.assertEqual(db.tarefas()[0]['brief'],
+                         'Pasta: %s; branch: atual; PR: nenhum\n# Corrigir pedido\nFazer trabalho.\n' % self.repo)
 
     def test_codex_com_82_pct_disponivel_mantem_sol(self):
         db.cota_registrar('codex', 18, time.time() + 136 * 3600, 'teste')
@@ -99,7 +225,7 @@ class TestLancarCompleto(Base):
 
     def test_resultados_e_aviso(self):
         for texto, estado, primeira in [('BLOQUEADO: sem acesso\n', 'bloqueada', 'BLOQUEADO: sem acesso'),
-                                        (None, 'bloqueada', 'sem resultado (rc 0)'),
+                                        (None, 'aguardando', 'RESULTADO DO LOG (arquivo não gravado pelo Codex)'),
                                         ('Pronto\nTeste OK\nPendente nada\nExtra\n', 'aguardando', 'Pronto')]:
             path = os.path.join(self.tmp, 'res-%s.md' % len(db.tarefas()))
             if texto is None:
@@ -111,14 +237,14 @@ class TestLancarCompleto(Base):
             t = db.tarefas()[0]
             self.assertEqual(t['estado'], estado)
             self.assertIn(primeira, db.msgs('claude')[0]['texto'])
-            if estado == 'aguardando':
+            if estado == 'aguardando' and texto is not None:
                 self.assertEqual(t['resultado'], 'Pronto\nTeste OK\nPendente nada')
 
     def test_pr_bloqueia_sem_saida_verde_de_afetados_no_head(self):
         path = os.path.join(self.tmp, 'pr.md')
         os.environ['FAKE_RESULT'] = path
         os.environ['FAKE_TEXT'] = 'Pronto\n'
-        self.orq('--pr-novo', '--branch', 'fix/novo', '--resultado', path, '--esperar')
+        self.orq('--pr-novo', '--branch', 'fix/novo', '--projeto', 'meu-app', '--resultado', path, '--esperar')
         self.assertEqual(db.tarefas()[0]['estado'], 'bloqueada')
         self.assertIn('sem saída verde', db.tarefas()[0]['resultado'])
 
@@ -127,8 +253,59 @@ class TestLancarCompleto(Base):
         os.environ['FAKE_RESULT'] = path
         os.environ['FAKE_TEXT'] = ('Pronto\nnode scripts/ci-afetados.cjs origin/main HEAD\n'
                                    '# tests 3\n# pass 3\n# fail 0\nExit code: 0\n')
-        self.orq('--pr-novo', '--branch', 'fix/novo', '--resultado', path, '--esperar')
+        self.orq('--pr-novo', '--branch', 'fix/novo', '--projeto', 'meu-app', '--resultado', path, '--esperar')
         self.assertEqual(db.tarefas()[0]['estado'], 'aguardando')
+
+    def test_pr_exige_prova_do_projeto_da_tarefa(self):
+        projetos = {'projetos': [
+            {'nome': 'loja-exemplo', 'prova_pr': {'comando': r'node scripts/ci-afetados\.cjs\s+\S+\s+HEAD', 'saida': r'# fail 0\b'}},
+            {'nome': 'orquestra'},
+        ]}
+        with open(os.environ['ORQUESTRA_PROJETOS'], 'w', encoding='utf-8') as f:
+            json.dump(projetos, f)
+
+        for projeto, estado in [('loja-exemplo', 'bloqueada'), ('orquestra', 'feita'), ('', 'feita')]:
+            with self.subTest(projeto=projeto or '(sem projeto)'):
+                criado = time.time()
+                caminho = self.escreve('resultado-%s.md' % (projeto or 'sem-projeto'), 'Pronto\n')
+                tid = db.tarefa_nova('Ajuste PR', nivel=3, projeto=projeto,
+                                     brief='Pasta: %s; branch: atual; PR: novo\n' % self.repo)
+                db.tarefa_pegar(tid, 'codex-O%d' % tid, forcar=True)
+                with db.conectar() as con:
+                    con.execute('INSERT INTO fila_codex(tarefa_id,peso,urgente,pasta,criado,resultado_arquivo,avisar,sandbox) VALUES (?,?,?,?,?,?,?,?)',
+                                (tid, 'leve', 0, self.repo, criado, caminho, '', 'read-only'))
+                lancar.finalizar(tid, 0)
+                self.assertEqual(db.tarefa(tid)['estado'], estado)
+
+    def test_pr_prova_loja_exemplo_aceita_exit_code_0_ou_ausente(self):
+        projetos = {'projetos': [
+            {'nome': 'loja-exemplo', 'prova_pr': {
+                'comando': r'node scripts/ci-afetados\.cjs\s+\S+\s+HEAD',
+                'saida': r'(?:#|ℹ) fail 0\b'}},
+        ]}
+        with open(os.environ['ORQUESTRA_PROJETOS'], 'w', encoding='utf-8') as f:
+            json.dump(projetos, f)
+
+        casos = [
+            ('ℹ fail 0\nnode scripts/ci-afetados.cjs origin/main HEAD\nexit code 0\n', 'feita'),
+            ('ℹ fail 0\nnode scripts/ci-afetados.cjs origin/main HEAD; echo "exit code $?"\n', 'feita'),
+            ('ℹ fail 0\nnode scripts/ci-afetados.cjs origin/main HEAD\nexit code 1\n', 'bloqueada'),
+            ('node scripts/ci-afetados.cjs origin/main HEAD\nexit code 0\n', 'bloqueada'),
+            ('node scripts/ci-afetados.cjs origin/main HEAD\nexit code 1\nℹ fail 0\nexit code 0\n', 'feita'),
+            ('ℹ fail 0\nnode scripts/ci-afetados.cjs origin/main HEAD\nexit code 0\nexit code 1\n', 'bloqueada'),
+        ]
+        for i, (texto, estado) in enumerate(casos):
+            with self.subTest(texto=texto):
+                criado = time.time()
+                caminho = self.escreve('prova-seller-%d.md' % i, texto)
+                tid = db.tarefa_nova('Ajuste PR', nivel=3, projeto='loja-exemplo',
+                                     brief='Pasta: %s; branch: atual; PR: novo\n' % self.repo)
+                db.tarefa_pegar(tid, 'codex-O%d' % tid, forcar=True)
+                with db.conectar() as con:
+                    con.execute('INSERT INTO fila_codex(tarefa_id,peso,urgente,pasta,criado,resultado_arquivo,avisar,sandbox) VALUES (?,?,?,?,?,?,?,?)',
+                                (tid, 'leve', 0, self.repo, criado, caminho, '', 'read-only'))
+                lancar.finalizar(tid, 0)
+                self.assertEqual(db.tarefa(tid)['estado'], estado)
 
     def test_esperar_bloqueia_ate_codex_terminar(self):
         path = os.path.join(self.tmp, 'done.md')
@@ -144,7 +321,8 @@ class TestLancarCompleto(Base):
         path = self.escreve('antigo.md', 'Entrega de ontem\n')
         os.utime(path, (time.time() - 60, time.time() - 60))
         self.orq('--leitura', '--resultado', path, '--esperar')
-        self.assertEqual(db.tarefas()[0]['estado'], 'bloqueada')
+        self.assertEqual(db.tarefas()[0]['estado'], 'aguardando')
+        self.assertIn('RESULTADO DO LOG (arquivo não gravado pelo Codex)', db.tarefas()[0]['resultado'])
 
     def test_uso_antigo_sem_resultado_nao_bloqueia(self):
         self.orq()
@@ -162,6 +340,140 @@ class TestLancarCompleto(Base):
         tid = db.tarefa_nova('Teste', brief='')
         db.tarefa_etapa(tid, 'terminou (rc 0)')
         self.assertEqual(lancar.esperar_resultado(tid), 'TERMINOU #%d: terminou (rc 0)' % tid)
+
+    def test_commit_mensagem_push_e_resultado_externo(self):
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'hello.txt')
+        os.environ['FAKE_USE_PROMPT'] = '1'
+        resultado = os.path.join(self.tmp, 'resultado.md')
+        os.environ['FAKE_RESULT'] = resultado
+        self.orq('--resultado', resultado, '--esperar')
+        t = db.tarefas()[0]
+        self.assertEqual(t['estado'], 'aguardando')
+        self.assertEqual(self.git('log', '-1', '--format=%s'), 'Título do teste')
+        self.assertEqual(self.git('log', '-1', '--format=%b'), 'Corpo do teste')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), subprocess.run(
+            ['git', '--git-dir', self.remote, 'rev-parse', 'refs/heads/main'], capture_output=True, text=True, check=True).stdout.strip())
+        self.assertIn('commit ', t['etapa'])
+        self.assertTrue(os.path.isfile(resultado))
+        with open(resultado, encoding='utf-8') as f:
+            self.assertIn('Pronto', f.read())
+
+    def test_alteracoes_na_pasta_de_dados_nao_bloqueiam(self):
+        os.environ['FAKE_TOUCH_DATA'] = '1'
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'hello.txt')
+        self.orq('--resultado', os.path.join(self.tmp, 'resultado.md'), '--esperar')
+        self.assertEqual(db.tarefas()[0]['estado'], 'aguardando')
+        self.assertEqual(self.git('log', '-1', '--format=%s'), 'Título do teste')
+
+    def test_alteracao_concorrente_na_pasta_pedida_nao_bloqueia(self):
+        resultado = os.path.join(self.tmp, 'outputs', 'RESULTADO.md')
+        os.makedirs(os.path.dirname(resultado))
+        externo = os.path.join(os.path.dirname(resultado), 'fila-unica.out')
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'hello.txt')
+        os.environ['FAKE_RESULT'] = resultado
+        os.environ['FAKE_USE_PROMPT'] = '1'
+        os.environ['FAKE_WRITE_EXTERNAL'] = externo
+        self.orq('--resultado', resultado, '--esperar')
+        self.assertEqual(db.tarefas()[0]['estado'], 'aguardando')
+        self.assertTrue(os.path.isfile(resultado))
+        with open(externo) as f:
+            self.assertIn('writer tick', f.read())
+
+    def test_leitura_resultado_externo_copia_sem_mudar_repo(self):
+        resultado = os.path.join(self.tmp, 'leitura-externa', 'RESULTADO.md')
+        os.environ['FAKE_USE_PROMPT'] = '1'
+        self.orq('--leitura', '--resultado', resultado, '--esperar')
+        self.assertTrue(os.path.isfile(resultado))
+        self.assertEqual(self.git('status', '--porcelain'), '')
+
+    def test_pr_novo_faz_push_e_cria_pr(self):
+        wt = os.path.join(self.tmp, 'wt-fix-novo')
+        os.environ['FAKE_CHANGE'] = os.path.join(wt, 'hello.txt')
+        self.orq('--pr-novo', '--branch', 'fix/novo', '--esperar')
+        remoto = subprocess.run(['git', '--git-dir', self.remote, 'rev-parse', 'refs/heads/fix/novo'],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(remoto, subprocess.run(['git', '-C', wt, 'rev-parse', 'HEAD'],
+                                                capture_output=True, text=True, check=True).stdout.strip())
+        t = db.tarefa(1)
+        self.assertIn('PR ', t['etapa'], (t['estado'], t['resultado']))
+
+    def test_env_novo_bloqueia_e_notifica(self):
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, '.env')
+        self.orq('--esperar')
+        t = db.tarefas()[0]
+        self.assertEqual(t['estado'], 'bloqueada')
+        self.assertIn('arquivo sensível', t['resultado'])
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+        self.assertTrue(any(e['tipo'] == 'commit-barrado' for e in db.eventos()))
+        self.assertTrue(db.msgs('orq'))
+
+    def test_commit_barrado_chama_notificacao(self):
+        with mock.patch.object(lancar, '_despachar', return_value={'tarefa': 1}):
+            lancar.lancar(self.brief, 'gpt-6-luna', self.repo)
+        tid = db.tarefas()[0]['id']
+        db.tarefa_pegar(tid, 'codex-O%d' % tid, forcar=True)
+        with db.conectar() as con:
+            con.execute('UPDATE lancamentos SET head_inicial=?, retrato_extra=? WHERE tarefa_id=?',
+                        (self.git('rev-parse', 'HEAD'), '{}', tid))
+        self.escreve('repo/.env', 'TESTE=1\n')
+        with mock.patch.object(lancar.notificar, 'enviar') as avisar:
+            lancar.finalizar(tid, 0)
+        avisar.assert_called_once()
+
+    def test_token_em_arquivo_comum_bloqueia(self):
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'normal.txt')
+        os.environ['FAKE_CONTENT'] = 'ghp_' + 'A' * 30
+        self.orq('--esperar')
+        self.assertEqual(db.tarefas()[0]['estado'], 'bloqueada')
+        self.assertIn('segredo no conteúdo', db.tarefas()[0]['resultado'])
+
+    def test_arquivo_novo_em_extra_bloqueia(self):
+        extra = os.path.join(self.tmp, 'extra')
+        os.makedirs(extra)
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'extra', 'dirs_escrita': [extra]}]}))
+        os.environ['FAKE_CHANGE'] = os.path.join(extra, 'intruso.txt')
+        self.orq('--projeto', 'extra', '--esperar')
+        self.assertEqual(db.tarefas()[0]['estado'], 'bloqueada')
+        self.assertIn('alteração fora da pasta', db.tarefas()[0]['resultado'])
+
+    def test_sem_alteracoes_nao_commita(self):
+        self.orq('--esperar')
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+        self.assertTrue(any(e['tipo'] == 'commit' and 'sem alterações' in e['texto'] for e in db.eventos()))
+
+    def test_acesso_total_nao_commita(self):
+        os.environ['FAKE_CHANGE'] = os.path.join(self.repo, 'hello.txt')
+        self.orq('--sandbox', 'danger-full-access', '--motivo-acesso', 'teste', '--esperar')
+        self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
+
+    def test_commit_pelo_orquestra_false_usa_fluxo_antigo(self):
+        self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'antigo', 'commit_pelo_orquestra': False}]}))
+        self.orq('--projeto', 'antigo', '--esperar')
+        with db.conectar() as con:
+            self.assertEqual(con.execute('SELECT sandbox FROM lancamentos').fetchone()[0], 'danger-full-access')
+        self.assertTrue(any(e['tipo'] == 'acesso-total' for e in db.eventos()))
+
+    def test_merge_resolvido_commita_e_marcador_bloqueia(self):
+        self.git('branch', 'fix/existente')
+        self.git('checkout', 'fix/existente')
+        self.escreve('repo/conflito.txt', 'ramo\n')
+        self.git('add', '-A')
+        self.git('commit', '-m', 'ramo')
+        self.git('checkout', 'main')
+        self.escreve('repo/conflito.txt', 'base\n')
+        self.git('add', '-A')
+        self.git('commit', '-m', 'base')
+        self.git('push', 'origin', 'main')
+        self.git('checkout', 'fix/existente')
+        head, _, conflitos = commit.preparar(self.repo, True)
+        self.assertEqual(conflitos, ['conflito.txt'])
+        with self.assertRaisesRegex(ValueError, 'conflito não resolvido'):
+            commit.conferir(self.repo, head)
+        self.escreve('repo/conflito.txt', 'resolvido\n')
+        mensagem = self.escreve('mensagem.txt', 'Merge resolvido\n')
+        detalhe = commit.finalizar(1, self.repo, head, 'fix/existente', None, False, mensagem, None, 'teste')
+        self.assertIn('commit ', detalhe)
+        self.assertEqual(self.git('log', '-1', '--format=%s'), 'Merge resolvido')
 
     def test_esperar_retorna_e_registra_erro_se_finalizar_falhar(self):
         tid = db.tarefa_nova('Teste', brief='')
@@ -237,15 +549,20 @@ class TestLancarCompleto(Base):
         self.assertEqual(total, 1)
         self.assertEqual({c.args[0] for c in matar.call_args_list}, {111, 222})
         self.assertEqual(db.eventos(1)[0]['tipo'], 'alerta')
+        with db.conectar() as con:
+            self.assertIsNone(con.execute("SELECT 1 FROM fila_codex WHERE tarefa_id=?", (tid,)).fetchone())
 
-    def test_zelador_nao_alerta_por_tarefa_terminada_sem_esperador_vivo(self):
+    def test_zelador_remove_tarefa_terminada_sem_esperador_vivo(self):
         tid = db.tarefa_nova('Teste', brief='')
         db.tarefa_bloqueada(tid, 'bloqueada')
         with db.conectar() as con:
             con.execute("INSERT INTO fila_codex(tarefa_id,peso,urgente,pasta,criado,lancador_pid) VALUES (?,?,?,?,?,?)",
                         (tid, 'leve', 0, self.repo, time.time(), 987))
         self.assertEqual(lancar.limpar_esperas(processos=''), 0)
-        self.assertFalse([e for e in db.eventos(10) if e['tipo'] == 'alerta'])
+        self.assertIn('fila: #%d saiu da fila (tarefa bloqueada, sem esperador)' % tid,
+                      [e['texto'] for e in db.eventos(10) if e['tipo'] == 'alerta'])
+        with db.conectar() as con:
+            self.assertIsNone(con.execute("SELECT 1 FROM fila_codex WHERE tarefa_id=?", (tid,)).fetchone())
 
     def test_esperador_de_vaga_nao_despacha_tarefa_cancelada(self):
         tid = db.tarefa_nova('Teste', brief='')
@@ -253,6 +570,8 @@ class TestLancarCompleto(Base):
             con.execute("INSERT INTO fila_codex(tarefa_id,peso,urgente,pasta,criado) VALUES (?,?,?,?,?)",
                         (tid, 'leve', 0, self.repo, time.time()))
         db.tarefa_cancelar([tid], 'cancelada pelo teste')
+        with db.conectar() as con:
+            self.assertIsNone(con.execute("SELECT 1 FROM fila_codex WHERE tarefa_id=?", (tid,)).fetchone())
         with mock.patch.object(lancar, '_despachar') as despachar:
             lancar.esperar_vaga(tid)
         despachar.assert_not_called()
@@ -274,12 +593,14 @@ class TestLancarCompleto(Base):
 
     def test_finalizar_nao_espera_vinculo_indefinidamente(self):
         tid = db.tarefa_nova('Teste', brief='')
+        caminho = self.escreve('res-finalizar.md', 'Pronto\n')
         with db.conectar() as con:
             con.execute("INSERT INTO fila_codex(tarefa_id,peso,urgente,pasta,criado,resultado_arquivo,avisar,sandbox) VALUES (?,?,?,?,?,?,?,?)",
-                        (tid, 'leve', 0, self.repo, time.time(), os.path.join(self.tmp, 'ausente.md'), '', 'read-only'))
+                        (tid, 'leve', 0, self.repo, time.time(), caminho, '', 'read-only'))
         db.tarefa_atualizar(tid)
         db.tarefa_pegar(tid, 'teste', forcar=True)
         with mock.patch.object(db, 'tarefa', return_value={'estado': 'nova'}), \
+             mock.patch.object(db, 'tarefa_feita'), \
              mock.patch.object(lancar.time, 'monotonic', side_effect=[0, 30, 30]), \
              mock.patch.object(lancar.time, 'sleep') as dormir:
             lancar.finalizar(tid, 0)

@@ -3,6 +3,7 @@
     {
       "nome": "meu-app",
       "repo": "dono/meu-app",
+      "regras_brief": [],
       "pasta": "~/projetos/meu-app-logs",
       "fila": "fila.out",
       "runner": "fila.sh",
@@ -18,7 +19,7 @@
       "qa": "qa",
       "prova_pr": {
         "comando": "npm test\\b",
-        "saida": "# fail 0\\b"
+        "saida": "(#|ℹ) fail 0\\b"
       },
       "causas": {
         "timeout-api": [

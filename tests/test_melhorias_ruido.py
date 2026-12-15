@@ -55,7 +55,8 @@ class TestMelhoriasSemRuido(Base):
     def test_teto_de_cartoes_e_aprovacoes(self):
         candidatos = [melhorias._s("caso:%d" % i, "Script caso %d" % i, "evidência", "Criar script", "tempo", "baixo", "Sonnet", "baixo", 10 - i)
                       for i in range(10)]
-        with mock.patch.object(melhorias, "HEURISTICAS", [lambda ini, dias: candidatos]):
+        with mock.patch.object(melhorias, "HEURISTICAS", [lambda ini, dias: candidatos]), \
+                mock.patch.object(melhorias, "_lancar_melhoria", lambda m, b, n: db.tarefa_nova("M%d" % m["id"], n, "orquestra")):
             novos = melhorias.analisar()
         self.assertEqual(len(novos), 5)
         self.assertEqual([m["estado"] for m in novos], ["aprovada"] * 3 + ["sugerida"] * 2)

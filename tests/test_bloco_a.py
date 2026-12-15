@@ -92,7 +92,7 @@ class TestLancar(Base):
             if "exit 3" in open(r["log"]).read():
                 break
         log = open(r["log"]).read()
-        self.assertIn("exec -m gpt-6-sol --sandbox danger-full-access --skip-git-repo-check -C", log)
+        self.assertIn("exec -m gpt-6-sol --sandbox workspace-write -c sandbox_workspace_write.network_access=true --add-dir", log)
         self.assertIn("# T900 — Fazer a coisa", log)
         self.assertIn("exit 3", log)  # rodapé que o ao-vivo lê como código de saída
 

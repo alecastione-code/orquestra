@@ -2,6 +2,7 @@ import json
 import os
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 
 from orquestra import db, melhorias, metricas, skillcusto, transcritos
@@ -106,7 +107,8 @@ class TestOtimizarEMelhorias(BaseCustos):
         linhas = user("a") + asst("g1", tools=[("Skill", {"skill": "grande"})]) + asst("g2", o=300) + user("b")
         self.escreve("claude/projects/-p/s1.jsonl", linhas * 3)
         transcritos.atualizar()
-        r = skillcusto.otimizar("grande")
+        with mock.patch.object(melhorias, "_lancar_melhoria", lambda m, b, n: db.tarefa_nova("M%d" % m["id"], n, "orquestra")):
+            r = skillcusto.otimizar("grande")
         m = melhorias._get(r["melhoria"])
         self.assertEqual((m["estado"], m["risco"]), ("aprovada", "baixo"))   # edição de texto, reversível → aplica
         self.assertIn("references/", r["proposta"])

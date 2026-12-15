@@ -42,9 +42,10 @@ def por_ia(janela, equivalente_api_brl, valor_plano_brl, ia):
 
 
 def economia_cota(linhas, brl_por_ponto, pontos_codex):
-    """Compara os tokens reais com todos os mesmos tokens no modelo orquestrador."""
+    """Repricing legado dos mesmos tokens; não é economia medida. Veja orq custo-total."""
     r = dict(economia_pct_cota_claude=None, pontos_claude_evitados=None,
-             pontos_codex_gastos=pontos_codex, veredito=None, motivo=None, estimativa=True)
+             pontos_codex_gastos=pontos_codex, veredito=None, motivo=None, estimativa=True,
+             nota_economia="repricing, não é economia; veja orq custo-total")
     if not brl_por_ponto:
         r["motivo"] = "sem conversão entre API e pontos da cota do Claude"
         return r
@@ -126,5 +127,5 @@ def linha(r):
     def vezes(ia):
         x = r[ia]["rendimento_x"]
         return "%.1f×" % x if x is not None else "indisponível"
-    return "Rendimento: Claude %s · Codex %s · %s (ESTIMATIVA)" % (
+    return "Rendimento: Claude %s · Codex %s · %s (ESTIMATIVA; repricing, não é economia; veja orq custo-total)" % (
         vezes("claude"), vezes("codex"), r["economia"]["veredito"] or r["economia"]["motivo"])

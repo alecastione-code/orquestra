@@ -111,6 +111,17 @@ def tarefa_de_codex(caminho, fatias, valor_semanal, agora=None):
             "agente": "codex:" + d["sessao"][-8:], "_inicio": ini, "_pts": pts, **_passos(d)}
 
 
+def _respeita_estado(a, t):
+    """Estado decidido à mão (feita/aguardando/cancelada/pausada com espera) não é sobrescrito pelo transcript:
+    só tokens/custo/passos continuam. Reabre (pega) só feita/aguardando cujo subagente voltou a rodar; cancelada/pausada nunca."""
+    manual = a["estado"] in ("feita", "aguardando", "cancelada") or (a["estado"] == "bloqueada" and (a.get("espera") or ""))
+    if not manual or t.get("estado") == a["estado"]:
+        return t
+    if t.get("estado") == "pega" and a["estado"] in ("feita", "aguardando"):
+        return t
+    return {**t, "estado": a["estado"], "resultado": a.get("resultado"), "concluido": a.get("concluido")}
+
+
 def sincronizar(dias=35, agora=None):
     """Cria/atualiza as tarefas automáticas. Devolve {'novas': n, 'atualizadas': n, 'subagentes': n, 'codex': n}."""
     from . import custos
@@ -160,9 +171,11 @@ def sincronizar(dias=35, agora=None):
                 vals = [t["ref"], 1, t["iniciado"], t["agente"], cerebro.tipo_de(t["titulo"])] + [t.get(c) for c in CAMPOS]
                 con.execute("INSERT INTO tarefas(%s) VALUES (%s)" % (",".join(cols), ",".join("?" * len(cols))), vals)
                 novas += 1
-            elif any(a.get(c) != t.get(c) for c in CAMPOS):
-                con.execute("UPDATE tarefas SET %s WHERE id=?" % ",".join("%s=?" % c for c in CAMPOS), [t.get(c) for c in CAMPOS] + [a["id"]])
-                atualizadas += 1
+            else:
+                t = _respeita_estado(a, t)
+                if any(a.get(c) != t.get(c) for c in CAMPOS):
+                    con.execute("UPDATE tarefas SET %s WHERE id=?" % ",".join("%s=?" % c for c in CAMPOS), [t.get(c) for c in CAMPOS] + [a["id"]])
+                    atualizadas += 1
         if novas:
             db.evento(con, "executores", "%d tarefa(s) automática(s) dos executores (subagentes/Codex)" % novas)
     return {"novas": novas, "atualizadas": atualizadas, "subagentes": sum(1 for t in itens if t["ref"].startswith("sub:")),

@@ -3,6 +3,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import time
 from collections import Counter
 from datetime import datetime, timedelta
@@ -24,9 +25,48 @@ def _janela(periodo):
     return time.time() - dias * 86400, dias
 
 
-def _s(chave, problema, evidencia, proposta, ganho, custo_, executor, risco, prioridade):
+def _s(chave, problema, evidencia, proposta, ganho, custo_, executor, risco, prioridade, projeto_nome="orquestra"):
     return {"chave": chave, "problema": problema, "evidencia": evidencia, "proposta": proposta, "ganho": ganho,
-            "custo": custo_, "executor": executor, "risco": risco, "prioridade": prioridade}
+            "custo": custo_, "executor": executor, "risco": risco, "prioridade": prioridade, "projeto": projeto_nome}
+
+
+def projeto_da_memoria(caminho):
+    pasta = os.path.basename(os.path.dirname(os.path.dirname(caminho)))
+    for cfg in config.projetos():
+        for campo in ("fonte", "pasta"):
+            raiz = cfg.get(campo)
+            if raiz and os.path.abspath(os.path.expanduser(raiz)).replace(os.sep, "-") == pasta:
+                return cfg["nome"]
+    for cfg in config.projetos():
+        if cfg["nome"] in pasta:
+            return cfg["nome"]
+    return "orquestra"
+
+
+def projeto_da_melhoria(chave, evidencia="", con=None):
+    if chave.startswith("feedback:"):
+        nome = chave.split(":", 1)[1]
+        for p in glob.glob(os.path.join(config.claude_home(), "projects", "*", "memory", "*.md")):
+            if os.path.splitext(os.path.basename(p))[0] != nome and os.path.basename(p) != nome:
+                try:
+                    with open(p, encoding="utf-8", errors="replace") as f:
+                        if skills.frontmatter(f.read(4000)).get("name") != nome:
+                            continue
+                except OSError:
+                    continue
+            destino = projeto_da_memoria(p)
+            if destino != "orquestra":
+                return destino
+        return "orquestra"
+    if chave.startswith("gate:"):
+        return config.projeto().get("nome") or "orquestra"
+    if chave.startswith("voltou2:") and con:
+        ids = re.findall(r"#(\d+)", evidencia)
+        if ids:
+            row = con.execute("SELECT projeto FROM tarefas WHERE id=?", (ids[0],)).fetchone()
+            if row and row[0]:
+                return row[0]
+    return "orquestra"
 
 
 def _norm(txt):
@@ -120,15 +160,22 @@ def h_espera_sem_vigia(ini, dias):
 
 def h_barata_voltou(ini, dias):
     with db.conectar() as con:
-        rows = con.execute("SELECT t.id, COUNT(*) AS n FROM pr_retornos r JOIN tarefas t ON t.id=r.tarefa_id "
+        rows = con.execute("SELECT t.id, t.projeto, COUNT(*) AS n FROM pr_retornos r JOIN tarefas t ON t.id=r.tarefa_id "
                            "WHERE r.quando>=? AND r.historico=0 AND t.auto=0 AND t.nivel IN (1,2) AND t.estado!='cancelada' "
                            "GROUP BY t.id HAVING n>=2 ORDER BY n DESC, t.id", (max(ini, PLACAR_NOVO_DESDE),)).fetchall()
-    if len(rows) < 2 and not (rows and rows[0]["n"] >= 5):
-        return []
-    evidencia = ", ".join("#%d (%d×)" % (r["id"], r["n"]) for r in rows[:5])
-    return [_s("voltou2:%s" % time.strftime("%Y-%m-%d", time.localtime()), "%d tarefas voltaram da revisão" % len(rows),
-               evidencia, "Revisar briefs, critérios de pronto e testes dos casos mais recorrentes; conferir o placar.",
-               "menos idas e vindas, menos tokens", "baixo", "orquestrador", "baixo", 6.0 + len(rows))]
+    por_projeto = {}
+    for r in rows:
+        por_projeto.setdefault(r["projeto"] or "orquestra", []).append(r)
+    out = []
+    for destino, grupo in por_projeto.items():
+        if len(grupo) < 2 and grupo[0]["n"] < 5:
+            continue
+        evidencia = ", ".join("#%d (%d×)" % (r["id"], r["n"]) for r in grupo[:5])
+        chave = "voltou2:" + (destino + ":" if destino != "orquestra" else "") + time.strftime("%Y-%m-%d", time.localtime())
+        out.append(_s(chave, "%d tarefas voltaram da revisão" % len(grupo),
+                      evidencia, "Revisar briefs, critérios de pronto e testes dos casos mais recorrentes; conferir o placar.",
+                      "menos idas e vindas, menos tokens", "baixo", "orquestrador", "baixo", 6.0 + len(grupo), destino))
+    return out
 
 
 def h_cara_bracal(ini, dias):
@@ -185,12 +232,22 @@ def h_travamentos_e_gates(ini, dias):
         out.append(_s("travamentos", "%d travamento(s) de agente no período" % len(trav), trav[0]["texto"][:160],
                       "Pôr `orq etapa`/pulso no brief e `--timeout` nas tarefas longas; olhar onde trava (log) antes de relançar.", "menos horas paradas", "baixo", "orquestrador", "baixo", 4.0 + len(trav)))
     # só o(s) check(s) que falharam. 01/12 (#187): suíte genérica ("Release tests 2/2") sem "· teste:" não diz o motivo; não agrupa
-    motivos = [e["texto"].split("): ", 1)[-1] for e in gate]
-    por_motivo = Counter(m for m in motivos if " · teste: " in m or not all(projeto.SUITE.match(x.strip()) for x in m.split(",")))
-    for motivo, n in por_motivo.items():
+    por_motivo = Counter()
+    with db.conectar() as con:
+        for e in gate:
+            motivo = e["texto"].split("): ", 1)[-1]
+            if " · teste: " not in motivo and all(projeto.SUITE.match(x.strip()) for x in motivo.split(",")):
+                continue
+            pr = re.search(r"\bPR #(\d+)", e["texto"])
+            tarefa = db._original_pr(con, int(pr.group(1))) if pr else None
+            destino = (tarefa["projeto"] if tarefa and tarefa["projeto"] else config.projeto().get("nome")) or "orquestra"
+            por_motivo[destino, motivo] += 1
+    for (destino, motivo), n in por_motivo.items():
         if n >= 2:
-            out.append(_s("gate:" + motivo[:60], "Gate falhou %d× pelo mesmo motivo" % n, motivo[:160],
-                          "Criar sonda/teste que pegue isso antes do PR (regra: mesmo erro 2× vira automação).", "menos PR quebrado", "médio", "Sonnet", "baixo", 7.0 + n))
+            chave = "gate:" + (destino + ":" if destino != (config.projeto().get("nome") or "orquestra") else "") + motivo[:60]
+            out.append(_s(chave, "Gate falhou %d× pelo mesmo motivo" % n, motivo[:160],
+                          "Criar sonda/teste que pegue isso antes do PR (regra: mesmo erro 2× vira automação).", "menos PR quebrado", "médio", "Sonnet", "baixo", 7.0 + n,
+                          destino))
     return out
 
 
@@ -210,7 +267,7 @@ def h_correcoes_do_dono(ini, dias):
         nome = fm.get("name") or os.path.basename(p)
         out.append(_s("feedback:" + nome, "Correção recente do dono: %s" % aovivo.ocultar(fm.get("description", nome), 100),
                       "memória feedback `%s` atualizada" % nome, "Conferir se existe regra/sonda/brief que impeça a repetição; se não, criar (e citar a memória).",
-                      "o dono não precisa corrigir de novo", "baixo", "orquestrador", "baixo", 5.0))
+                      "o dono não precisa corrigir de novo", "baixo", "orquestrador", "baixo", 5.0, projeto_da_memoria(p)))
     return out
 
 
@@ -293,9 +350,9 @@ def registrar(s, origem="analise", estado=None, autoaprovar=True):
             antigas = [re.sub(r"^\d{4}-\d{2}-\d{2}: ", "", l) for l in anterior["evidencia"].splitlines()]
             if time.strftime("%Y-%m-%d", time.localtime(anterior["atualizado"])) == time.strftime("%Y-%m-%d", time.localtime(t)) or evid in antigas:
                 return None
-        cur = con.execute("INSERT INTO melhorias(chave,problema,evidencia,proposta,ganho,custo,executor,risco,prioridade,origem,criado,atualizado) "
-                          "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (s["chave"], s["problema"], s["evidencia"], s["proposta"], s["ganho"], s["custo"],
-                                                              s["executor"], risco, s["prioridade"], origem, t, t))
+        cur = con.execute("INSERT INTO melhorias(chave,problema,evidencia,proposta,ganho,custo,executor,risco,prioridade,origem,projeto,criado,atualizado) "
+                          "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (s["chave"], s["problema"], s["evidencia"], s["proposta"], s["ganho"], s["custo"],
+                                                              s["executor"], risco, s["prioridade"], origem, s.get("projeto") or "orquestra", t, t))
         mid = cur.lastrowid
         con.execute("UPDATE melhorias SET evidencia=? WHERE id=?", (linha, mid))
         db.evento(con, "melhoria", "sugerida #%d: %s" % (mid, s["problema"]))
@@ -387,11 +444,70 @@ def _get(mid):
     return dict(r)
 
 
-def _criar_tarefa(m):
-    nivel = next((v for k, v in NIVEL_DO_EXECUTOR.items() if k in (m["executor"] or "").lower()), 2)
-    brief = "# Melhoria #%d\n\n## Problema\n%s\n\n## Evidência\n%s\n\n## Proposta\n%s\n\n## Ganho esperado\n%s\n\n## Custo / risco\n%s / %s\n" % (
+def _brief_melhoria(m):
+    return "# Melhoria #%d\n\n## Problema\n%s\n\n## Evidência\n%s\n\n## Proposta\n%s\n\n## Ganho esperado\n%s\n\n## Custo / risco\n%s / %s\n" % (
         m["id"], m["problema"], m["evidencia"], m["proposta"], m["ganho"], m["custo"], m["risco"])
-    return db.tarefa_nova("Melhoria #%d: %s" % (m["id"], m["problema"][:90]), nivel, "orquestra", m["executor"], brief, "melhoria")
+
+
+def _lancar_melhoria(m, brief, nivel, substitui=None):
+    """Grava o brief em arquivo e lança pelo caminho normal (Codex; luna se N1, sol se N2/N3; respeita vagas e cota). → id da tarefa."""
+    if m.get("projeto") not in ("", "orquestra", None):
+        raise ValueError("melhoria de %s não pode lançar no Orquestra" % m["projeto"])
+    from . import lancar
+    fonte = config.fonte_orquestra()
+    if not fonte:
+        raise ValueError("ORQUESTRA_FONTE não configurada (checkout git do Orquestra)")
+    if not os.path.isdir(fonte) or subprocess.run(["git", "-C", fonte, "rev-parse", "--show-toplevel"], capture_output=True).returncode:
+        raise ValueError("ORQUESTRA_FONTE não é um repositório git: %s" % fonte)
+    pasta = os.path.join(os.path.dirname(config.caminho_db()), "briefs-melhorias")
+    os.makedirs(pasta, exist_ok=True)
+    arq = os.path.join(pasta, "melhoria-%d.md" % m["id"])
+    with open(arq, "w", encoding="utf-8") as f:
+        f.write(brief)
+    r = lancar.lancar(arq, "gpt-6-luna" if nivel <= 1 else "gpt-6-sol", fonte, pr_novo=True, branch="executor/melhoria-%d" % m["id"],
+                      titulo="Melhoria #%d: %s" % (m["id"], m["problema"][:90]), projeto="orquestra", resultado=os.path.join(pasta, "melhoria-%d-RESULTADO.md" % m["id"]),
+                      **({"substitui": substitui} if substitui else {}))
+    return r["tarefa"]
+
+
+def _nivel_lancamento(m):
+    """Risco baixo com executor 'orquestrador' lança como Sonnet (N2 → Codex sol); o orquestrador revisa o resultado."""
+    exe = (m["executor"] or "").lower()
+    nivel = next((v for k, v in NIVEL_DO_EXECUTOR.items() if k in exe), 2)
+    return 2 if nivel == 3 and (m["risco"] or "").lower() == "baixo" else nivel
+
+
+def _lancavel(m):
+    """Lança sozinho: risco baixo e executor que não é o dono. Risco alto espera o dono."""
+    return (m["risco"] or "").lower() == "baixo" and "dono" not in (m["executor"] or "").lower()
+
+
+def _criar_tarefa(m):
+    """Tarefa da melhoria aprovada. Risco baixo e executor que não é dono/orquestrador: lança sozinho. O resto (ou lançamento que falhou)
+    fica bloqueada esperando o dono, visível em `orq esperando`, em vez de parada e muda."""
+    nivel = _nivel_lancamento(m)
+    brief = _brief_melhoria(m)
+    destino = m.get("projeto") or "orquestra"
+    if destino != "orquestra":
+        tid = db.tarefa_nova("Melhoria #%d: %s" % (m["id"], m["problema"][:90]), nivel, destino, m["executor"], brief, "melhoria")
+        db.tarefa_bloqueada(tid, "encaminhada ao orquestrador de %s" % destino, espera="dono")
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET pausa=? WHERE id=?", ("encaminhada ao orquestrador de %s" % destino, tid))
+            db.evento(con, "melhoria", "melhoria #%d encaminhada a %s" % (m["id"], destino))
+        para = config.projeto(destino).get("tarefa_orquestrador")
+        if para:
+            db.msg("orquestra", para, "Melhoria #%d encaminhada a %s: %s → tarefa #%d." % (m["id"], destino, m["problema"][:90], tid))
+        return tid
+    if _lancavel(m):
+        try:
+            return _lancar_melhoria(m, brief, nivel)
+        except Exception as e:
+            motivo = "lançamento automático falhou (%s)" % str(e)[:150]
+    else:
+        motivo = "risco %s, executor %s: o dono ou o orquestrador decide e lança" % (m["risco"], m["executor"] or "?")
+    tid = db.tarefa_nova("Melhoria #%d: %s" % (m["id"], m["problema"][:90]), nivel, "orquestra", m["executor"], brief, "melhoria")
+    db.tarefa_bloqueada(tid, "melhoria aprovada não lançada: " + motivo, espera="dono")
+    return tid
 
 
 def aprovar(mid):
@@ -419,6 +535,78 @@ def feita(mid):
     with db.conectar() as con:
         con.execute("UPDATE melhorias SET estado='feita', atualizado=? WHERE id=?", (db.agora(), int(mid)))
         db.evento(con, "melhoria", "feita #%s" % mid)
+
+
+# ------------------------------------------------------------------ estado da melhoria acompanha a tarefa
+def sincronizar():
+    """Aprovada com tarefa feita → feita; tarefa cancelada → recusada (ou segue a que a substituiu); tarefa inexistente → volta a sugerida.
+    → lista de (id, novo estado)."""
+    mexidas = []
+    with db.conectar() as con:
+        for m in [dict(r) for r in con.execute("SELECT * FROM melhorias WHERE estado='aprovada'")]:
+            tid, t = m["tarefa_id"], None
+            for _ in range(5):      # segue tarefa substituída (lancar --substitui) até a viva
+                t = con.execute("SELECT id, estado, substituida_por FROM tarefas WHERE id=?", (tid,)).fetchone() if tid else None
+                if t and t["estado"] == "cancelada" and t["substituida_por"]:
+                    tid = t["substituida_por"]
+                else:
+                    break
+            if t and t["estado"] not in ("feita", "cancelada"):
+                if tid != m["tarefa_id"]:
+                    con.execute("UPDATE melhorias SET tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), m["id"]))
+                continue
+            if not t:
+                novo, extra, motivo = "sugerida", ", tarefa_id=NULL", "sem tarefa existente (#%s)" % (m["tarefa_id"] or "—")
+            elif t["estado"] == "feita":
+                novo, extra, motivo = "feita", "", "tarefa #%d feita" % t["id"]
+            else:
+                novo, extra, motivo = "recusada", "", "tarefa #%d cancelada" % t["id"]
+            con.execute("UPDATE melhorias SET estado=?%s, atualizado=? WHERE id=?" % extra, (novo, db.agora(), m["id"]))
+            db.evento(con, "melhoria", "melhoria #%d → %s: %s" % (m["id"], novo, motivo))
+            mexidas.append((m["id"], novo))
+    return mexidas
+
+
+def _executor_libera_codex():
+    """False se `orq executor` manda só Claude ou diz que os dois estão no teto."""
+    try:
+        from . import executor
+        d, _ = executor.decidir()
+    except Exception:
+        return True
+    return d["decisao"] != "claude" and "no teto" not in d["motivo"]
+
+
+def relancar(limite=3):
+    """Tenta de novo o lançamento das aprovadas de risco baixo cuja tarefa está nova/bloqueada sem fila nem processo (máx. `limite`).
+    Sucesso: a tarefa antiga é cancelada e aponta para a nova. Falha: motivo na pausa da tarefa e em evento 'alerta'. → [(melhoria, tarefa antiga, nova|None)]."""
+    with db.conectar() as con:
+        cand = [dict(r) for r in con.execute(
+            "SELECT m.*, t.id AS tid FROM melhorias m JOIN tarefas t ON t.id=m.tarefa_id "
+            "LEFT JOIN fila_codex f ON f.tarefa_id=t.id "
+            "WHERE m.estado='aprovada' AND lower(m.risco)='baixo' AND COALESCE(m.projeto,'') IN ('','orquestra') "
+            "AND t.estado IN ('nova','bloqueada') AND t.substituida_por IS NULL "
+            "AND f.tarefa_id IS NULL AND COALESCE(t.pid,0)=0 ORDER BY m.prioridade DESC, m.id")]
+    cand = [m for m in cand if _lancavel(m)]
+    if not cand or not _executor_libera_codex():
+        return []
+    feitas = []
+    for m in cand[:limite]:
+        antiga = m["tid"]
+        try:
+            nova = _lancar_melhoria(m, _brief_melhoria(m), _nivel_lancamento(m), substitui=antiga)
+            db.tarefa_cancelar([antiga], "relançada como #%d" % nova)
+            with db.conectar() as con:
+                con.execute("UPDATE melhorias SET tarefa_id=?, atualizado=? WHERE id=?", (nova, db.agora(), m["id"]))
+                db.evento(con, "melhoria", "melhoria #%d relançada: tarefa #%d → #%d" % (m["id"], antiga, nova))
+            feitas.append((m["id"], antiga, nova))
+        except Exception as e:
+            motivo = "relançamento falhou (%s)" % str(e)[:150]
+            with db.conectar() as con:
+                con.execute("UPDATE tarefas SET pausa=?, atualizado=? WHERE id=?", (motivo, db.agora(), antiga))
+                db.evento(con, "alerta", "melhoria #%d (tarefa #%d): %s" % (m["id"], antiga, motivo))
+            feitas.append((m["id"], antiga, None))
+    return feitas
 
 
 # ------------------------------------------------------------------ efeito: a melhoria funcionou?
@@ -543,6 +731,12 @@ def deve_rodar(agora=None):
 def rodada_diaria(agora=None):
     if not deve_rodar(agora):
         return None
+    for passo in (sincronizar, relancar):
+        try:
+            passo()
+        except Exception as e:
+            with db.conectar() as con:
+                db.evento(con, "alerta", "melhorias %s falhou: %s" % (passo.__name__, e))
     novas = analisar("dia")
     try:
         medir()

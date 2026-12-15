@@ -72,6 +72,14 @@ class TestSemanalEDisponivel(Base):
         self.assertAlmostEqual(c["ritmo_permitido"], 18.6, delta=0.2)
         self.assertFalse(c["estoura"])
 
+    def test_logo_apos_renovar_previsao_nao_explode(self):
+        renova = time.time() + 168 * 3600 - 1800                          # renovou há 30 min
+        leitura("claude-semanal", 0.0, renova, 1700)
+        db.cota_registrar("claude-semanal", 1.0, renova, "informado")
+        c = db.cotas()[0]
+        self.assertLess(c["previsao_fim_pct"], 100)                        # antes: 1 ÷ 0,02 dia × 7 ≈ 350%
+        self.assertFalse(c["estoura"])
+
     def test_alerta_semanal_estoura_pelo_ritmo_de_24h(self):
         renova = time.time() + 3 * 86400
         leitura("claude-semanal", 40.0, renova, 86400 + 60)

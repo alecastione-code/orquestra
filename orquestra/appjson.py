@@ -9,6 +9,10 @@ import threading
 
 from . import config
 
+# Campos do app que ninguém aqui lê e que somam ~160 MB nos ~6.300 arquivos (#277: o cache guardava 670 MB de objetos Python).
+PESADOS = ("remoteMcpServersConfig", "promptAppendSnapshot", "sessionPermissionUpdates", "scratchPromptRecents",
+           "toolSurfaceSnapshot", "folderPlace")
+
 _cache = {}          # caminho -> (mtime_ns, tamanho, dict ou None)
 _trava = threading.Lock()
 
@@ -34,6 +38,9 @@ def ler_todas(com_caminho=False):
                 d = None
             if not isinstance(d, dict):
                 d = None
+            else:
+                for k in PESADOS:
+                    d.pop(k, None)
             with _trava:
                 _cache[p] = (st.st_mtime_ns, st.st_size, d)
         if d is not None:

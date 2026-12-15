@@ -3,7 +3,7 @@ import re
 import time
 from unittest import mock
 
-from orquestra import lancar, processos
+from orquestra import db, lancar, processos
 from tests.test_vagas_codex import TestVagasCodex
 
 PS = ("24138 1 10:00 /bin/bash ./release-local.sh 723\n"
@@ -12,6 +12,7 @@ PS = ("24138 1 10:00 /bin/bash ./release-local.sh 723\n"
 PS_ESPERA = ("24138 1 10:00 /bin/bash ./release-local.sh 723\n"
              "24227 24138 10:00 /bin/bash ./release-local.sh 723\n"
              "24300 24227 10:00 sleep 30\n")
+PS_RUNNERS = "".join("%d 1 10:00 /x/Runner.Worker spawnclient\n" % pid for pid in range(300, 303))
 LIVRE = dict(getloadavg=(1, 1, 1), cpu_count=10)
 
 
@@ -36,7 +37,7 @@ class TestPesadosFora(TestVagasCodex):
         self.assertEqual(processos.pesados_fora(), [])
         os.environ['ORQUESTRA_PS_PP'] = PS
         self.assertEqual(processos.pesados_fora(), ['release-local #723'])
-        self.assertTrue(self.rodar(self.cenario(1, PS), 'gpt-6-sol')['fila'])
+        self.assertIn('pid', self.rodar(self.cenario(1, PS), 'gpt-6-sol', peso='pesado'))
         self.assertIn('pid', self.rodar(self.cenario(1, PS), 'gpt-6-luna'))
 
     def test_release_local_so_esperando_a_trava_nao_conta_pesado(self):
@@ -47,6 +48,23 @@ class TestPesadosFora(TestVagasCodex):
     def test_sem_pesados_de_fora_com_dois_e_carga_folgada_pesado_entra(self):
         self.assertIn('pid', self.rodar(self.cenario(2, ''), 'gpt-6-sol'))
 
+    def test_com_tres_runners_e_carga_folgada_pesado_entra_sem_dois_codex(self):
+        r = self.rodar(self.cenario(0, PS_RUNNERS), 'gpt-6-sol', peso='pesado')
+        self.assertIn('pid', r)
+        self.assertIn('pesado com CI rodando', db.eventos(1)[0]['texto'])
+
+    def test_com_tres_runners_e_carga_apertada_pesado_espera(self):
+        patches = self.cenario(0, PS_RUNNERS, (9, 9, 9))
+        for p in patches: p.start()
+        try:
+            self.assertEqual(processos.pesados_fora(), ['Runner.Worker ×3'])
+        finally:
+            for p in patches: p.stop()
+        self.assertTrue(self.rodar(self.cenario(0, PS_RUNNERS, (9, 9, 9)), 'gpt-6-sol', peso='pesado')['fila'])
+
+    def test_com_runners_e_dois_codex_pesado_espera_mesmo_com_carga_folgada(self):
+        self.assertTrue(self.rodar(self.cenario(2, PS_RUNNERS), 'gpt-6-sol', peso='pesado')['fila'])
+
     def test_pesado_de_fora_bloqueia_terceira_vaga_pesada_mas_nao_urgente(self):
         self.assertTrue(self.rodar(self.cenario(2, PS), 'gpt-6-sol')['fila'])
         self.assertIn('pid', self.rodar(self.cenario(2, PS), 'gpt-6-sol', urgente=True))
@@ -56,7 +74,7 @@ class TestPesadosFora(TestVagasCodex):
         with mock.patch('orquestra.lancar.os.getloadavg', return_value=(1, 1, 1)), mock.patch('orquestra.lancar.os.cpu_count', return_value=10):
             v = lancar.vagas()
         self.assertEqual(v['fora_do_codex'], ['release-local #723', 'Runner.Worker ×2'])
-        self.assertIn('só leve/urgente: release-local #723, Runner.Worker ×2 rodando', v['vagas'][2])
+        self.assertIn('pesado liberado com release-local #723, Runner.Worker ×2 rodando: carga 1,0 < 7,0', v['vagas'][2])
 
 
 class TestJobs(TestVagasCodex):

@@ -86,8 +86,8 @@ function cartaoVagas(v) {
   if (!v) return null;
   return h("section", { class: "card c5" }, h("h2", {}, "Vagas Codex", h("em", {}, v.rodando.length + "/3 rodando")),
     h("p", { class: "ef" }, v.vagas.join(" · ")),
-    v.rodando.map((r) => h("p", { class: "ef" }, "pid " + r.pid + " · " + r.modelo + " · " + r.peso + " · " + (r.tarefa ? "#" + r.tarefa + " " : "") + r.titulo + " · " + r.chat + " · há " + dur(r.ha_segundos))),
-    v.fila.map((r) => h("p", { class: "ef" }, "fila " + r.posicao + " · " + r.prioridade + " · #" + r.tarefa + " " + r.titulo + " · há " + dur(r.ha_segundos))));
+    v.rodando.map((r) => h("p", { class: "ef" }, "pid " + r.pid + " · " + r.modelo + " · " + r.peso + " · " + (r.tarefa ? "#" + r.tarefa + " " : "") + r.titulo + " · " + r.chat + " · há " + dur(r.ha_segundos) + (r.acesso_total ? " [acesso total]" : ""))),
+    v.fila.map((r) => h("p", { class: "ef" }, "fila " + r.posicao + " · " + r.prioridade + " · #" + r.tarefa + " " + r.titulo + " · há " + dur(r.ha_segundos) + (r.acesso_total ? " [acesso total]" : ""))));
 }
 const RS = (v) => v == null ? "—" : "R$ " + v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 function resumoDiaCard(r) {

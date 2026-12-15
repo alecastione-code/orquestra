@@ -76,6 +76,22 @@ class TestTarefaPorExecutor(Corpo):
         self.assertEqual((r["novas"], r["atualizadas"], len(db.tarefas())), (0, 1, 1))
         self.assertEqual(db.tarefas()[0]["estado"], "feita")
 
+    def test_sync_respeita_estado_marcado_a_mao(self):
+        self.sub("abc5", finished=False, resposta="", idade=3600)
+        executores.sincronizar()
+        self.assertEqual(db.tarefas()[0]["estado"], "bloqueada")
+        for est in ("feita", "cancelada"):
+            with db.conectar() as con:
+                con.execute("UPDATE tarefas SET estado=?, resultado='feito à mão', concluido=123 WHERE auto=1", (est,))
+            executores.sincronizar()
+            (t,) = db.tarefas()
+            self.assertEqual((t["estado"], t["resultado"], t["concluido"]), (est, "feito à mão", 123))
+        with db.conectar() as con:      # feita à mão, mas o subagente voltou a rodar: reabre; cancelada continua cancelada
+            con.execute("UPDATE tarefas SET estado='feita'")
+        self.sub("abc5", finished=False, resposta="")
+        executores.sincronizar()
+        self.assertEqual(db.tarefas()[0]["estado"], "pega")
+
     def test_subagente_parado_sem_resposta_final_fica_bloqueado(self):
         self.sub("abc4", finished=False, resposta="", idade=3600)
         executores.sincronizar()

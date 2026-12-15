@@ -68,7 +68,7 @@ def custo_brl(modelo, entrada, saida, cache=0, tab=None, cache_escrita=0):
 
 
 def resumo(t, tab=None):
-    """Custo da tarefa: custou X / teria custado Y no modelo do orquestrador / economia. Sempre estimativa."""
+    """Repricing legado dos mesmos tokens; não é economia medida. Veja orq custo-total."""
     tab = tab or carregar()
     ent, sai = t.get("tokens_in") or 0, t.get("tokens_out") or 0
     fim = t.get("concluido") or time.time()
@@ -76,7 +76,8 @@ def resumo(t, tab=None):
     if not t.get("auto") and t.get("iniciado") and (t.get("modelo", "").startswith("gpt") or "codex" in (t.get("agente") or "") or "codex" in (t.get("executor") or "").lower()):
         fatia = db.cota_consumo("codex", t["iniciado"], fim)
     r = {"estimativa": True, "tokens_in": ent, "tokens_out": sai, "fatia_cota_codex_pts": fatia,
-         "custou": None, "teria_custado": None, "economia": None, "modelo_orquestrador": tab.get("modelo_orquestrador")}
+         "custou": None, "teria_custado": None, "economia": None, "modelo_orquestrador": tab.get("modelo_orquestrador"),
+         "nota_economia": "repricing, não é economia; veja orq custo-total"}
     if (ent or sai or t.get("custo_brl") is not None) and t.get("modelo"):
         cache = t.get("tokens_cache") or t.get("cache", 0)
         r["custou"] = t["custo_brl"] if t.get("custo_brl") is not None else custo_brl(t["modelo"], ent, sai, cache, tab)
@@ -90,7 +91,7 @@ def resumo(t, tab=None):
         partes.append("custou R$ %.2f (equivalente, estimativa)" % r["custou"])
     if fatia is not None:
         partes.append("fatia da cota do Codex: %.1f pts" % fatia)
-    r["texto"] = "; ".join(partes) or "custo indisponível (sem tokens informados)"
+    r["texto"] = ("; ".join(partes) or "custo indisponível (sem tokens informados)") + "; repricing, não é economia; veja orq custo-total"
     return r
 
 

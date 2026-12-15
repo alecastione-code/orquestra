@@ -105,6 +105,22 @@ class TestVagasCodex(Base):
             fila = lancar.vagas()['fila']
         self.assertEqual([x['tarefa'] for x in fila], [u['tarefa'], l['tarefa'], p['tarefa']])
 
+    def test_tarefa_aguardando_na_cabeca_nao_bloqueia_proxima(self):
+        with mock.patch('orquestra.lancar.coletores.codex_processos', return_value=self.processos(3)):
+            primeira = lancar.lancar(self.brief, 'gpt-6-luna', self.dir)
+            proxima = lancar.lancar(self.brief, 'gpt-6-luna', self.dir)
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET estado='aguardando' WHERE id=?", (primeira['tarefa'],))
+        with mock.patch('orquestra.lancar.coletores.codex_processos', return_value=self.processos(2)):
+            iniciado = lancar._despachar(proxima['tarefa'])
+        self.assertEqual(iniciado['tarefa'], proxima['tarefa'])
+
+    def test_bloquear_tarefa_remove_da_fila(self):
+        with mock.patch('orquestra.lancar.coletores.codex_processos', return_value=self.processos(3)):
+            r = lancar.lancar(self.brief, 'gpt-6-luna', self.dir)
+        db.tarefa_bloqueada(r['tarefa'], 'bloqueada')
+        self.assertEqual(lancar.vagas()['fila'], [])
+
     def test_dois_esperadores_nao_pegam_mesma_vaga(self):
         with mock.patch('orquestra.lancar.coletores.codex_processos', return_value=self.processos(3)):
             a = lancar.lancar(self.brief, 'gpt-6-luna', self.dir)

@@ -29,8 +29,13 @@ CREATE TABLE IF NOT EXISTS fila_codex (
   tarefa_id INTEGER PRIMARY KEY, peso TEXT NOT NULL, urgente INTEGER NOT NULL DEFAULT 0,
   pasta TEXT NOT NULL, criado REAL NOT NULL,
   esperador_pid INTEGER, estado TEXT NOT NULL DEFAULT 'esperando',
-  resultado_arquivo TEXT DEFAULT '', avisar TEXT DEFAULT '', sandbox TEXT DEFAULT 'danger-full-access',
-  lancador_pid INTEGER, pid_morto_desde REAL, espera_limpa_em REAL);
+  resultado_arquivo TEXT DEFAULT '', avisar TEXT DEFAULT '', sandbox TEXT DEFAULT 'workspace-write', dirs_extra TEXT DEFAULT '[]',
+  lancador_pid INTEGER, pid_morto_desde REAL, espera_limpa_em REAL,
+  head_inicial TEXT DEFAULT '', retrato_extra TEXT DEFAULT '', branch TEXT DEFAULT '', pr INTEGER, pr_novo INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS lancamentos (
+  tarefa_id INTEGER PRIMARY KEY, resultado_arquivo TEXT DEFAULT '', avisar TEXT DEFAULT '', criado REAL NOT NULL,
+  pasta TEXT DEFAULT '', avisado INTEGER NOT NULL DEFAULT 0, finalizado_em REAL, pid_morto_desde REAL,
+  sandbox TEXT DEFAULT '', head_inicial TEXT DEFAULT '', retrato_extra TEXT DEFAULT '', branch TEXT DEFAULT '', pr INTEGER, pr_novo INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS mensagens (
   id INTEGER PRIMARY KEY AUTOINCREMENT, de TEXT NOT NULL, para TEXT NOT NULL, texto TEXT NOT NULL,
   lida INTEGER NOT NULL DEFAULT 0, criado REAL NOT NULL);
@@ -42,7 +47,7 @@ CREATE TABLE IF NOT EXISTS melhorias (
   id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL, problema TEXT NOT NULL, evidencia TEXT DEFAULT '',
   proposta TEXT DEFAULT '', ganho TEXT DEFAULT '', custo TEXT DEFAULT '', executor TEXT DEFAULT '', risco TEXT DEFAULT '',
   prioridade REAL NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'sugerida' CHECK(estado IN ('sugerida','aplicada','aprovada','recusada','feita')),
-  tarefa_id INTEGER, origem TEXT DEFAULT 'analise', criado REAL NOT NULL, atualizado REAL NOT NULL,
+  tarefa_id INTEGER, origem TEXT DEFAULT 'analise', projeto TEXT DEFAULT '', criado REAL NOT NULL, atualizado REAL NOT NULL,
   metrica TEXT DEFAULT '', linha_base REAL, linha_base_em REAL, meta REAL, efeito TEXT DEFAULT '', efeito_valor REAL, efeito_em REAL, aplicado_em REAL,
   evidencia_aplicacao TEXT DEFAULT '', efeito_nota TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_melhorias_chave ON melhorias(chave);
@@ -124,10 +129,18 @@ def _reconstruir(con, nome):
 def _migrar(con):
     colf = [r[1] for r in con.execute("PRAGMA table_info(fila_codex)")]
     for nome, tipo in (("resultado_arquivo", "TEXT DEFAULT ''"), ("avisar", "TEXT DEFAULT ''"),
-                       ("sandbox", "TEXT DEFAULT 'danger-full-access'"), ("lancador_pid", "INTEGER"),
-                       ("pid_morto_desde", "REAL"), ("espera_limpa_em", "REAL")):
+                       ("sandbox", "TEXT DEFAULT 'workspace-write'"), ("dirs_extra", "TEXT DEFAULT '[]'"), ("lancador_pid", "INTEGER"),
+                       ("pid_morto_desde", "REAL"), ("espera_limpa_em", "REAL"),
+                       ("head_inicial", "TEXT DEFAULT ''"), ("retrato_extra", "TEXT DEFAULT ''"),
+                       ("branch", "TEXT DEFAULT ''"), ("pr", "INTEGER"), ("pr_novo", "INTEGER DEFAULT 0")):
         if nome not in colf:
             con.execute("ALTER TABLE fila_codex ADD COLUMN %s %s" % (nome, tipo))
+    coll = [r[1] for r in con.execute("PRAGMA table_info(lancamentos)")]
+    for nome, tipo in (("sandbox", "TEXT DEFAULT ''"), ("head_inicial", "TEXT DEFAULT ''"),
+                       ("retrato_extra", "TEXT DEFAULT ''"), ("branch", "TEXT DEFAULT ''"),
+                       ("pr", "INTEGER"), ("pr_novo", "INTEGER DEFAULT 0")):
+        if nome not in coll:
+            con.execute("ALTER TABLE lancamentos ADD COLUMN %s %s" % (nome, tipo))
     cols = [r[1] for r in con.execute("PRAGMA table_info(cotas)")]
     for nome, tipo in (("janela_h", "REAL"), ("confirmado_em", "REAL")):
         if nome not in cols:
@@ -140,15 +153,21 @@ def _migrar(con):
                        ("espera", "TEXT DEFAULT ''"), ("substituida_por", "INTEGER")):
         if nome not in colt:
             con.execute("ALTER TABLE tarefas ADD COLUMN %s %s" % (nome, tipo))
+    colm = [r[1] for r in con.execute("PRAGMA table_info(melhorias)")]
+    sem_projeto = "projeto" not in colm
     sql_m = con.execute("SELECT sql FROM sqlite_master WHERE name='melhorias'").fetchone()
     if sql_m and "aplicada" not in sql_m[0]:
         _reconstruir(con, "melhorias")
     colm = [r[1] for r in con.execute("PRAGMA table_info(melhorias)")]
     for nome, tipo in (("metrica", "TEXT DEFAULT ''"), ("linha_base", "REAL"), ("linha_base_em", "REAL"), ("meta", "REAL"),
                        ("efeito", "TEXT DEFAULT ''"), ("efeito_valor", "REAL"), ("efeito_em", "REAL"), ("aplicado_em", "REAL"),
-                       ("evidencia_aplicacao", "TEXT DEFAULT ''"), ("efeito_nota", "TEXT DEFAULT ''")):
+                       ("evidencia_aplicacao", "TEXT DEFAULT ''"), ("efeito_nota", "TEXT DEFAULT ''"), ("projeto", "TEXT DEFAULT ''")):
         if nome not in colm:
             con.execute("ALTER TABLE melhorias ADD COLUMN %s %s" % (nome, tipo))
+    if sem_projeto:
+        from . import melhorias
+        for m in con.execute("SELECT id, chave, evidencia FROM melhorias WHERE estado IN ('sugerida','aprovada','aplicada')").fetchall():
+            con.execute("UPDATE melhorias SET projeto=? WHERE id=?", (melhorias.projeto_da_melhoria(m["chave"], m["evidencia"], con), m["id"]))
     """Bancos antigos: amplia o CHECK de estado (reconstrói a tabela) e acrescenta colunas novas."""
     sql = con.execute("SELECT sql FROM sqlite_master WHERE name='tarefas'").fetchone()[0]
     if "aguardando" not in sql:
@@ -322,6 +341,8 @@ def _mudar(tid, estado, agente=None, resultado=None, motivo=None):
             campos["resultado"] = "BLOQUEADA: " + motivo
         sql = "UPDATE tarefas SET " + ",".join("%s=?" % k for k in campos) + " WHERE id=?"
         con.execute(sql, list(campos.values()) + [tid])
+        if estado in ("feita", "aguardando", "bloqueada", "cancelada"):
+            con.execute("DELETE FROM fila_codex WHERE tarefa_id=?", (tid,))
         evento(con, "tarefa", "#%d → %s%s" % (tid, estado, " (%s)" % agente if agente else ""))
 
 
@@ -470,6 +491,7 @@ def tarefa_cancelar(ids, motivo):
                 raise ValueError("tarefa %s não está nova" % tid)
         for tid in ids:
             con.execute("UPDATE tarefas SET estado='cancelada', resultado=?, atualizado=? WHERE id=?", (motivo, agora(), int(tid)))
+            con.execute("DELETE FROM fila_codex WHERE tarefa_id=?", (int(tid),))
             evento(con, "tarefa", "#%d cancelada: %s" % (tid, motivo))
 
 
@@ -518,17 +540,21 @@ def varrer_bloqueadas(agora_=None):
     return mexidas
 
 
-PARADA_BLOQ_S, PARADA_NOVA_S, PARADA_MAX = 3 * 86400, 7 * 86400, 15
+PARADA_BLOQ_S, PARADA_NOVA_S, PARADA_MAX, PARADA_PEGA_S = 3 * 86400, 7 * 86400, 15, 6 * 3600
 
 
 def paradas(agora_=None):
     """Só lista (não muda estado), por projeto: bloqueadas que só o dono destrava, bloqueadas indefinidas > 3 dias sem mexer e
-    novas sem agente > 7 dias. {projeto: {"itens": [até 15], "mais": N}}."""
+    novas sem agente > 7 dias e "pega" sem pid e sem mexer há > 6 h (executor morreu). {projeto: {"itens": [até 15], "mais": N}}."""
     agora_ = agora_ or agora()
     saida = {}
     with conectar() as con:
-        for r in _linhas(con.execute("SELECT * FROM tarefas WHERE estado IN ('bloqueada','nova') AND (agente='' OR agente IS NULL OR estado='bloqueada')")):
-            if r["estado"] == "bloqueada":
+        for r in _linhas(con.execute("SELECT * FROM tarefas WHERE (estado IN ('bloqueada','nova') AND (agente='' OR agente IS NULL OR estado='bloqueada')) "
+                                     "OR (estado='pega' AND (pid IS NULL OR pid=0))")):
+            if r["estado"] == "pega":
+                tipo = "pega_sem_processo" if agora_ - r["atualizado"] > PARADA_PEGA_S else None
+                idade, motivo = agora_ - r["atualizado"], "pega por %s, sem processo vivo" % (r["agente"] or "?")
+            elif r["estado"] == "bloqueada":
                 tipo = "dono" if r["espera"] == "dono" else "indefinida" if not r["espera"] and not r["substituida_por"] and agora_ - r["atualizado"] > PARADA_BLOQ_S else None
                 idade, motivo = agora_ - r["atualizado"], (r["resultado"] or "").splitlines()[0] if r["resultado"] else ""
             else:
@@ -632,7 +658,8 @@ def _ritmo_atual(con, ag, u, t, janela_h):
     elapsed = (fim_t - ref["lido_em"]) if ref else 0
     if not ref or elapsed < 600:
         return 0.0
-    por_h = max(0.0, u["usado_pct"] - ref["usado_pct"]) / (elapsed / 3600.0)
+    # semanal: amostra curta (logo após renovar) conta como 6 h, senão 1 pt em 30 min vira 48 pts/dia
+    por_h = max(0.0, u["usado_pct"] - ref["usado_pct"]) / (elapsed / 3600.0 if janela_h <= 24 else max(elapsed / 3600.0, 6.0))
     return por_h if janela_h <= 24 else por_h * 24.0
 
 
@@ -705,7 +732,8 @@ def cotas(agora_=None):
                 else:
                     dias_restantes = horas / 24.0
                     dias_decorridos = max(jh / 24.0 - dias_restantes, 0.0)
-                    media_ciclo = d["usado_pct"] / dias_decorridos if dias_decorridos else 0.0
+                    # piso de 1 dia: logo após renovar, 1% em 30 min virava ~50 pts/dia e previsão > 300% (14/12)
+                    media_ciclo = d["usado_pct"] / max(dias_decorridos, 1.0)
                     d["previsao_fim_pct"] = round(d["usado_pct"] + max(media_ciclo, at * min(1.0, 2.0 / dias_restantes)) * dias_restantes)
             else:
                 d["ritmo_permitido"] = d["previsao_fim_pct"] = None

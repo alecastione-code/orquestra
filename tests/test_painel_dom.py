@@ -27,7 +27,7 @@ class TestPainelNaoPisca(Base):
         srv = servidor.criar(porta=0)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            r = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir=" + os.path.join(self.tmp, "chrome"),
+            r = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--use-mock-keychain", "--password-store=basic", "--user-data-dir=" + os.path.join(self.tmp, "chrome"),
                                 "--window-size=1400,900", "--virtual-time-budget=60000", "--enable-logging=stderr", "--v=0", "--dump-dom", "http://127.0.0.1:%d/teste_dom.html%s" % (srv.server_address[1], query)],
                                capture_output=True, text=True, timeout=120)
         finally:

@@ -36,7 +36,7 @@ Nível {nivel} · projeto: {projeto or '[PREENCHER]'} · criado em {datetime.now
 [PREENCHER: uma frase — o que muda no mundo quando isso estiver pronto]
 
 ## Skills obrigatórias
-- Use: {ponytail}, karpathy-guidelines (mudança cirúrgica, suposições declaradas, critério verificável) e ponytail-review antes de abrir o PR.
+- Use: {ponytail}, karpathy-guidelines (mudança cirúrgica, suposições declaradas, critério verificável) e ponytail-review antes de entregar.
 - Esforço sugerido: **{esforco(nivel, mecanico)}** (nível {nivel}: {'mecânico, esforço baixo' if mecanico else 'esforço padrão' if nivel == 2 else 'desenho/revisão de risco, esforço alto'}).
 
 ## Arquivos e área
@@ -44,7 +44,7 @@ Nível {nivel} · projeto: {projeto or '[PREENCHER]'} · criado em {datetime.now
 {secoes_codigo}{secoes_decisao}
 
 ## Regras invioláveis
-- Produção só leitura; nunca imprimir tokens, senhas ou dados de comprador; sem merge. {rev}
+- Produção só leitura; nunca imprimir tokens, senhas ou dados de comprador. Em lançamento pelo `orq`, não faça git add/commit/push/merge/rebase nem crie PR; o Orquestra cuida disso após conferir o diff. {rev}
 - Nunca dois executores escrevendo os mesmos arquivos.
 - [PREENCHER: regras específicas do projeto]
 
