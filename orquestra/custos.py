@@ -171,7 +171,7 @@ def relatorio(periodo="dia", por="modelo", agora=None):
            "rotulo_claude": "equivalente a preço de API (o plano do dono não é cobrado assim)",
            "tokens": {k: sum(r[k] for r in rows if r["fonte"] in ("claude", "codex")) for k in ("tin", "tout", "cache_leitura", "cache_escrita")},
            "sem_preco": sorted({r["modelo"] for r in rows if r["sem_preco"]}),
-           "precos_vigencia": tab.get("vigencia"), "planos_vigencia": planos.get("vigencia")}
+           "precos_vigencia": tab.get("vigencia"), "precos_frescor": custo.frescor(tab), "planos_vigencia": planos.get("vigencia")}
     rel.update(previsao(agora_dt, tab, planos))
     return rel
 

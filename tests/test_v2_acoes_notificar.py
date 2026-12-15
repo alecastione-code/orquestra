@@ -33,6 +33,7 @@ class TestAcoes(Base):
         self.p.wait()
         super().tearDown()
 
+    @unittest.skipIf(os.environ.get("CI"), "depende de ps e sinais sobre processos reais; não roda no CI")
     def test_pausar_retomar_encerrar_com_registro(self):
         iid = "codex:%d" % self.p.pid
         t = db.tarefa_nova("x"); db.tarefa_pegar(t, iid)
@@ -52,6 +53,7 @@ class TestAcoes(Base):
         tipos = [e["texto"] for e in db.eventos() if e["tipo"] == "acao"]
         self.assertEqual(len(tipos), 3)
 
+    @unittest.skipIf(os.environ.get("CI"), "depende de ps sobre um processo real; não roda no CI")
     def test_recusa_processo_que_nao_e_codex_exec(self):
         outro = subprocess.Popen(["sleep", "30"])
         try:

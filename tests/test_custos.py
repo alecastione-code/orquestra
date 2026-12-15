@@ -3,10 +3,11 @@ import json
 import os
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest import mock
 
 from orquestra import cli, custo, custos, db, projeto, transcritos
+from orquestra import servidor
 from tests.base import Base
 
 
@@ -79,6 +80,59 @@ class TestCustosClaude(BaseCustos):
         transcritos.atualizar()
         # medio: 3×5=15; caro: 5×5=25 → economia 10
         self.assertEqual(custos.relatorio("dia")["economia_vs_orquestrador"], 10.0)
+
+
+class TestFrescorPrecos(BaseCustos):
+    def test_frescor_limite_datas_e_padrao_embutido(self):
+        tab = {"vigencia": "2026-01-01", "validade_dias": 10}
+        self.assertFalse(custo.frescor(tab, date(2026, 1, 11))["velha"])
+        self.assertTrue(custo.frescor(tab, date(2026, 1, 12))["velha"])
+        for vigencia in (None, "ontem"):
+            self.assertTrue(custo.frescor({"vigencia": vigencia}, date(2026, 1, 1))["velha"])
+        os.environ["ORQUESTRA_PRECOS"] = os.path.join(self.tmp, "nao-existe.json")
+        self.assertEqual(custo.frescor()["fonte"], "padrão embutido")
+        self.assertTrue(custo.frescor()["velha"])
+
+    def test_validade_do_arquivo_e_api_do_painel(self):
+        self.escreve("precos.json", json.dumps({"vigencia": "2026-01-01", "validade_dias": 12, "modelos": {}}))
+        os.environ["ORQUESTRA_PRECOS"] = os.path.join(self.tmp, "precos.json")
+        frescor = custo.frescor(hoje=date(2026, 1, 12))
+        self.assertEqual((frescor["limite_dias"], frescor["dias"]), (12, 11))
+        api = servidor.api_get("/api/custos", {"periodo": ["semana"], "por": ["modelo"]})
+        self.assertIn("precos_frescor", api)
+
+    def test_avisa_uma_vez_por_vigencia_e_respeita_opt_out(self):
+        os.environ["ORQUESTRA_PRECOS"] = self.precos
+        aviso_antigo = os.environ.get("ORQUESTRA_PRECOS_AVISO")
+        with mock.patch("orquestra.notificar.enviar") as enviar:
+            self.assertTrue(custo.verificar_frescor(date(2027, 2, 15)))
+            self.assertFalse(custo.verificar_frescor(date(2027, 2, 16)))
+            self.assertEqual(enviar.call_count, 1)
+            with open(self.precos, encoding="utf-8") as f:
+                tab = json.load(f)
+            tab["vigencia"] = "2027-02-16"
+            with open(self.precos, "w", encoding="utf-8") as f:
+                json.dump(tab, f)
+            self.assertFalse(custo.verificar_frescor(date(2027, 2, 16)))
+            self.assertTrue(custo.verificar_frescor(date(2027, 4, 18)))
+            os.environ["ORQUESTRA_PRECOS_AVISO"] = "0"
+            self.assertFalse(custo.verificar_frescor(date(2027, 4, 19)))
+            self.assertEqual(enviar.call_count, 2)
+        if aviso_antigo is None:
+            os.environ.pop("ORQUESTRA_PRECOS_AVISO", None)
+        else:
+            os.environ["ORQUESTRA_PRECOS_AVISO"] = aviso_antigo
+
+    def test_cli_json_e_models_sem_preco_semana(self):
+        self.escreve("claude/projects/-p/desconhecido.jsonl", msg("a", "modelo-sem-preco", 10, 10))
+        rc, saida = orq("precos", "--json")
+        self.assertEqual(rc, 0)
+        rel = json.loads(saida)
+        self.assertIn("vigencia", rel)
+        self.assertIn("dias", rel)
+        self.assertIn("limite_dias", rel)
+        self.assertIn("fonte", rel)
+        self.assertIn("modelo-sem-preco", rel["modelos_sem_preco_7_dias"])
 
     def test_orquestrador_a_parte_por_dia_e_por_pr(self):
         self.escreve("claude/projects/-p/s.jsonl", msg("a", "claude-opus-5-5", 1_000_000, 0))  # 25 R$

@@ -167,6 +167,7 @@ def montar():
     cu = s.add_parser("custos"); cg = cu.add_mutually_exclusive_group(); cg.add_argument("--dia", action="store_true"); cg.add_argument("--semana", action="store_true"); cg.add_argument("--mes", action="store_true")
     cu.add_argument("--por", default="modelo", choices=["projeto", "tarefa", "modelo", "agente"]); cu.add_argument("--json", action="store_true")
     cu.add_argument("--csv", action="store_true"); cu.add_argument("--md", action="store_true")
+    pc = s.add_parser("precos", help="vigência e modelos sem preço vistos nos últimos 7 dias"); pc.add_argument("--json", action="store_true")
     ct = s.add_parser("custo-total"); ctg = ct.add_mutually_exclusive_group()
     ctg.add_argument("--dia", action="store_true"); ctg.add_argument("--semana", action="store_true"); ctg.add_argument("--mes", action="store_true")
     ct.add_argument("--json", action="store_true"); ct.add_argument("--por", choices=["classe", "tarefa"], default="classe")
@@ -618,6 +619,17 @@ def main(argv=None, out=None):
                     P("  %-44s R$ %9.2f   in %-10d out %-9d cache-leit %-12d cache-esc %d" % (g["chave"][:44], g["brl"], g["tin"], g["tout"], g["cache_leitura"], g["cache_escrita"]))
                 for al in rel["alertas"]:
                     P("⚠ " + al)
+        elif a.cmd == "precos":
+            from . import custo, custos, transcritos
+            transcritos.atualizar()
+            rel = custos.relatorio("semana")
+            r = {**custo.frescor(), "modelos_sem_preco_7_dias": rel["sem_preco"]}
+            if a.json:
+                P(json.dumps(r, ensure_ascii=False, indent=1))
+            else:
+                P("Vigência: %s · idade: %s · limite: %d dias · fonte: %s" % (
+                    r["vigencia"] or "desconhecida", "%d dias" % r["dias"] if r["dias"] is not None else "desconhecida", r["limite_dias"], r["fonte"]))
+                P("Modelos sem preço vistos nos últimos 7 dias: " + (", ".join(r["modelos_sem_preco_7_dias"]) or "nenhum"))
         elif a.cmd == "custo-total":
             from . import custo_total
             rel = custo_total.relatorio("mes" if a.mes else "dia" if a.dia else "semana", a.por)

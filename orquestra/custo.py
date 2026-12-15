@@ -2,7 +2,7 @@
 import json
 import os
 import time
-from datetime import datetime
+from datetime import date, datetime
 
 from . import config, db
 
@@ -29,7 +29,7 @@ def carregar_config(nome, padrao):
     return padrao
 
 
-def carregar():
+def _carregar_com_fonte():
     if os.environ.get("ORQUESTRA_PRECOS"):
         cand = [os.environ["ORQUESTRA_PRECOS"]]
     else:
@@ -38,10 +38,81 @@ def carregar():
         if os.path.isfile(p):
             try:
                 with open(p, encoding="utf-8") as f:
-                    return json.load(f)
+                    return json.load(f), p
             except (OSError, ValueError):
                 pass
-    return PADRAO
+    return PADRAO, "padrão embutido"
+
+
+def carregar():
+    return _carregar_com_fonte()[0]
+
+
+def frescor(tab=None, hoje=None):
+    """Idade da tabela de preços ativa; datas ausentes/inválidas e o padrão embutido são velhos."""
+    if tab is None:
+        tab, fonte = _carregar_com_fonte()
+    else:
+        fonte = "padrão embutido" if tab == PADRAO else "tabela fornecida"
+        candidatas = [os.environ["ORQUESTRA_PRECOS"]] if os.environ.get("ORQUESTRA_PRECOS") else [os.path.join(p, "precos.json") for p in _pastas()]
+        for caminho in candidatas:
+            try:
+                with open(caminho, encoding="utf-8") as f:
+                    if json.load(f) == tab:
+                        fonte = caminho
+                        break
+            except (OSError, ValueError):
+                pass
+    vigencia = tab.get("vigencia") if isinstance(tab, dict) else None
+    try:
+        inicio = date.fromisoformat(vigencia)
+        atual = hoje.date() if isinstance(hoje, datetime) else hoje or date.today()
+        dias = (atual - inicio).days
+        motivo = None
+    except (TypeError, ValueError):
+        dias, motivo = None, "vigência ausente ou inválida"
+    try:
+        limite = int(tab.get("validade_dias", 60))
+        if limite < 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        limite = 60
+    velha = fonte == "padrão embutido" or dias is None or dias > limite
+    if fonte == "padrão embutido":
+        motivo = "tabela padrão embutida"
+    elif dias is not None and dias > limite:
+        motivo = "validade excedida"
+    return {"vigencia": vigencia, "dias": dias, "velha": velha, "limite_dias": limite,
+            "fonte": fonte, "motivo": motivo}
+
+
+def verificar_frescor(agora=None):
+    """Avisa uma vez por vigência vencida; estado fica ao lado do banco local."""
+    if os.environ.get("ORQUESTRA_PRECOS_AVISO") == "0":
+        return False
+    estado = os.path.join(os.path.dirname(config.caminho_db()), "precos-aviso.json")
+    idade = frescor(hoje=agora.date() if isinstance(agora, datetime) else agora)
+    if not idade["velha"]:
+        return False
+    chave = idade["vigencia"] or idade["motivo"]
+    try:
+        with open(estado, encoding="utf-8") as f:
+            avisado = json.load(f).get("vigencia")
+    except (OSError, ValueError, AttributeError):
+        avisado = None
+    if avisado == chave:
+        return False
+    dias = "%d dias" % idade["dias"] if idade["dias"] is not None else "idade desconhecida"
+    texto = "Tabela de preços de %s (%s): confira os preços e o câmbio em config/precos.json e atualize vigencia." % (idade["vigencia"] or "vigência desconhecida", dias)
+    os.makedirs(os.path.dirname(estado), exist_ok=True)
+    tmp = estado + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"vigencia": chave}, f, ensure_ascii=False)
+    os.replace(tmp, estado)
+    db.msg("orquestra", "orquestrador", texto)
+    from . import notificar
+    notificar.enviar("Orquestra · preços", texto)
+    return True
 
 
 def preco(modelo, tab=None):

@@ -372,7 +372,8 @@ function telaCustos() {
   const pv = d.previsao;
   return h("div", { class: "grade" },
     d.alertas.length ? h("div", { class: "c12" }, d.alertas.map((a) => h("div", { class: "alerta" }, a))) : null,
-    h("section", { class: "card c12" }, h("h2", {}, "Custos · ESTIMATIVA", h("em", {}, "preços de " + (d.precos_vigencia || "?") + " · planos de " + (d.planos_vigencia || "?"))),
+    d.precos_frescor && d.precos_frescor.velha ? h("div", { class: "c12" }, h("div", { class: "alerta" }, "Tabela de preços de " + (d.precos_frescor.vigencia || "vigência desconhecida") + " (" + (d.precos_frescor.dias == null ? "idade desconhecida" : d.precos_frescor.dias + " dias") + "): confira os preços e o câmbio em config/precos.json e atualize `vigencia`.")) : null,
+    h("section", { class: "card c12" }, h("h2", {}, "Custos · ESTIMATIVA", h("em", {}, "preços de " + (d.precos_vigencia || "?") + " · " + (d.precos_frescor && d.precos_frescor.dias != null ? d.precos_frescor.dias + " dias" : "idade desconhecida") + " · planos de " + (d.planos_vigencia || "?"))),
       h("div", { class: "rec" }, sel([["dia", "Hoje"], ["semana", "7 dias"], ["mes", "30 dias"]], periodoCU, (v) => { periodoCU = v; cacheCU = null; carregar(); }),
         sel([["modelo", "por modelo"], ["projeto", "por projeto"], ["tarefa", "por tarefa"], ["agente", "por agente"]], porCU, (v) => { porCU = v; cacheCU = null; carregar(); }),
         h("a", { class: "btn", href: "/api/custos.csv" + q, download: "custos.csv", style: "text-decoration:none" }, "CSV"),

@@ -1,0 +1,35 @@
+name: Testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Executar suíte
+        env:
+          HOME: ${{ runner.temp }}/home
+          ORQUESTRA_HOME: ${{ runner.temp }}/orq
+          ORQUESTRA_SEM_GH: "1"
+          CI: "true"
+        run: |
+          mkdir -p "$HOME" "$ORQUESTRA_HOME"
+          python3 -m unittest discover -s tests -v
+          bin/orq --help

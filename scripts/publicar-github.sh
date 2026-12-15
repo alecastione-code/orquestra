@@ -13,7 +13,7 @@ CLONE="${ORQUESTRA_PUBLICAR_DIR:-$HOME/Library/Caches/orquestra-publicar}"
 ORIGEM="$(git remote get-url origin)"
 
 # LISTA PERMITIDA (regex sobre o caminho relativo). Só arquivos versionados entram.
-PERMITIDOS='^(orquestra/.*\.py|web/[^/]+|tests/.*\.(py|html)|bin/orq|app/Orquestra\.swift|scripts/(instalar|hook-pulso|publicar-github)\.sh|config/[a-z]+\.exemplo\.json|config/(energia|espera|pesos|precos|vagas)\.json|logo/.*|docs/(HOOKS|LANCAR)\.md|README\.md|LICENSE|NOTICE|\.gitignore)$'
+PERMITIDOS='^(orquestra/.*\.py|web/[^/]+|tests/.*\.(py|html)|bin/orq|app/Orquestra\.swift|scripts/(instalar|hook-pulso|publicar-github)\.sh|config/[a-z]+\.exemplo\.json|config/(energia|espera|pesos|precos|vagas)\.json|logo/.*|docs/(HOOKS|LANCAR)\.md|README\.md|LICENSE|NOTICE|\.gitignore|\.github/workflows/[a-z0-9-]+\.yml)$'
 # Nunca, em hipótese alguma (dados e config local).
 PROIBIDOS='auditoria[-_]20261122|(^|/)(projetos\.json|planos\.json|PASSAGEM[^/]*|diario[^/]*|briefs[^/]*|RESULTADO[^/]*|.*\.db|\.env|auth\.json)$'
 # Dados do dono/projeto no conteúdo (LICENSE, NOTICE e README podem citar o autor).
@@ -42,7 +42,7 @@ if ( cd "$STAGE" && grep -rIinE "$VAZAMENTO" --exclude=LICENSE --exclude=NOTICE 
 fi
 
 echo "→ testando numa máquina nova (HOME temporário, sem config do dono)"
-( cd "$STAGE" && HOME="$FAKEHOME" ORQUESTRA_HOME="$FAKEHOME/orq" ORQUESTRA_SEM_GH=1 python3 -m unittest discover -s tests ) > "$FAKEHOME/testes.txt" 2>&1 \
+( cd "$STAGE" && HOME="$FAKEHOME" ORQUESTRA_HOME="$FAKEHOME/orq" ORQUESTRA_SEM_GH=1 CI=1 python3 -m unittest discover -s tests ) > "$FAKEHOME/testes.txt" 2>&1 \
   || { tail -20 "$FAKEHOME/testes.txt" >&2; echo "RECUSADO: testes falharam na árvore limpa" >&2; exit 1; }
 tail -3 "$FAKEHOME/testes.txt"
 HOME="$FAKEHOME" ORQUESTRA_HOME="$FAKEHOME/orq" "$STAGE/bin/orq" --help >/dev/null || { echo "RECUSADO: orq --help falhou" >&2; exit 1; }

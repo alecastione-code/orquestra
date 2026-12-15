@@ -423,10 +423,10 @@ def _limpar_de_6_em_6h():
 
 def rodar_vigias():
     """Cada vigia isolado: um transcrito apagado no meio da leitura (corrida rara) não pula os outros."""
-    from . import lancar, esquecidos, pos_merge, teto, calibrar_nivel
+    from . import lancar, esquecidos, pos_merge, teto, calibrar_nivel, custo
     etapas = (("projeto", lambda: time.time() - projeto._cache["quando"] > 120 and projeto.atualizar()),
               ("freio-gate", autopiloto.vigiar_gate),
-              ("desperdicio", desperdicio.verificar), ("teto-orquestrador", teto.verificar), ("orcamento", orcamento.verificar), ("melhorias", melhorias.rodada_diaria),
+              ("desperdicio", desperdicio.verificar), ("teto-orquestrador", teto.verificar), ("precos", custo.verificar_frescor), ("orcamento", orcamento.verificar), ("melhorias", melhorias.rodada_diaria),
               ("limpeza", _limpar_de_6_em_6h), ("esperas-orfas", lancar.limpar_esperas), ("esquecidos", esquecidos.vigiar),
               ("pos-merge", pos_merge.vigiar),
               ("calibrar-nivel", calibrar_nivel.vigiar),

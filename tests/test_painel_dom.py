@@ -18,8 +18,8 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Só com ORQ_TESTE_CHROME=1: no Mac o Chrome headless aborta e o macOS mostra
 # "Google Chrome encerrou inesperadamente" na tela do dono (15/12, 5 diálogos por rodada).
-@unittest.skipUnless(os.path.exists(CHROME) and os.environ.get("ORQ_TESTE_CHROME") == "1",
-                     "Chrome não encontrado ou ORQ_TESTE_CHROME≠1")
+@unittest.skipUnless(os.path.exists(CHROME) and os.environ.get("ORQ_TESTE_CHROME") == "1" and not os.environ.get("CI"),
+                     "requer Chrome local e ORQ_TESTE_CHROME=1; ignorado no CI")
 class TestPainelNaoPisca(Base):
     def rodar(self, query=""):
         web = os.path.join(self.tmp, "web")
