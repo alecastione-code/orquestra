@@ -56,6 +56,28 @@ Configs de preço e plano: copie `config/planos.exemplo.json` e `config/notifica
 - Coletores nunca leem `auth.json`, `.env` ou tokens.
 - Mantenedores: `scripts/publicar-github.sh [--seco]` publica só o código, sem o histórico local.
 
+## Teto por cota
+
+`orq teto [--json]` mostra uso, ritmo e previsão de cada janela de cota, as
+cinco tarefas que mais consumiram pontos e a parcela do orquestrador. O vigia
+`teto-orquestrador` confere a cada 15 minutos e registra no `teto.json` um
+aviso por tipo e chave. Os limites ficam em `config/teto_orquestrador.json`:
+percentual por tarefa na janela Claude de 5 h e na semanal, percentual diário
+da cota semanal de cada IA, parcela do orquestrador e antecedência do estouro.
+Pontos Claude rateados aparecem no relatório, mas só a fatia diretamente
+atribuída à tarefa dispara aviso; pontos Codex vinculados à sessão são diretos. Valores em
+R$ são equivalentes API apenas para comparação e não acionam avisos.
+
+Os pontos Claude vêm das leituras de cota em `db.cota_consumo`: a diferença
+entre leituras é distribuída às tarefas no mesmo dia conforme o equivalente
+API de cada lado, como em `custo_total.relatorio`; as linhas Claude de
+executor vinculadas à tarefa também recebem sua fatia direta. Na janela de 5 h, a
+tarefa direta usa os tokens ponderados do transcript multiplicados pelo fator
+calibrado de `estimativa`, o mesmo usado por `db.cotas`. A parcela diária é
+pontos do orquestrador divididos pelos pontos Claude consumidos no dia; o
+restante corresponde aos executores e uso não atribuído. O estado
+`ORQUESTRA_TETO=0` desliga os avisos.
+
 ## Criador
 
 Criado por **Alexandre Castione** ([@alecastione-code](https://github.com/alecastione-code)), 2026.

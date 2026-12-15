@@ -628,9 +628,16 @@ def main(argv=None, out=None):
             if a.json:
                 P(json.dumps(r, ensure_ascii=False, indent=1))
             else:
-                P("Orquestrador hoje: R$ %.2f / R$ %.2f" % (r["orquestrador_dia_brl"], r["config"]["teto_dia_brl"]))
+                for j in r["janelas"]:
+                    P("%s: %.1f%% usado; ritmo %.1f %s (permitido %s); previsão %s%% ao renovar" %
+                      (j["agente"], j["usado_pct"], j["ritmo_atual"], j["ritmo_unidade"],
+                       j["ritmo_permitido"], j["previsao_fim_pct"]))
+                P("Orquestrador hoje: %s%% dos pontos Claude (≈ R$ %.2f equivalente API, só comparação)" %
+                  (r["parcela_orquestrador_pct"], r["orquestrador_dia_brl"]))
                 for t in r["tarefas"]:
-                    P("  #%d %s: orquestrador R$ %.2f / executor R$ %.2f (%.1f%%)" % (t["id"], t["titulo"][:45], t["orquestrador"], t["executor"], t["pct"] or 0))
+                    P("  #%d %s [Claude %s; Codex %s]: Claude 5 h %.2f%%, semanal %.2f%%; Codex semanal %.2f%% (≈ R$ %.2f equivalente API)" %
+                      (t["id"], t["titulo"][:45], t["atribuicao"], t["atribuicao_codex"] or "—",
+                       t["claude_5h_pct"], t["claude_semanal_pct"], t["codex_semanal_pct"], t["equivalente_api_brl"]))
                 P("Alertados: %s" % (", ".join(r["alertados"]) or "nenhum"))
         elif a.cmd == "rendimento":
             from . import rendimento
