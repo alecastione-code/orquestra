@@ -59,6 +59,8 @@ def recomendar(descricao, cotas=None, placar=None):
 
     din, dec, nav = _tem(t, DINHEIRO), _tem(t, DECISAO), _tem(t, NAVEGADOR)
     cod, lei, scr = _tem(t, CODIGO), _tem(t, LEITURA), _tem(t, SCRIPT)
+    sinais = {nome: achados for nome, achados in (("dinheiro", din), ("decisao", dec), ("navegador", nav),
+                                                   ("codigo", cod), ("script", scr), ("leitura", lei)) if achados}
 
     dono = bool(din or any(w in t for w in ("decidir", "decisao", "aprovar", "escolher")))
     r = {"nivel": 2, "executor": "Claude Sonnet", "modelo": SONNET, "dono": dono, "desceu": False}
@@ -83,12 +85,14 @@ def recomendar(descricao, cotas=None, placar=None):
     else:
         r["porque"] = "Nível 2 por padrão: não achei sinal de leitura simples nem de decisão; sem brief claro, escreva o brief antes de lançar."
 
+    placar_taxa = None
     # placar: defeito pós-merge pesa duas vezes a falha de primeira
     if r["nivel"] in (1, 2):
         taxa, n = _taxa(placar, r["nivel"], tipo_de(descricao))
         if taxa is None or n < 3:
             taxa, n = _taxa(placar, r["nivel"])
         if taxa is not None and n >= 3:
+            placar_taxa = taxa
             if taxa < 0.5:
                 antes = r["nivel"]
                 r["nivel"] = antes + 1
@@ -124,4 +128,14 @@ def recomendar(descricao, cotas=None, placar=None):
             r["porque"] += " Cota acima do ritmo (%s): desci do nível %d para %d — só leitura/pedaços pequenos; adie o resto." % (
                 nomes, antes, r["nivel"])
             r.pop("alternativa", None)
+    niveis = {"dinheiro": 3, "decisao": 3, "navegador": 2, "codigo": 2, "script": 0, "leitura": 1}
+    conflitos = [nome for nome in sinais if niveis[nome] != r["nivel"]]
+    # Confiança = 0,9 com sinal (0,2 sem); −0,2 por conflito; placar n≥3 soma/subtrai 0,1 se taxa ≥0,8/<0,5.
+    confianca = 0.9 if sinais else 0.2
+    confianca -= 0.2 * len(conflitos)
+    if placar_taxa is not None:
+        confianca += 0.1 if placar_taxa >= 0.8 else -0.1 if placar_taxa < 0.5 else 0
+    r.update(sinais=sinais, conflitos=conflitos, confianca=round(max(0, min(1, confianca)), 2))
+    if r["confianca"] < 0.7:
+        r["porque"] += " Confiança %.0f%% (conflito: %s)." % (r["confianca"] * 100, ", ".join(conflitos) or "nenhum")
     return r

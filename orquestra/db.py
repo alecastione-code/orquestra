@@ -1,5 +1,6 @@
 """Banco SQLite do quadro comum."""
 import os
+import json
 import re
 import sqlite3
 import sys
@@ -71,6 +72,10 @@ CREATE TABLE IF NOT EXISTS pos_merge (
   revert INTEGER NOT NULL DEFAULT 0, hotfix INTEGER NOT NULL DEFAULT 0, hotfix_forca TEXT DEFAULT '',
   bug INTEGER NOT NULL DEFAULT 0, detalhe TEXT DEFAULT '', janela_fechada INTEGER NOT NULL DEFAULT 0,
   conferido_em REAL NOT NULL, PRIMARY KEY(repo, pr));
+CREATE TABLE IF NOT EXISTS decisoes_nivel (
+  tarefa_id INTEGER PRIMARY KEY, criado REAL NOT NULL, tipo TEXT NOT NULL, nivel_sugerido INTEGER NOT NULL,
+  nivel_usado INTEGER NOT NULL, confianca REAL NOT NULL, sinais TEXT NOT NULL, conflitos TEXT NOT NULL,
+  rotulo TEXT, rotulado_em REAL, motivo TEXT DEFAULT '');
 """
 
 
@@ -249,6 +254,14 @@ def tarefa_nova(titulo, nivel=2, projeto="", executor="", brief="", tipo="", qua
             (projeto, titulo.strip(), nivel, executor, brief, t, t, tipo or _tipo(titulo), 1 if quando_sobrar else 0))
         evento(con, "tarefa", "nova #%d %s" % (cur.lastrowid, titulo.strip()))
         tid = cur.lastrowid
+        try:
+            from . import cerebro
+            rec = cerebro.recomendar(titulo + " " + brief)
+            con.execute("INSERT INTO decisoes_nivel(tarefa_id,criado,tipo,nivel_sugerido,nivel_usado,confianca,sinais,conflitos) VALUES (?,?,?,?,?,?,?,?)",
+                        (tid, t, tipo or _tipo(titulo), rec["nivel"], nivel, rec["confianca"],
+                         json.dumps(rec["sinais"], ensure_ascii=False), json.dumps(rec["conflitos"], ensure_ascii=False)))
+        except Exception:
+            pass  # a sugestão é observacional; falha não pode cancelar a tarefa
     m = re.match(r"(?i)^ajuste\b.*?(?:\bPR\s*#|\bdo\s*#)(\d+)\b", titulo.strip())
     if m:
         pr_voltou(int(m.group(1)), "tarefa de ajuste: " + titulo.strip(), "ajuste")

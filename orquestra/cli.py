@@ -1,5 +1,6 @@
 """CLI `orq`: o quadro comum para Claude, Codex e o orquestrador."""
 import argparse
+import csv
 import json
 import os
 import sys
@@ -175,6 +176,8 @@ def montar():
     sk = s.add_parser("skill"); sk.add_argument("acao", choices=["ativar", "desativar"]); sk.add_argument("nome")
 
     r = s.add_parser("recomendar"); r.add_argument("descricao"); r.add_argument("--json", action="store_true")
+    cn = s.add_parser("calibrar-nivel"); cn.add_argument("--json", action="store_true")
+    cn.add_argument("--csv", metavar="ARQ"); cn.add_argument("--reconstruir", action="store_true")
     return p
 
 
@@ -680,6 +683,32 @@ def main(argv=None, out=None):
             else:
                 P("Nível %d · %s (%s)%s" % (rec["nivel"], rec["executor"], rec["modelo"], " · precisa do dono" if rec["dono"] else ""))
                 P(rec["porque"])
+        elif a.cmd == "calibrar-nivel":
+            from . import calibrar_nivel
+            if a.reconstruir:
+                n = calibrar_nivel.reconstruir()
+                calibrar_nivel.rotular()
+                if not a.json:
+                    P("%d decisões reconstruídas" % n)
+            dados = calibrar_nivel.dataset()
+            if a.csv:
+                with open(a.csv, "w", newline="", encoding="utf-8") as f:
+                    w = csv.DictWriter(f, fieldnames=dados["linhas"][0].keys() if dados["linhas"] else
+                                       ("tarefa_id", "criado", "tipo", "nivel_sugerido", "nivel_usado", "confianca", "sinais", "conflitos", "rotulo", "rotulado_em", "motivo", "titulo"))
+                    w.writeheader()
+                    for linha in dados["linhas"]:
+                        w.writerow({**linha, "sinais": json.dumps(linha["sinais"], ensure_ascii=False),
+                                    "conflitos": json.dumps(linha["conflitos"], ensure_ascii=False)})
+            if a.json:
+                P(json.dumps(dados, ensure_ascii=False, indent=1))
+            else:
+                for nome in ("por_tipo", "por_palavra"):
+                    P(nome + ":")
+                    for chave, v in dados[nome].items():
+                        P("  %s: n=%d certo=%.1f%% baixo=%.1f%% talvez_alto=%.1f%%" %
+                          (chave, v["n"], v["certo_pct"], v["baixo_pct"], v["talvez_alto_pct"]))
+                P("Candidatas a subir (n≥5): " + ", ".join(dados["candidatas_subir"]))
+                P("Candidatas a descer (n≥5): " + ", ".join(dados["candidatas_descer"]))
     except (KeyError, ValueError, PermissionError) as e:
         print("orq: %s" % (e.args[0] if e.args else e), file=sys.stderr)
         return 1
