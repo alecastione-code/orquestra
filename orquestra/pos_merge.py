@@ -10,7 +10,7 @@ from . import config, db, esquecidos, projeto
 CADA_S = 6 * 3600
 RETOMAR_S = 15 * 60  # lista no meio (cursor > 0): próxima rodada logo
 MAX_GH = 60
-CONSERTO = re.compile(r"\b(fix|hotfix|conserta|corrige|regress[aã]o|quebrou)\b", re.I)
+CONSERTO = re.compile(r"\b(fix|hotfix|conserta|corrige|regress[aã]o|quebrou|urgente)\b", re.I)
 REVERT = re.compile(r"This reverts commit ([0-9a-f]{7,40})", re.I)
 BUG = re.compile(r"^\s*(?:\[bug\]|bug\b)", re.I)
 
@@ -42,6 +42,21 @@ def _codigo(arquivo):
 
 def _referencia(texto, n):
     return bool(re.search(r"(?<!\w)#%d(?!\d)" % n, texto or ""))
+
+
+def reconstruir():
+    """Apaga os resultados dos repos configurados e reinicia os cursores, preservando o cache de arquivos."""
+    repos = {p["repo"] for p in config.projetos() if p.get("repo")}
+    with db.conectar() as con:
+        con.executemany("DELETE FROM pos_merge WHERE repo=?", ((repo,) for repo in repos))
+    estado = _ler()
+    for repo in repos:
+        estado.pop(repo, None)
+    estado.pop("conferido_em", None)
+    os.makedirs(os.path.dirname(_estado()), exist_ok=True)
+    with open(_estado(), "w", encoding="utf-8") as f:
+        json.dump(estado, f)
+    return len(repos)
 
 
 def coletar(agora=None):
@@ -103,7 +118,7 @@ def coletar(agora=None):
                     hotfix = None
                     for q in depois:
                         texto = q["title"] + " " + (q.get("body") or "")
-                        if CONSERTO.search(texto) and _referencia(texto, p["number"]):
+                        if CONSERTO.search(q["title"]) and _referencia(texto, p["number"]):
                             hotfix = ("explicito", q["url"])
                             break
                     if not hotfix:

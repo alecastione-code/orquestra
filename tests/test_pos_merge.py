@@ -12,14 +12,18 @@ class TestPosMerge(Base):
         def pr(n, dia, titulo="Feature", body=""):
             return {"number": n, "mergedAt": "2026-12-%02dT12:00:00Z" % dia, "title": titulo,
                     "body": body, "mergeCommit": {"oid": "%040x" % n}, "url": "https://github.com/dono/meu-app/pull/%d" % n}
-        prs = [pr(1, 1), pr(2, 1), pr(3, 1), pr(4, 1), pr(5, 1), pr(6, 11),
-               pr(10, 4, "Fix #2"), pr(11, 4, "Fix parser"), pr(12, 10, "Fix #5")]
+        prs = [pr(1, 1), pr(2, 1), pr(3, 1), pr(4, 1), pr(5, 1), pr(6, 11), pr(7, 1), pr(8, 1),
+               pr(10, 4, "Corrige X (#2)"), pr(11, 4, "Fix parser"), pr(12, 10, "Fix #5"),
+               pr(13, 4, "feat: nova tela", "fix relacionado ao #7"),
+               pr(14, 4, "URGENTE: chat parado", "acompanha #8")]
         commits = [{"sha": "a" * 40, "html_url": "https://github.com/commit/revert", "commit": {
             "message": "This reverts commit %040x." % 1, "committer": {"date": "2026-12-04T12:00:00Z"}}}]
         issues = [{"title": "[bug] #4 broke", "body": "", "labels": [{"name": "bug"}],
                    "created_at": "2026-12-04T12:00:00Z", "html_url": "https://github.com/issue/1"}]
         files = {1: ["one.py"], 2: ["two.py"], 3: ["parser.py"], 4: ["four.py"], 5: ["five.py"],
-                 6: ["six.py"], 10: ["two.py"], 11: ["parser.py"], 12: ["five.py"]}
+                 7: ["seven.py"], 8: ["eight.py"],
+                 6: ["six.py"], 10: ["two.py"], 11: ["parser.py"], 12: ["five.py"],
+                 13: ["thirteen.py"], 14: ["fourteen.py"]}
         def gh(args, **kwargs):
             if args[:2] == ["pr", "list"]:
                 return prs
@@ -40,6 +44,8 @@ class TestPosMerge(Base):
             rows = {r["pr"]: dict(r) for r in con.execute("SELECT * FROM pos_merge")}
         self.assertEqual(rows[1]["revert"], 1)
         self.assertEqual(rows[2]["hotfix_forca"], "explicito")
+        self.assertEqual(rows[7]["hotfix_forca"], "")
+        self.assertEqual(rows[8]["hotfix_forca"], "explicito")
         self.assertEqual(rows[3]["hotfix_forca"], "provavel")
         self.assertEqual(rows[3]["tarefa_id"], t)
         self.assertEqual(rows[4]["bug"], 1)

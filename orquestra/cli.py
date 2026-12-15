@@ -149,6 +149,8 @@ def montar():
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     ap = s.add_parser("autopiloto"); ap.add_argument("acao", nargs="?", choices=["destravar"])
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
+    pm = s.add_parser("pos-merge", help="recoleta defeitos pós-merge (GitHub só leitura)")
+    pm.add_argument("--reconstruir", action="store_true", help="limpa os resultados e reinicia a coleta")
     retr = s.add_parser("retrabalho"); retr.add_argument("--dias", type=int, default=7); retr.add_argument("--json", action="store_true")
     retr.add_argument("--reconstruir", action="store_true"); retr.add_argument("--aplicar", action="store_true")
     ex = s.add_parser("executores"); ex.add_argument("--json", action="store_true"); ex.add_argument("--limite", type=int, default=15)
@@ -498,6 +500,12 @@ def main(argv=None, out=None):
                 for r in db.placar_executores(_t.time() - 7 * 86400):
                     P("executores (7 d) %-22s %-28s %3d tarefas · %d feitas · %d bloqueadas · %d rodando · ≈ R$ %.2f" % (
                         r["modelo"] or "?", r["executor"] or "—", r["total"], r["feitas"] or 0, r["bloqueadas"] or 0, r["rodando"] or 0, r["brl"] or 0))
+        elif a.cmd == "pos-merge":
+            from . import pos_merge
+            if a.reconstruir:
+                P("reconstrução preparada para %d repositório(s); rode `orq pos-merge` para coletar (máx. 60 chamadas gh por rodada)" % pos_merge.reconstruir())
+            else:
+                P(json.dumps(pos_merge.coletar(), ensure_ascii=False, indent=1))
         elif a.cmd == "retrabalho":
             if a.dias < 1 or (a.aplicar and not a.reconstruir):
                 raise ValueError("use --dias >= 1; --aplicar exige --reconstruir")
