@@ -590,6 +590,12 @@ def finalizar(tid, rc):
     return linha
 
 
+def lancamento_pendente(tid):
+    with db.conectar() as con:
+        lancamento = con.execute("SELECT sandbox,head_inicial,finalizado_em FROM lancamentos WHERE tarefa_id=?", (tid,)).fetchone()
+    return bool(lancamento and lancamento["sandbox"] == "workspace-write" and lancamento["head_inicial"] and not lancamento["finalizado_em"])
+
+
 def esperar_resultado(tid, dormir=time.sleep, timeout=None, relogio=time.monotonic):
     if timeout is None:
         timeout = float(custo.carregar_config("espera.json", {}).get("timeout_horas", 6)) * 3600
@@ -597,9 +603,7 @@ def esperar_resultado(tid, dormir=time.sleep, timeout=None, relogio=time.monoton
     limite = relogio() + timeout
     while True:
         t = db.tarefa(tid)
-        with db.conectar() as con:
-            lancamento = con.execute("SELECT sandbox,head_inicial,finalizado_em FROM lancamentos WHERE tarefa_id=?", (tid,)).fetchone()
-        pendente = bool(lancamento and lancamento["sandbox"] == "workspace-write" and lancamento["head_inicial"] and not lancamento["finalizado_em"])
+        pendente = lancamento_pendente(tid)
         if t["estado"] in ("aguardando", "bloqueada", "feita", "cancelada") and not pendente:
             return "%s #%d: %s" % (t["estado"].upper(), tid, (t["resultado"] or "").splitlines()[0] if t["resultado"] else "")
         if (t["etapa"] or "").startswith("terminou (rc ") and not pendente:
@@ -709,7 +713,7 @@ def _finalizar_orfaos(agora):
     with db.conectar() as con:
         con.execute("DELETE FROM lancamentos WHERE criado<?", (agora - 7 * 86400,))
         orfaos = con.execute("SELECT l.tarefa_id,l.pid_morto_desde,t.pid FROM lancamentos l JOIN tarefas t ON t.id=l.tarefa_id "
-                             "WHERE l.finalizado_em IS NULL AND t.estado='pega' AND t.pid IS NOT NULL "
+                             "WHERE l.finalizado_em IS NULL AND t.estado IN ('pega','aguardando') AND t.pid IS NOT NULL "
                              "AND NOT EXISTS (SELECT 1 FROM fila_codex f WHERE f.tarefa_id=l.tarefa_id)").fetchall()
     for r in orfaos:
         if _pid_ativo(r["pid"]):

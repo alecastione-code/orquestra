@@ -2,7 +2,7 @@
 import os
 import time
 
-from . import config, db, projeto
+from . import config, db, lancar, projeto
 
 
 def _ultimo_evento():
@@ -41,7 +41,7 @@ def esperar(falha=False, merge=False, feita=None, travada=False, timeout=3300, i
     while True:
         if feita:
             t = db.tarefa(feita)
-            if t["estado"] in ("feita", "aguardando"):
+            if t["estado"] in ("feita", "aguardando") and not lancar.lancamento_pendente(feita):
                 return 0, "FEITA #%d (%s): %s" % (t["id"], t["estado"], " ".join((t["resultado"] or t["titulo"]).split())[:160])
             if t["estado"] == "bloqueada":
                 return 0, "BLOQUEADA #%d: %s" % (t["id"], " ".join(t["resultado"].split())[:160])
@@ -56,6 +56,8 @@ def esperar(falha=False, merge=False, feita=None, travada=False, timeout=3300, i
                 if "MERGED" in l:
                     return 0, "MERGE: " + l.strip()[:160]
         if agora() >= fim:
+            if feita and t["estado"] in ("feita", "aguardando") and lancar.lancamento_pendente(feita):
+                return 2, "FEITA mas Codex ainda rodando (pid %s); não mexa no worktree" % (t.get("pid") or "?")
             return 2, "TIMEOUT: nada aconteceu em %d min" % (timeout // 60)
         dormir(intervalo)
 

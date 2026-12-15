@@ -2,6 +2,8 @@
 
 `orq lancar codex` registra a tarefa, respeita as vagas, guarda PID e log e lê o arquivo de resultado ao fim. Use `--esperar` para receber a linha final no chat que lançou; `--avisar NOME` também manda `orq msg`.
 
+`orq esperar --feita ID` aguarda o Codex sair e o Orquestra concluir a finalização e o commit.
+
 | Antes (`lanca-*.sh`) | Agora |
 | --- | --- |
 | Leitura com luna, sem worktree | `orq lancar codex --brief brief.md --modelo gpt-6-luna --dir /repo --leitura --esperar` |

@@ -6,7 +6,7 @@ import sys
 import time
 from unittest import mock
 
-from orquestra import cli, commit, db, lancar
+from orquestra import cli, commit, db, esperar, lancar
 from tests.base import Base
 
 
@@ -355,6 +355,52 @@ class TestLancarCompleto(Base):
         tid = db.tarefa_nova('Teste', brief='')
         db.tarefa_etapa(tid, 'terminou (rc 0)')
         self.assertEqual(lancar.esperar_resultado(tid), 'TERMINOU #%d: terminou (rc 0)' % tid)
+
+    def test_esperar_feita_aguarda_finalizar_lancamento_workspace_write(self):
+        tid = db.tarefa_nova('Teste', brief='')
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET estado='aguardando', resultado='feito' WHERE id=?", (tid,))
+        with db.conectar() as con:
+            con.execute("INSERT INTO lancamentos(tarefa_id,criado,sandbox,head_inicial) VALUES (?, ?, 'workspace-write', 'abc')", (tid, time.time()))
+        passos = iter([0, 1, 2, 3])
+        def dormir(_):
+            if next(passos) == 1:
+                with db.conectar() as con:
+                    con.execute('UPDATE lancamentos SET finalizado_em=1 WHERE tarefa_id=?', (tid,))
+        self.assertEqual(esperar.esperar(feita=tid, timeout=10, intervalo=1, dormir=dormir,
+                                         agora=iter([0, 0, 1, 1, 1, 1]).__next__)[0], 0)
+
+    def test_esperar_feita_ignora_lancamento_sem_workspace_ou_head_e_sem_linha(self):
+        tid = db.tarefa_nova('Teste', brief='')
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET estado='aguardando', resultado='feito' WHERE id=?", (tid,))
+        self.assertEqual(esperar.esperar(feita=tid, dormir=lambda _: None, agora=lambda: 0)[0], 0)
+        with db.conectar() as con:
+            con.execute("INSERT INTO lancamentos(tarefa_id,criado,sandbox,head_inicial) VALUES (?, ?, 'read-only', 'abc')", (tid, time.time()))
+        self.assertEqual(esperar.esperar(feita=tid, dormir=lambda _: None, agora=lambda: 0)[0], 0)
+        with db.conectar() as con:
+            con.execute("UPDATE lancamentos SET sandbox='workspace-write',head_inicial='' WHERE tarefa_id=?", (tid,))
+        self.assertEqual(esperar.esperar(feita=tid, dormir=lambda _: None, agora=lambda: 0)[0], 0)
+
+    def test_esperar_feita_timeout_avisa_pid_ainda_rodando(self):
+        tid = db.tarefa_nova('Teste', brief='')
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET estado='aguardando',resultado='feito',pid=123 WHERE id=?", (tid,))
+            con.execute("INSERT INTO lancamentos(tarefa_id,criado,sandbox,head_inicial) VALUES (?, ?, 'workspace-write', 'abc')", (tid, time.time()))
+        rc, linha = esperar.esperar(feita=tid, timeout=1, dormir=lambda _: None, agora=iter([0, 2]).__next__)
+        self.assertEqual(rc, 2)
+        self.assertEqual(linha, 'FEITA mas Codex ainda rodando (pid 123); não mexa no worktree')
+
+    def test_finalizar_orfao_aguardando_com_pid_morto(self):
+        tid = db.tarefa_nova('Teste', brief='')
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET estado='aguardando', resultado='feito' WHERE id=?", (tid,))
+        with db.conectar() as con:
+            con.execute("INSERT INTO lancamentos(tarefa_id,criado,sandbox,head_inicial,pid_morto_desde) VALUES (?, ?, 'workspace-write', 'abc', 1)", (tid, time.time()))
+            con.execute('UPDATE tarefas SET pid=99999999 WHERE id=?', (tid,))
+        with mock.patch.object(lancar, '_pid_ativo', return_value=False), mock.patch.object(lancar, 'finalizar') as finalizar:
+            self.assertEqual(lancar._finalizar_orfaos(602), 1)
+        finalizar.assert_called_once_with(tid, 1)
 
     def test_commit_mensagem_push_e_resultado_externo(self):
         self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'repo': self.remote}]}))
