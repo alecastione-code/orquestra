@@ -29,16 +29,16 @@
       "cache_escrita": 12.5
     },
     "gpt-6-luna": {
-      "entrada": 0.5,
-      "saida": 2.0,
-      "cache_leitura": 0.05,
-      "cache_escrita": 0.5
+      "entrada": 0.1,
+      "saida": 0.5,
+      "cache_leitura": 0.01,
+      "cache_escrita": 0.125
     },
     "gpt-6-sol": {
       "entrada": 2.0,
       "saida": 10.0,
       "cache_leitura": 0.2,
-      "cache_escrita": 2.0
+      "cache_escrita": 2.5
     },
     "claude-fable-5-2": {
       "entrada": 8.0,
@@ -47,5 +47,5 @@
       "cache_escrita": 10.0
     }
   },
-  "_fonte": "Claude: tabela oficial da API (cache de 2026-11-03; escrita de cache = 1,25x entrada; Haiku 5.5 até 100K de prompt). GPT: sem fonte conferida, valores antigos."
+  "_fonte": "Claude: tabela oficial da API (cache de 2026-11-03; escrita de cache = 1,25x entrada; Haiku 5.5 até 100K de prompt). GPT: developers.openai.com/api/docs/pricing conferida em 2026-12-15 (padrão, prompt <= 272K; sol acima disso 2x entrada/1,5x saída)."
 }
