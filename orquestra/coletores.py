@@ -40,14 +40,87 @@ def codex_cota(maximo_arquivos=8):
     base = os.path.join(config.codex_home(), "sessions")
     arqs = [p for p in glob.glob(os.path.join(base, "*", "*", "*", "rollout-*.jsonl")) if not _proibido(p)]
     arqs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    agora = time.time()
     for p in arqs[:maximo_arquivos]:
-        achados = RE_LIMITE.findall(_cauda(p))
+        # rollout antigo retomado/tocado agora traz limite de outra semana (15/12: 88% com renovação em 22/10): ignora janela já vencida
+        achados = [a for a in RE_LIMITE.findall(_cauda(p)) if float(a[2]) > agora]
         if achados:
             u, janela, renova = achados[-1]
             return {"usado_pct": float(u), "janela_min": int(janela), "renova_em": float(renova),
                     "fonte": "codex:sessions", "lido_em": os.path.getmtime(p)}
     return None
 
+
+def _bin_codex():
+    return os.path.expanduser(os.environ.get("ORQUESTRA_CODEX_BIN", "~/.local/bin/codex"))
+
+
+def _resposta_limites(timeout):
+    """`result` de account/rateLimits/read, lido do app-server do Codex (só leitura; nada que altere a conta). Teste: ORQUESTRA_CODEX_LIMITES = JSON do result ('' = sem leitura)."""
+    if "ORQUESTRA_CODEX_LIMITES" in os.environ:
+        t = os.environ["ORQUESTRA_CODEX_LIMITES"]
+        return json.loads(t) if t.strip() else None
+    pedidos = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "orq", "version": "0"}}},
+               {"jsonrpc": "2.0", "method": "initialized"},
+               {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read"}]
+    p = subprocess.Popen([_bin_codex(), "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    res = {}
+    fim = time.time() + timeout
+
+    def ler():
+        for linha in p.stdout:
+            try:
+                d = json.loads(linha)
+            except ValueError:
+                continue
+            if d.get("id") == 2:
+                res["r"] = d.get("result")
+                return
+    th = threading.Thread(target=ler, daemon=True)
+    try:
+        th.start()
+        p.stdin.write("".join(json.dumps(m) + "\n" for m in pedidos))
+        p.stdin.flush()
+        th.join(max(0.1, fim - time.time()))
+    finally:
+        p.kill()
+        p.wait()
+    return res.get("r")
+
+
+def codex_cota_ao_vivo(timeout=8):
+    """Cota do Codex AGORA (app-server, account/rateLimits/read), no formato de codex_cota(). Erro ou timeout → None."""
+    try:
+        r = _resposta_limites(timeout)
+        lim = (r or {}).get("rateLimits") or {}
+        janelas = [j for j in (lim.get("primary"), lim.get("secondary")) if j and j.get("usedPercent") is not None]
+        if not janelas:
+            return None
+        j = max(janelas, key=lambda x: float(x["usedPercent"]))      # vale o maior usado
+        return {"usado_pct": float(j["usedPercent"]), "janela_min": int(j.get("windowDurationMins") or 10080),
+                "renova_em": float(j["resetsAt"]) if j.get("resetsAt") else None,
+                "fonte": "codex:ao-vivo", "lido_em": time.time(),
+                "secundaria": [dict(usado_pct=float(x["usedPercent"]), janela_min=x.get("windowDurationMins"), renova_em=x.get("resetsAt"))
+                               for x in janelas if x is not j],
+                "bloqueado": bool(r.get("ordinaryUsageAllowed") is False or lim.get("rateLimitReachedType"))}
+    except Exception:
+        return None
+
+
+def codex_cota_atualizar(max_idade_s=60):
+    """Grava no banco a cota do Codex: ao vivo se der (cache de `max_idade_s`, entre processos, pelo próprio banco), senão pelos rollouts. → leitura gravada ou None."""
+    try:
+        with db.conectar() as con:
+            ult = con.execute("SELECT fonte, COALESCE(confirmado_em, lido_em) t FROM cotas WHERE agente='codex' ORDER BY id DESC LIMIT 1").fetchone()
+        if ult and str(ult["fonte"]).startswith("codex:ao-vivo") and time.time() - ult["t"] < max_idade_s:
+            return None
+        c = codex_cota_ao_vivo() or codex_cota()
+        if c:
+            fonte = c["fonte"] + (":bloqueado" if c.get("bloqueado") else "")
+            db.cota_registrar("codex", c["usado_pct"], c["renova_em"], fonte=fonte, janela_h=c["janela_min"] / 60.0, quando=c["lido_em"])
+        return c
+    except Exception:
+        return None
 
 
 
@@ -406,10 +479,8 @@ def coletar_tudo():
     """Roda todos os coletores, grava a cota do Codex no banco e devolve o retrato."""
     d = {"quando": time.time(), "erros": []}
     try:
-        c = codex_cota()
+        c = codex_cota_atualizar() or codex_cota()
         d["codex_cota"] = c
-        if c:
-            db.cota_registrar("codex", c["usado_pct"], c["renova_em"], fonte=c["fonte"], janela_h=c["janela_min"] / 60.0, quando=c["lido_em"])
     except Exception as e:  # um coletor quebrado não derruba os outros
         d["erros"].append("codex_cota: %s" % e)
     for nome, fn in (("codex_processos", codex_processos), ("codex_sessoes", codex_sessoes), ("claude_sessoes", claude_sessoes),

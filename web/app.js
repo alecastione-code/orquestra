@@ -132,12 +132,14 @@ function concluidosHoje(t) {
 function irPara(destino) { const b = document.querySelector('#abas button[data-aba="' + destino + '"]'); if (b) b.click(); }
 function pendencias(d) {
   const it = [];
+  if (d.pedidos_muse) it.push([d.pedidos_muse + " pedido(s) do assistente esperando sua decisão (orq pendentes)", "visao"]);
+  if (d.fila_parada) it.push(["Fila parada: " + d.fila_parada + " tarefa(s) aguardando revisão há mais de 12 h (orq triar)", "tarefas"]);
   if (d.melhorias_sugeridas) it.push([d.melhorias_sugeridas + " melhoria(s) esperando sua decisão", "melhorias"]);
   if (d.gates_falhos) it.push([d.gates_falhos + " gate(s) falhando em " + (d.projeto_acompanhado || "projeto"), "acompanhado"]);
   if (d.fila_espera) it.push([d.fila_espera + " tarefa(s) esperando cota", "tarefas"]);
   if (d.erros && d.erros.length) it.push(["coleta com erro: " + d.erros.join("; ").slice(0, 120), "visao"]);
   if (!it.length) return null;
-  return h("div", { class: "c12 pend" }, it.map(([t, a]) => h("button", { class: "etq clic", onclick: () => irPara(a) }, t)));
+  return h("div", { class: "c12 pend" }, h("b", {}, "Precisa de você"), it.map(([t, a]) => h("button", { class: "etq clic", onclick: () => irPara(a) }, t)));
 }
 function agendadasEEventos(d) {
   return [h("section", { class: "card c6" }, h("h2", {}, "Tarefas agendadas", h("em", {}, (d.agendadas || []).length)),
@@ -339,21 +341,28 @@ function telaMelhorias() {
   const l = cacheML || [];
   const agir = (m, ac) => h("button", { class: ac === "recusar" ? "sec" : "", onclick: async () => { try { await api("/api/melhorias/" + m.id, { acao: ac }); await carregar(); } catch (e) { alert(e.message); } } }, { aprovar: "Aprovar", recusar: "Recusar", feita: "Marcar feita" }[ac]);
   const campo = (rot, v) => v ? h("p", { class: "ef" }, h("strong", {}, rot + ": "), v) : null;
-  const EF = { funcionou: ["funcionou", "n1"], nao_funcionou: ["não funcionou", "n3"], sem_medida: ["sem medida", "n0"], nao_mensuravel: ["não mensurável", "n0"], aguardando: ["aguardando", ""] };
-  const feitas = l.filter((m) => m.estado === "aplicada" || m.estado === "feita" || m.efeito === "nao_mensuravel");
+  const EF = { funcionou: ["funcionou", "n1"], nao_funcionou: ["não funcionou", "n3"], voltou: ["voltou", "n3"], sem_recorrencia: ["provável ok", "n1"], sem_metrica: ["sem métrica", ""], sem_medida: ["sem medida", "n3"], nao_mensuravel: ["sem métrica", "n3"], aguardando: ["aguardando", ""] };
+  const feitas = l.filter((m) => m.estado === "feita" || m.estado === "desinstalada");
+  const semMetrica = feitas.filter((m) => m.efeito_nota === "sem leitura em 7 dias" || (["nao_mensuravel", "sem_medida"].includes(m.efeito) && !(m.metrica && typeof m.linha_base === "number"))).length;
+  const decisoes = l.filter((m) => m.decisao_dono);
+  const abertas = l.filter((m) => ["sugerida", "aprovada", "aplicada"].includes(m.estado) && !m.decisao_dono);
   const conta = (e) => feitas.filter((m) => (EF[m.efeito] ? m.efeito : "sem_medida") === e).length;
   const num = (v) => v == null ? "—" : Number(v).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+  const temMedida = (m) => m.metrica && typeof m.linha_base === "number" && Number.isFinite(m.linha_base);
   const selo = (m) => (m.estado === "aplicada" || m.estado === "feita" || m.efeito === "nao_mensuravel") ? h("span", { class: "tag " + EF[EF[m.efeito] ? m.efeito : "sem_medida"][1] }, EF[EF[m.efeito] ? m.efeito : "sem_medida"][0]) : null;
-  const medida = (m) => m.metrica && m.linha_base != null ? h("p", { class: "ef" }, h("strong", {}, "Efeito: "), m.metrica + " · antes " + num(m.linha_base) + (m.efeito_valor != null ? " → agora " + num(m.efeito_valor) : " → aguardando medição") + (m.meta != null ? " · meta " + num(m.meta) : "")) : null;
-  return h("section", { class: "card" }, h("h2", {}, "Melhorias", h("em", {}, l.filter((m) => m.estado === "sugerida").length + " sugeridas · " + l.filter((m) => m.estado === "aprovada").length + " aprovadas (tarefa criada) · " + l.filter((m) => m.estado === "aplicada").length + " aplicadas (com evidência)")),
+  const medida = (m) => ["aguardando", "funcionou", "nao_funcionou"].includes(m.efeito) && temMedida(m) ? h("p", { class: "ef" }, h("strong", {}, "Efeito: "), m.metrica + " · antes " + num(m.linha_base) + (m.efeito_valor != null ? " → agora " + num(m.efeito_valor) : " → aguardando medição") + (m.meta != null ? " · meta " + num(m.meta) : "")) : null;
+  const aprovacao = (m) => m.aprovada_por === "dono" ? "aprovada pelo dono" : m.aprovada_por === "auto" ? "auto (tarefa criada)" : "aprovada (origem desconhecida)";
+  return h("section", { class: "card" }, h("h2", {}, "Melhorias", h("em", {}, abertas.length + " em andamento · " + feitas.length + " feitas")),
     h("div", { class: "rec" }, h("button", { class: "btn", onclick: async () => { const r = await api("/api/melhorias", { acao: "analisar", periodo: "dia" }); alert(r.novas + " sugestão(ões) nova(s)."); await carregar(); } }, "Analisar agora (dia)"),
       h("button", { class: "btn sec", onclick: async () => { const r = await api("/api/melhorias", { acao: "analisar", periodo: "semana" }); alert(r.novas + " sugestão(ões) nova(s)."); await carregar(); } }, "Analisar a semana"),
       h("button", { class: "btn sec", onclick: async () => { const r = await api("/api/melhorias", { acao: "medir" }); alert(r.medidas + " melhoria(s) medida(s)."); await carregar(); } }, "Medir efeito")),
-    feitas.length ? h("div", { class: "kpis", style: "margin-bottom:12px" }, [["funcionou", "funcionaram"], ["nao_funcionou", "não funcionaram"], ["sem_medida", "sem medida"], ["nao_mensuravel", "não mensuráveis"], ["aguardando", "aguardando"]].map(([e, rot]) => h("div", { class: "kpi" }, h("b", {}, String(conta(e))), h("span", {}, rot)))) : null,
-    h("p", { class: "vazio" }, "Rodada automática todo dia às 22:00. Risco baixo cria tarefa aprovada e avisa o orquestrador. Aplicada exige artefato, uso real e tarefa feita."),
-    l.filter((m) => m.estado === "aprovada").slice(0, 3).map((m) => h("div", { class: "resp", style: "margin-bottom:8px" }, h("b", {}, "Aprovada (tarefa criada): "), m.problema + " → tarefa #" + m.tarefa_id)),
-    l.length ? l.map((m) => h("div", { class: "skill" + (m.estado === "sugerida" ? "" : " off") },
-      h("div", {}, h("b", {}, m.problema), h("span", { class: "tag " + (m.estado === "sugerida" ? "" : m.estado === "aplicada" ? "n1" : "n0") }, ({ aprovada: "aprovada (tarefa criada)", aplicada: "aplicada (com evidência)" }[m.estado] || m.estado) + " · risco " + m.risco), selo(m), campo("Evidência", m.evidencia), campo("Aplicação", m.evidencia_aplicacao), campo("Revisão", m.efeito_nota), campo("Proposta", m.proposta), medida(m),
+    feitas.length ? h("div", { class: "kpis", style: "margin-bottom:12px" }, [["funcionou", "funcionaram"], ["nao_funcionou", "não funcionaram"], ["voltou", "voltaram"], ["sem_recorrencia", "provável ok"], ["sem_medida", "sem medida"], ["nao_mensuravel", "sem métrica · problema"], ["aguardando", "sem leitura"]].map(([e, rot]) => h("div", { class: "kpi" + (["nao_mensuravel", "voltou"].includes(e) ? " n3" : "") }, h("b", {}, String(conta(e))), h("span", {}, rot)))) : null,
+    semMetrica ? h("div", { class: "alerta" }, semMetrica + " melhoria(s) sem métrica utilizável ou sem leitura em 7 dias — problema a resolver") : null,
+    h("p", { class: "vazio" }, "Rodada automática todo dia às 22:00. Risco baixo pode criar tarefa e avisar o orquestrador. Aplicada exige artefato, uso real, métrica e linha de base."),
+    h("h3", {}, "Precisa de você (" + decisoes.length + ")"),
+    decisoes.map((m) => h("div", { class: "resp" }, h("b", {}, "#" + m.id + " " + m.problema + ": "), m.decisao_dono)),
+    abertas.length ? abertas.map((m) => h("div", { class: "skill" + (m.estado === "sugerida" ? "" : " off") },
+      h("div", {}, h("b", {}, m.problema), h("span", { class: "tag " + (m.estado === "sugerida" ? "" : m.estado === "aplicada" ? "n1" : "n0") }, (m.estado === "aprovada" ? aprovacao(m) : m.estado) + " · risco " + m.risco), selo(m), campo("Evidência", m.evidencia), campo("Aplicação", m.evidencia_aplicacao), m.efeito === "nao_mensuravel" ? campo("Motivo", m.efeito_nota) : campo("Revisão", m.efeito_nota), campo("Proposta", m.proposta), medida(m),
         h("p", { class: "ef" }, h("strong", {}, "Ganho: "), m.ganho + " · ", h("strong", {}, "Custo: "), m.custo + " · ", h("strong", {}, "Executor: "), m.executor + " · ", h("strong", {}, "Risco: "), m.risco),
         m.tarefa_id ? h("p", { class: "ef" }, "→ tarefa #" + m.tarefa_id) : null),
       h("div", { class: "bt", style: "flex-direction:column" }, m.estado === "sugerida" ? [agir(m, "aprovar"), agir(m, "recusar")] : m.estado === "aprovada" || m.estado === "aplicada" ? [agir(m, "feita"), agir(m, "recusar")] : null)))

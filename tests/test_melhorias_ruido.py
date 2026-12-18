@@ -17,7 +17,7 @@ class TestMelhoriasSemRuido(Base):
                                 (tid, "ajuste", "volta %d" % volta, "hoje", tid, time.time()))
         cartoes = melhorias.h_barata_voltou(time.time() - 86400, 1)
         self.assertEqual(len(cartoes), 1)
-        self.assertIn("#%d (21×)" % ids[-1], cartoes[0]["evidencia"])
+        self.assertIn("#%d (21×): volta 0" % ids[-1], cartoes[0]["evidencia"])
         self.assertEqual(cartoes[0]["evidencia"].count("#"), 5)
         self.assertEqual(len(melhorias.analisar()), 1)
         self.assertEqual(len(melhorias.analisar()), 0)

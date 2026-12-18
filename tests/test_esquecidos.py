@@ -14,7 +14,7 @@ def _gh(merged=(), aberto=(), todos=()):
 
 
 def _m(n):
-    return {"number": n, "mergedAt": "2026-12-13T10:00:00Z", "mergeCommit": {"oid": "abcdef1234567"}}
+    return {"number": n, "mergedAt": "2099-12-13T10:00:00Z", "mergeCommit": {"oid": "abcdef1234567"}}
 
 
 class TestMescladoFechaTarefa(Base):

@@ -7,7 +7,7 @@ from unittest import mock
 from orquestra import coletores
 from tests.base import Base
 
-LIMITE = '{"type":"event_msg","payload":{"rate_limits":{"limit_id":"codex","primary":{"used_percent":83.0,"window_minutes":10080,"resets_at":1794384386},"secondary":null}}}\n'
+LIMITE = '{"type":"event_msg","payload":{"rate_limits":{"limit_id":"codex","primary":{"used_percent":83.0,"window_minutes":10080,"resets_at":1894384386},"secondary":null}}}\n'
 
 
 class TestCodex(Base):
@@ -17,7 +17,15 @@ class TestCodex(Base):
         c = coletores.codex_cota()
         self.assertEqual(c["usado_pct"], 83.0)
         self.assertEqual(c["janela_min"], 10080)
-        self.assertEqual(c["renova_em"], 1794384386)
+        self.assertEqual(c["renova_em"], 1894384386)
+
+    def test_ignora_limite_de_janela_ja_vencida(self):
+        vencido = LIMITE.replace("83.0", "88.0").replace("1894384386", "1792649742")   # caso real 15/12: rollout velho tocado agora
+        self.escreve("codex/sessions/2026/12/15/rollout-novo.jsonl", vencido)
+        self.escreve("codex/sessions/2026/12/14/rollout-atual.jsonl", LIMITE.replace("83.0", "14.0"))
+        os.utime(os.path.join(self.tmp, "codex/sessions/2026/12/14/rollout-atual.jsonl"), (time.time() - 60, time.time() - 60))
+        c = coletores.codex_cota()
+        self.assertEqual(c["usado_pct"], 14.0)
 
     def test_sem_sessoes(self):
         self.assertIsNone(coletores.codex_cota())

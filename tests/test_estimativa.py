@@ -1,4 +1,5 @@
 import json
+from unittest import mock
 import os
 import time
 import unittest
@@ -28,6 +29,9 @@ class Base2(Base):
         super().setUp()
         self.now = time.time()
         self.n = 0
+        p = mock.patch("orquestra.db._idade_real_s", return_value=0)      # estes testes cobrem a estimativa; leitura real fresca (110) é testada à parte
+        p.start()
+        self.addCleanup(p.stop)
 
     def tokens(self, linhas):
         """linhas: [(modelo, t, i, o, cr, cw)] numa sessão; roda a análise."""

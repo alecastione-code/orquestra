@@ -93,8 +93,16 @@ class TestSemanalEDisponivel(Base):
         with mock.patch.object(db, "_ritmo_externo", return_value=16.8):
             c = db.cotas(agora)[0]
         self.assertEqual(c["ritmo_atual"], 16.8)
-        self.assertEqual(c["previsao_fim_pct"], 95)
+        self.assertEqual(c["previsao_fim_pct"], 69)                         # 18 + 18/2 × 5,67 d (início do ciclo: média em 2 dias)
         self.assertEqual((c["estoura"], c["acima_ritmo"]), (False, False))
+
+    def test_codex_14_pct_no_1o_dia_pico_nao_projeta_96(self):
+        agora = time.time()
+        renova = agora + 143.6 * 3600                                       # caso real 15/12 20:10
+        db.cota_registrar("codex", 14.0, renova, "teste", quando=agora)
+        with mock.patch.object(db, "_ritmo_externo", return_value=11.8):
+            c = db.cotas(agora)[0]
+        self.assertEqual(c["previsao_fim_pct"], 56)                         # antes: 14 ÷ 1,02 d × 5,98 d → 96
 
     def test_codex_60_pct_com_48_h_estoura(self):
         agora = time.time()

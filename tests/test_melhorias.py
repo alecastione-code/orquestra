@@ -24,15 +24,16 @@ class TestHeuristicas(Base):
         melhorias.analisar(periodo)
         return {m["chave"].split(":")[0] for m in melhorias.lista()}
 
-    def test_comando_repetido_3x_e_segredo_redigido(self):
+    def test_comando_repetido_10x_em_duas_sessoes_e_segredo_redigido(self):
         cmd = 'curl -s -H "Authorization: Bearer SEGREDO123" https://x/api/pedidos'
-        self.escreve("claude/projects/p/s.jsonl", bash(cmd) * 3 + bash("ls") * 5)
+        self.escreve("claude/projects/p/s.jsonl", bash(cmd) * 5 + bash("ls") * 5)
+        self.escreve("claude/projects/p/t.jsonl", bash(cmd) * 5)
         melhorias.analisar()
         ms = melhorias.lista()
         rep = [m for m in ms if m["chave"].startswith("repetido-cmd")]
         self.assertEqual(len(rep), 1)
         self.assertNotIn("SEGREDO123", json.dumps(ms))  # nunca persiste segredo
-        self.assertIn("3 vezes", rep[0]["evidencia"])
+        self.assertIn("10 vezes", rep[0]["evidencia"])
 
     def test_tarefa_repetida_3x(self):
         for i in range(3):
@@ -61,7 +62,8 @@ class TestHeuristicas(Base):
 
     def test_comando_apos_atribuicoes_e_contado(self):
         cmd = "curl -s https://x/api/pedidos?status=aberto"
-        self.escreve("claude/projects/p/s.jsonl", bash("L=x; F=y && " + cmd) * 3)
+        self.escreve("claude/projects/p/s.jsonl", bash("L=x; F=y && " + cmd) * 5)
+        self.escreve("claude/projects/p/t.jsonl", bash("L=x; F=y && " + cmd) * 5)
         rep = [m for m in melhorias.analisar() if m["chave"].startswith("repetido-cmd:")]
         self.assertEqual([m["chave"] for m in rep], ["repetido-cmd:" + cmd])
 

@@ -10,7 +10,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse, unquote
 
-from . import __version__, acoes, autopiloto, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, projeto, timeline, vigia, aovivo, cerebro, custo, desperdicio, executores, hierarquia, painel, trabalhos, orcamento, coletores, config, db, skills, processos
+from . import __version__, acoes, triagem, autopiloto, cotas as cotas_mod, custos, metricas, skillcusto, transcritos, melhorias, projeto, timeline, vigia, aovivo, cerebro, custo, desperdicio, executores, hierarquia, painel, trabalhos, orcamento, coletores, config, db, skills, processos
 
 INICIO = time.time()
 VIVO_CLAUDE = 300     # sessão Claude com atividade nos últimos 5 min = viva
@@ -93,12 +93,14 @@ def visao():
     foto = aovivo.fotografia()          # 14/11: 1 vez só por Visão (eram 3)
     itens_av = foto["itens"]
     st = trabalhos.ultimo()
+    with db.conectar() as con:
+        pedidos_muse = con.execute("SELECT count(*) FROM assistente_pedidos WHERE estado='pendente'").fetchone()[0]
     return {"codex": cartao_codex(ret, cs), "vagas": lancar.vagas(), "agentes": ag, "vivos": len(hierarquia.ativos(ag, itens_av)), "cotas": cs, "alertas": alertas,
             "tokens_hoje": ret.get("tokens_hoje", {}), "tokens_dias": ret.get("tokens_dias", {}),
-            "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12),
+            "tarefas_contagem": contagem, "mensagens": db.msgs(limite=8), "eventos": db.eventos(12), "pedidos_muse": pedidos_muse,
             "agendadas": ret.get("agendadas", []), "coletado_em": ret.get("quando"), "erros": ret.get("erros", []),
             "ao_vivo": foto["resumo"], "economia_dia": custo.economia_dia(), "desperdicio": desperdicio.analisar(ret.get("claude_sessoes", [])) + desperdicio.executores_caros(),
-            "contexto": painel.alertas_contexto(itens_av), "esperando": painel.esperando(itens_av, st), "resumo_dia": painel.resumo_dia(itens_av, cs, status=st), "trabalhos": trabalhos_resumo(st), "arquivador": trabalhos.arquivador(st=st) if st else None, "placar_auto": db.placar_executores(time.time() - 86400 * 7), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "projeto_acompanhado": config.projeto().get("nome"), "gates_falhos": projeto._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
+            "contexto": painel.alertas_contexto(itens_av), "esperando": painel.esperando(itens_av, st), "resumo_dia": painel.resumo_dia(itens_av, cs, status=st), "trabalhos": trabalhos_resumo(st), "arquivador": trabalhos.arquivador(st=st) if st else None, "placar_auto": db.placar_executores(time.time() - 86400 * 7), "fila_espera": len(orcamento.fila(cs)), "melhorias_sugeridas": len(melhorias.lista("sugerida")), "fila_parada": triagem.contagem(), "projeto_acompanhado": config.projeto().get("nome"), "gates_falhos": projeto._cache["dados"].get("gates_falhos", 0), "placar": db.placar(), "versao": __version__, "agora": time.time()}
 
 
 class Erro(Exception):
@@ -361,6 +363,39 @@ class H(BaseHTTPRequestHandler):
             return self._enviar(403, {"erro": "host não permitido"})
         u = urlparse(self.path)
         try:
+            if u.path.startswith("/api/assistente/v1/"):
+                from . import assistente
+                rota = u.path.removeprefix("/api/assistente/v1/")
+                token = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+                chamada = False
+                try:
+                    if metodo == "GET":
+                        params = {k: v[0] for k, v in parse_qs(u.query).items()}
+                    elif metodo == "POST":
+                        if "json" not in (self.headers.get("Content-Type") or ""):
+                            raise assistente.Falha(415, "use JSON")
+                        n = int(self.headers.get("Content-Length") or 0)
+                        if n > 10000:
+                            raise assistente.Falha(413, "corpo grande demais")
+                        params = json.loads(self.rfile.read(n) or b"{}")
+                        if not isinstance(params, dict):
+                            raise assistente.Falha(400, "corpo inválido")
+                    else:
+                        raise assistente.Falha(405, "método não permitido")
+                    chamada = True
+                    resposta, status = assistente.chamar(token, rota, metodo, params)
+                    return self._enviar(status, resposta)
+                except assistente.Falha as e:
+                    if not chamada:
+                        chave = assistente.chave_por_token(token)
+                        assistente.auditar(chave["id"] if chave else None, rota, metodo, e.status)
+                    return self._enviar(e.status, {"erro": e.mensagem})
+                except (ValueError, TypeError):
+                    chave = assistente.chave_por_token(token)
+                    assistente.auditar(chave["id"] if chave else None, rota, metodo, 400)
+                    return self._enviar(400, {"erro": "corpo inválido"})
+                except Exception:
+                    return self._enviar(500, {"erro": "erro interno"})
             if u.path in ("/api/custos.csv", "/api/custos.md") and metodo == "GET":
                 qq = parse_qs(u.query)
                 rel = custos.relatorio((qq.get("periodo") or ["semana"])[0], (qq.get("por") or ["modelo"])[0])
@@ -423,12 +458,14 @@ def _limpar_de_6_em_6h():
 
 def rodar_vigias():
     """Cada vigia isolado: um transcrito apagado no meio da leitura (corrida rara) não pula os outros."""
-    from . import lancar, esquecidos, pos_merge, teto, calibrar_nivel, custo
+    from . import lancar, despacho, ocioso, esquecidos, familia_pos_deploy, pos_merge, teto, calibrar_nivel, custo
     etapas = (("projeto", lambda: time.time() - projeto._cache["quando"] > 120 and projeto.atualizar()),
               ("freio-gate", autopiloto.vigiar_gate),
               ("desperdicio", desperdicio.verificar), ("teto-orquestrador", teto.verificar), ("precos", custo.verificar_frescor), ("orcamento", orcamento.verificar), ("melhorias", melhorias.rodada_diaria),
-              ("limpeza", _limpar_de_6_em_6h), ("esperas-orfas", lancar.limpar_esperas), ("esquecidos", esquecidos.vigiar),
+              ("limpeza", _limpar_de_6_em_6h), ("esperas-orfas", lancar.limpar_esperas), ("despacho", despacho.vigiar), ("ocioso", ocioso.vigiar), ("esquecidos", esquecidos.vigiar),
+              ("familias-pos-deploy", familia_pos_deploy.vigiar),
               ("pos-merge", pos_merge.vigiar),
+              ("triagem", triagem.vigiar),
               ("calibrar-nivel", calibrar_nivel.vigiar),
               ("custo-placar", lambda: time.time() - db._custos_placar["quando"] > 1800 and db.atualizar_custos_placar()))
     for nome, f in etapas:

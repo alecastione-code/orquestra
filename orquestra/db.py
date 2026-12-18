@@ -2,6 +2,7 @@
 import os
 import json
 import re
+import signal
 import sqlite3
 import sys
 import time
@@ -25,7 +26,7 @@ CREATE TABLE IF NOT EXISTS tarefas (
   tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, cota_pts REAL NOT NULL DEFAULT 0,
   ref TEXT DEFAULT '', sessao_mae TEXT DEFAULT '', auto INTEGER NOT NULL DEFAULT 0, custo_brl REAL, tokens_cache INTEGER NOT NULL DEFAULT 0,
   passos INTEGER NOT NULL DEFAULT 0, passos_explorar INTEGER NOT NULL DEFAULT 0, passos_agir INTEGER NOT NULL DEFAULT 0,
-  espera TEXT DEFAULT '', substituida_por INTEGER);
+  espera TEXT DEFAULT '', substituida_por INTEGER, despacho TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS fila_codex (
   tarefa_id INTEGER PRIMARY KEY, peso TEXT NOT NULL, urgente INTEGER NOT NULL DEFAULT 0,
   pasta TEXT NOT NULL, criado REAL NOT NULL,
@@ -47,10 +48,11 @@ CREATE INDEX IF NOT EXISTS ix_cotas ON cotas(agente, lido_em);
 CREATE TABLE IF NOT EXISTS melhorias (
   id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL, problema TEXT NOT NULL, evidencia TEXT DEFAULT '',
   proposta TEXT DEFAULT '', ganho TEXT DEFAULT '', custo TEXT DEFAULT '', executor TEXT DEFAULT '', risco TEXT DEFAULT '',
-  prioridade REAL NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'sugerida' CHECK(estado IN ('sugerida','aplicada','aprovada','recusada','feita')),
-  tarefa_id INTEGER, origem TEXT DEFAULT 'analise', projeto TEXT DEFAULT '', criado REAL NOT NULL, atualizado REAL NOT NULL,
+  prioridade REAL NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'sugerida' CHECK(estado IN ('sugerida','aplicada','aprovada','recusada','feita','desinstalada')),
+  tarefa_id INTEGER, origem TEXT DEFAULT 'analise', aprovada_por TEXT DEFAULT '', projeto TEXT DEFAULT '', criado REAL NOT NULL, atualizado REAL NOT NULL,
   metrica TEXT DEFAULT '', linha_base REAL, linha_base_em REAL, meta REAL, efeito TEXT DEFAULT '', efeito_valor REAL, efeito_em REAL, aplicado_em REAL,
-  evidencia_aplicacao TEXT DEFAULT '', efeito_nota TEXT DEFAULT '');
+  evidencia_aplicacao TEXT DEFAULT '', efeito_nota TEXT DEFAULT '', instalado TEXT DEFAULT '', decisao_dono TEXT DEFAULT '',
+  desinstalar_tarefa_id INTEGER, falha_desde REAL);
 CREATE INDEX IF NOT EXISTS ix_melhorias_chave ON melhorias(chave);
 CREATE TABLE IF NOT EXISTS analise_transcript (
   arquivo TEXT PRIMARY KEY, fonte TEXT NOT NULL, mtime REAL NOT NULL, tam INTEGER NOT NULL, dados TEXT NOT NULL);
@@ -72,10 +74,31 @@ CREATE TABLE IF NOT EXISTS pos_merge (
   revert INTEGER NOT NULL DEFAULT 0, hotfix INTEGER NOT NULL DEFAULT 0, hotfix_forca TEXT DEFAULT '',
   bug INTEGER NOT NULL DEFAULT 0, detalhe TEXT DEFAULT '', janela_fechada INTEGER NOT NULL DEFAULT 0,
   conferido_em REAL NOT NULL, PRIMARY KEY(repo, pr));
+CREATE TABLE IF NOT EXISTS familias_pos_deploy (
+  tarefa_id INTEGER PRIMARY KEY, pr INTEGER NOT NULL, familia TEXT NOT NULL, sha TEXT NOT NULL,
+  mesclado_em REAL NOT NULL, deploy_visto_em REAL, base_n INTEGER, base_amostra TEXT DEFAULT '[]',
+  tentativas INTEGER NOT NULL DEFAULT 0, falhas INTEGER NOT NULL DEFAULT 0,
+  avisou_falha INTEGER NOT NULL DEFAULT 0, estado TEXT NOT NULL DEFAULT 'aguardando_deploy',
+  ultimo_n INTEGER, atualizado REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS decisoes_nivel (
   tarefa_id INTEGER PRIMARY KEY, criado REAL NOT NULL, tipo TEXT NOT NULL, nivel_sugerido INTEGER NOT NULL,
   nivel_usado INTEGER NOT NULL, confianca REAL NOT NULL, sinais TEXT NOT NULL, conflitos TEXT NOT NULL,
   rotulo TEXT, rotulado_em REAL, motivo TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS assistente_chaves (
+  id INTEGER PRIMARY KEY, prefixo TEXT UNIQUE NOT NULL, hash TEXT NOT NULL, nome TEXT NOT NULL,
+  escopos TEXT NOT NULL, expira_em REAL, revogada INTEGER NOT NULL DEFAULT 0, criado REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS assistente_auditoria (
+  id INTEGER PRIMARY KEY, chave_id INTEGER, quando REAL NOT NULL, rota TEXT NOT NULL,
+  metodo TEXT NOT NULL, status INTEGER NOT NULL, pedido_por TEXT DEFAULT '', corpo TEXT DEFAULT '', resultado TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS assistente_pedidos (
+  id INTEGER PRIMARY KEY, chave_id INTEGER NOT NULL, acao TEXT NOT NULL, alvo TEXT NOT NULL,
+  pedido_por TEXT NOT NULL, motivo TEXT NOT NULL, criado REAL NOT NULL, estado TEXT NOT NULL DEFAULT 'pendente');
+CREATE TABLE IF NOT EXISTS assistente_comentarios (
+  id INTEGER PRIMARY KEY, chave_id INTEGER NOT NULL, tipo TEXT NOT NULL, alvo INTEGER NOT NULL,
+  texto TEXT NOT NULL, pedido_por TEXT NOT NULL, criado REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS assistente_retestes (
+  id INTEGER PRIMARY KEY, chave_id INTEGER NOT NULL, tarefa_id INTEGER NOT NULL,
+  pedido_por TEXT NOT NULL, criado REAL NOT NULL, estado TEXT NOT NULL DEFAULT 'pendente');
 """
 
 
@@ -160,24 +183,34 @@ def _migrar(con):
                        ("custo_brl", "REAL"), ("tokens_cache", "INTEGER NOT NULL DEFAULT 0"),
                        ("passos", "INTEGER NOT NULL DEFAULT 0"), ("passos_explorar", "INTEGER NOT NULL DEFAULT 0"),
                        ("passos_agir", "INTEGER NOT NULL DEFAULT 0"),
-                       ("espera", "TEXT DEFAULT ''"), ("substituida_por", "INTEGER")):
+                       ("espera", "TEXT DEFAULT ''"), ("substituida_por", "INTEGER"), ("despacho", "TEXT DEFAULT ''")):
         if nome not in colt:
             con.execute("ALTER TABLE tarefas ADD COLUMN %s %s" % (nome, tipo))
     colm = [r[1] for r in con.execute("PRAGMA table_info(melhorias)")]
     sem_projeto = "projeto" not in colm
     sql_m = con.execute("SELECT sql FROM sqlite_master WHERE name='melhorias'").fetchone()
-    if sql_m and "aplicada" not in sql_m[0]:
+    if sql_m and ("aplicada" not in sql_m[0] or "desinstalada" not in sql_m[0]):
         _reconstruir(con, "melhorias")
     colm = [r[1] for r in con.execute("PRAGMA table_info(melhorias)")]
     for nome, tipo in (("metrica", "TEXT DEFAULT ''"), ("linha_base", "REAL"), ("linha_base_em", "REAL"), ("meta", "REAL"),
                        ("efeito", "TEXT DEFAULT ''"), ("efeito_valor", "REAL"), ("efeito_em", "REAL"), ("aplicado_em", "REAL"),
-                       ("evidencia_aplicacao", "TEXT DEFAULT ''"), ("efeito_nota", "TEXT DEFAULT ''"), ("projeto", "TEXT DEFAULT ''")):
+                       ("evidencia_aplicacao", "TEXT DEFAULT ''"), ("efeito_nota", "TEXT DEFAULT ''"), ("projeto", "TEXT DEFAULT ''"),
+                       ("aprovada_por", "TEXT DEFAULT ''"), ("instalado", "TEXT DEFAULT ''"),
+                       ("decisao_dono", "TEXT DEFAULT ''"), ("desinstalar_tarefa_id", "INTEGER"), ("falha_desde", "REAL")):
         if nome not in colm:
             con.execute("ALTER TABLE melhorias ADD COLUMN %s %s" % (nome, tipo))
     if sem_projeto:
         from . import melhorias
         for m in con.execute("SELECT id, chave, evidencia FROM melhorias WHERE estado IN ('sugerida','aprovada','aplicada')").fetchall():
             con.execute("UPDATE melhorias SET projeto=? WHERE id=?", (melhorias.projeto_da_melhoria(m["chave"], m["evidencia"], con), m["id"]))
+    for m in con.execute("SELECT id,evidencia_aplicacao FROM melhorias WHERE estado IN ('aplicada','feita') AND COALESCE(instalado,'')='' ").fetchall():
+        evidencia = m["evidencia_aplicacao"] or ""
+        eventos = "\n".join(r[0] for r in con.execute("SELECT texto FROM eventos WHERE tipo='melhoria-aplicada' AND texto LIKE ?", ("melhoria #%d %%" % m["id"],)))
+        artefato = re.search(r"artefato:\s*([^;]+)", evidencia) or re.search(r"melhoria #%d [^:]+:\s*([^;]+)" % m["id"], eventos)
+        commits = re.findall(r"\b[0-9a-f]{7,40}\b", evidencia + " " + eventos)
+        con.execute("UPDATE melhorias SET instalado=? WHERE id=?", (json.dumps({"arquivos": [artefato.group(1).strip()] if artefato else [],
+            "commits": commits, "vigias": [], "agendamentos": [], "config": [], "processos": [],
+            "rastro": "parcial" if artefato or commits else "desconhecido"}, ensure_ascii=False), m["id"]))
     """Bancos antigos: amplia o CHECK de estado (reconstrói a tabela) e acrescenta colunas novas."""
     sql = con.execute("SELECT sql FROM sqlite_master WHERE name='tarefas'").fetchone()[0]
     if "aguardando" not in sql:
@@ -397,11 +430,14 @@ def _entrega(t):
     return "quebrou" if t["gate_falhou"] else "voltou" if t["voltas"] else "primeira"
 
 
-def tarefa_revisada(tid, por="orquestrador"):
+def tarefa_revisada(tid, por="orquestrador", forcar=False):
     t = tarefa(tid)
     if t["estado"] != "aguardando":
         raise ValueError("tarefa %s não está aguardando revisão (estado: %s)" % (tid, t["estado"]))
     with conectar() as con:
+        pendente = con.execute("SELECT 1 FROM lancamentos WHERE tarefa_id=? AND finalizado_em IS NULL", (tid,)).fetchone()
+        if pendente and not forcar:
+            raise ValueError("#%s ainda finalizando: prova/commit do Orquestra não rodou; espere `orq esperar --feita %s`" % (tid, tid))
         con.execute("UPDATE tarefas SET estado='feita', entrega=?, atualizado=? WHERE id=?", (_entrega(t), agora(), int(tid)))
         evento(con, "tarefa", "#%s revisada por %s → feita (%s)" % (tid, por, _entrega(t)))
 
@@ -541,15 +577,24 @@ def tarefa_bloqueada(tid, motivo, agente=None, espera=""):
 def tarefa_cancelar(ids, motivo):
     if not motivo.strip():
         raise ValueError("motivo obrigatório")
+    pids = []
     with conectar() as con:
         for tid in ids:
-            r = con.execute("SELECT estado FROM tarefas WHERE id=?", (int(tid),)).fetchone()
-            if not r or r[0] not in ("nova", "bloqueada"):
-                raise ValueError("tarefa %s não está nova" % tid)
+            r = con.execute("SELECT estado, pid FROM tarefas WHERE id=?", (int(tid),)).fetchone()
+            if not r or r["estado"] not in ("nova", "bloqueada", "pega"):
+                raise ValueError("tarefa %s não pode ser cancelada (estado: %s)" % (tid, r["estado"] if r else "inexistente"))
+            if r["estado"] == "pega" and r["pid"]:
+                pids.append(r["pid"])
         for tid in ids:
             con.execute("UPDATE tarefas SET estado='cancelada', resultado=?, atualizado=? WHERE id=?", (motivo, agora(), int(tid)))
             con.execute("DELETE FROM fila_codex WHERE tarefa_id=?", (int(tid),))
             evento(con, "tarefa", "#%d cancelada: %s" % (tid, motivo))
+    for pid in pids:
+        try:
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
 
 
 def tarefa_substituir(antiga, nova):
@@ -558,7 +603,7 @@ def tarefa_substituir(antiga, nova):
     if t["estado"] not in ("nova", "bloqueada"):
         raise ValueError("--substitui: tarefa %s está %s (só nova ou bloqueada)" % (antiga, t["estado"]))
     with conectar() as con:
-        con.execute("UPDATE tarefas SET substituida_por=? WHERE id=?", (int(nova), int(antiga)))
+        con.execute("UPDATE tarefas SET substituida_por=?, etapa=? WHERE id=?", (int(nova), "segue #%d (fecha quando ela terminar)" % int(nova), int(antiga)))
         evento(con, "tarefa", "#%d passa a seguir #%d" % (int(antiga), int(nova)))
 
 
@@ -732,6 +777,15 @@ def _leituras_do_ciclo(con, ag, u):
     return out
 
 
+def _idade_real_s():
+    """Idade máxima (s) para uma leitura real do Claude valer como está (config executor.json: claude_idade_real_min, padrão 30)."""
+    try:
+        from . import custo
+        return float(custo.carregar_config("executor.json", {}).get("claude_idade_real_min", 30)) * 60
+    except Exception:
+        return 1800.0
+
+
 def cotas(agora_=None):
     """Última leitura de cada IA/janela: confirmado × estimado, disponível, renova, ritmo atual × permitido, previsão de estouro."""
     t = agora_ or agora()
@@ -745,10 +799,14 @@ def cotas(agora_=None):
             curta = jh <= 24
             d["confirmado"] = d["confirmado_em"] or d["lido_em"]
             d["confirmado_pct"] = d["usado_pct"]
+            d["bloqueado"] = str(d.get("fonte") or "").endswith(":bloqueado")      # Codex ao vivo: ordinaryUsageAllowed=false ou limite atingido
             d["origem"], d["resetou"], d["fator"] = "confirmado", False, None
             ritmo_est = None
             est = None
-            if ag.startswith("claude-"):                 # janelas do plano Claude: estimativa calibrada pelos transcripts
+            real_fresco = ag.startswith("claude-") and (t - d["confirmado"]) <= _idade_real_s()
+            if real_fresco:                              # leitura real recente: usada como está, sem estimativa por cima
+                d["origem"] = "real"
+            elif ag.startswith("claude-"):               # leitura real velha: estimativa calibrada pelos transcripts
                 try:
                     from . import estimativa
                     est = estimativa.estimar(ag, _leituras_do_ciclo(con, ag, u), d["renova_em"], jh, t)
@@ -790,8 +848,12 @@ def cotas(agora_=None):
                     dias_restantes = horas / 24.0
                     dias_decorridos = max(jh / 24.0 - dias_restantes, 0.0)
                     # piso de 1 dia: logo após renovar, 1% em 30 min virava ~50 pts/dia e previsão > 300% (14/12)
-                    media_ciclo = d["usado_pct"] / max(dias_decorridos, 1.0)
-                    d["previsao_fim_pct"] = round(d["usado_pct"] + max(media_ciclo, at * min(1.0, 2.0 / dias_restantes)) * dias_restantes)
+                    if dias_decorridos < 2.0:
+                        # início do ciclo (< 2 dias): 1 dia de pico (ex.: urgente #867, 15/12) não projeta a semana; média em 2 dias
+                        taxa = max(d["usado_pct"] / 2.0, at * min(1.0, 2.0 / dias_restantes))
+                    else:
+                        taxa = max(d["usado_pct"] / dias_decorridos, at * min(1.0, 2.0 / dias_restantes))
+                    d["previsao_fim_pct"] = round(d["usado_pct"] + taxa * dias_restantes)
             else:
                 d["ritmo_permitido"] = d["previsao_fim_pct"] = None
             d["estoura"] = bool(d["previsao_fim_pct"] is not None and d["previsao_fim_pct"] > 100 and d["restante"] < 50)

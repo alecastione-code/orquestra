@@ -1,6 +1,7 @@
 import io
 import os
 import sqlite3
+import subprocess
 import time
 from unittest import mock
 
@@ -27,13 +28,29 @@ class TestBloqueadaEspera(Base):
         db.tarefa_bloqueada(tid, "motivo velho", "ag", espera)
         return tid
 
-    def test_cancelar_aceita_nova_e_bloqueada_e_recusa_pega(self):
+    def test_cancelar_aceita_nova_bloqueada_e_pega(self):
         n, b, p = db.tarefa_nova("n"), self.bloqueada(), db.tarefa_nova("p")
         db.tarefa_pegar(p, "ag", forcar=True)
         db.tarefa_cancelar([n, b], "obsoleta")
         self.assertEqual([db.tarefa(i)["estado"] for i in (n, b)], ["cancelada", "cancelada"])
-        with self.assertRaisesRegex(ValueError, "não está nova"):
-            db.tarefa_cancelar([p], "x")
+        db.tarefa_cancelar([p], "x")
+        self.assertEqual(db.tarefa(p)["estado"], "cancelada")
+
+    def test_cancelar_pega_termina_grupo_e_finalizador_nao_commita(self):
+        proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        tid = db.tarefa_nova("rodando")
+        db.tarefa_pegar(tid, "teste", forcar=True)
+        db.tarefa_vincular(tid, pid=proc.pid)
+        with db.conectar() as con:
+            con.execute("INSERT INTO lancamentos(tarefa_id,criado,sandbox,head_inicial) VALUES (?,?,?,?)",
+                        (tid, time.time(), "workspace-write", "head"))
+        db.tarefa_cancelar([tid], "interrompida")
+        self.assertIsNotNone(proc.wait(timeout=5))
+        with mock.patch.object(lancar.commit, "finalizar") as commit:
+            lancar.finalizar(tid, 0)
+        commit.assert_not_called()
+        self.assertEqual((db.tarefa(tid)["estado"], db.tarefa(tid)["resultado"]), ("cancelada", "interrompida"))
 
     def test_bloqueada_sem_espera_continua_igual_e_cli_aceita_espera(self):
         a = self.bloqueada()

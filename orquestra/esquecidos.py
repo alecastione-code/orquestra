@@ -48,30 +48,53 @@ def liga_ao_pr(n, titulo, ref=""):
     return bool(ref and re.search(r"\bPR\s*#?%s(?!\d)|(?<![\w/])pr:%s(?!\d)" % (n, n), ref, re.I))
 
 
+def _depois_do_merge(t, pr):
+    try:
+        m = datetime.fromisoformat((pr.get("mergedAt") or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return False
+    return bool(t.get("criado")) and t["criado"] > m
+
+
 def tarefas_de_pr_mesclado(mesclados):
     """[(tarefa, pr)] das tarefas nova/pega/aguardando ligadas a algum PR mesclado (pega com Codex vivo fica de fora)."""
     from .lancar import _pid_ativo
     with db.conectar() as con:
-        ts = [dict(r) for r in con.execute("SELECT id,titulo,ref,estado,pid FROM tarefas WHERE estado IN ('nova','pega','aguardando')")]
+        ts = [dict(r) for r in con.execute("SELECT id,titulo,brief,resultado,ref,estado,pid,criado FROM tarefas WHERE estado IN ('nova','pega','aguardando') "
+                                           "AND id NOT IN (SELECT tarefa_id FROM fila_codex WHERE estado IN ('esperando','iniciando'))")]
     out = []
     for t in ts:
         if t["estado"] == "pega" and t["pid"] and _pid_ativo(t["pid"]):
             continue
-        for pr in mesclados:
-            if liga_ao_pr(pr["number"], t["titulo"], t["ref"] or ""):
+        for pr in sorted(mesclados, key=lambda p: p.get("mergedAt") or "", reverse=True):
+            if _depois_do_merge(t, pr):      # reconserto criado depois do merge cita o PR velho, mas não foi feito por ele
+                continue
+            ligado = liga_ao_pr(pr["number"], t["titulo"], t["ref"] or "")
+            if not ligado and re.search(r"ca[cç]a.bugs|consert|reconsert", t["titulo"], re.I):
+                texto = (t["brief"] or "") + " " + (t["resultado"] or "")
+                ligado = liga_ao_pr(pr["number"], "", texto) or bool(re.search(r"/pull/%d(?!\d)" % pr["number"], texto))
+            if ligado:
                 out.append((t, pr))
                 break
     return out
 
 
 def fechar_tarefas_de_prs_mesclados():
+    from . import familia_pos_deploy
     achados = tarefas_de_pr_mesclado(_gh_prs("merged", "number,mergedAt,mergeCommit"))
     for t, pr in achados:
         sha = ((pr.get("mergeCommit") or {}).get("oid") or "")[:7]
         marca = "fechada auto: PR #%d MERGED %s" % (pr["number"], sha)
         with db.conectar() as con:
-            r = con.execute("SELECT resultado,estado FROM tarefas WHERE id=?", (t["id"],)).fetchone()
+            r = con.execute("SELECT * FROM tarefas WHERE id=?", (t["id"],)).fetchone()
             if r["estado"] not in ("nova", "pega", "aguardando"):
+                continue
+            chave = familia_pos_deploy.familia(dict(r))
+            if chave:
+                if familia_pos_deploy.registrar(con, dict(r), pr, chave):
+                    etapa = "conferir família %s no ar após deploy (PR #%d, sha %s)" % (chave, pr["number"], sha)
+                    con.execute("UPDATE tarefas SET estado='aguardando',etapa=?,atualizado=?,concluido=NULL WHERE id=?", (etapa, db.agora(), t["id"]))
+                    db.evento(con, "tarefa", "#%d %s" % (t["id"], etapa))
                 continue
             novo = ((r["resultado"] or "").rstrip() + "\n" + marca).strip()
             agora = db.agora()

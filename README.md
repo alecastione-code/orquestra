@@ -4,7 +4,7 @@
 
 Orquestrador universal para trabalhar com agentes de IA em qualquer projeto: **o Claude orquestra** (decide, escreve o brief, revisa, integra) e **o Codex executa** (programa, testa, levanta dados). O Orquestra é o quadro comum dos dois: tarefas, quem pegou cada uma, mensagens entre agentes, cotas e custos, mais um painel local. Só stdlib, sem internet obrigatória.
 
-- **Quadro `orq`** (linha de comando): tarefas, pulsos, cotas, `orq lancar codex --brief … --dir …`, `orq esperar`, `orq status`.
+- **Quadro `orq`** (linha de comando): tarefas, pulsos, cotas, `orq lancar codex --brief … --dir …`, `orq tarefa pronta N --dir D --peso leve|pesado` (despacho automático de tarefa nova com brief e executor Codex), `orq executor`, `orq vagas`, `orq esperar`, `orq status`.
 - **Painel** em http://127.0.0.1:4747: visão geral, ao vivo, tarefas, conversa, custos, métricas, melhorias e a aba do projeto acompanhado.
 - **Projeto acompanhado** (opcional): PRs abertos e gates, últimos deploys e fila de merges de um repositório GitHub, lidos por `gh` em modo leitura.
 

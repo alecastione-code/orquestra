@@ -13,7 +13,7 @@ CLONE="${ORQUESTRA_PUBLICAR_DIR:-$HOME/Library/Caches/orquestra-publicar}"
 ORIGEM="$(git remote get-url origin)"
 
 # LISTA PERMITIDA (regex sobre o caminho relativo). Só arquivos versionados entram.
-PERMITIDOS='^(orquestra/.*\.py|web/[^/]+|tests/.*\.(py|html)|bin/orq|app/Orquestra\.swift|scripts/(instalar|hook-pulso|publicar-github)\.sh|config/[a-z]+\.exemplo\.json|config/(energia|espera|pesos|precos|vagas)\.json|logo/.*|docs/(HOOKS|LANCAR)\.md|README\.md|LICENSE|NOTICE|\.gitignore|\.github/workflows/[a-z0-9-]+\.yml)$'
+PERMITIDOS='^(orquestra/.*\.py|web/[^/]+|tests/.*\.(py|html)|bin/orq|app/Orquestra\.swift|scripts/(instalar|hook-pulso|publicar-github)\.sh|config/[a-z]+\.exemplo\.json|config/(energia|espera|pesos|precos|vagas|melhorias_ignorar)\.json|logo/.*|docs/(HOOKS|LANCAR)\.md|README\.md|LICENSE|NOTICE|\.gitignore|\.github/workflows/[a-z0-9-]+\.yml)$'
 # Nunca, em hipótese alguma (dados e config local).
 PROIBIDOS='auditoria[-_]20261122|(^|/)(projetos\.json|planos\.json|PASSAGEM[^/]*|diario[^/]*|briefs[^/]*|RESULTADO[^/]*|.*\.db|\.env|auth\.json)$'
 # Dados do dono/projeto no conteúdo (LICENSE, NOTICE e README podem citar o autor).

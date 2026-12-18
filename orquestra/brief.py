@@ -24,6 +24,8 @@ def novo(titulo, nivel=2, projeto="", mecanico=False, tipo=""):
 [PREENCHER: entradas reais (ids, telas, comandos) e o resultado esperado de cada; procure os vizinhos do caso que disparou o pedido]
 ## Não pode quebrar
 [PREENCHER: ≥ 3 contraexemplos — comportamentos parecidos que devem continuar iguais]
+## Retornos anteriores da revisão
+[PREENCHER: consulte `orq retrabalho --dias 7 --json`; cite motivos de retornos do mesmo tipo que este brief deve prevenir, ou registre "nenhum retorno relevante"]
 ## Regras do dono que valem aqui
 [PREENCHER: copie o texto das regras (memória/PASSAGEM), não cite de memória]
 """ if incluir_casos else ""
@@ -41,10 +43,12 @@ Nível {nivel} · projeto: {projeto or '[PREENCHER]'} · criado em {datetime.now
 
 ## Arquivos e área
 [PREENCHER: pastas/arquivos que pode mexer e os que NÃO pode; branch/worktree próprio]
+No início da sessão, rode `orq sessao` para ver data, hora e paradas do zelador (`--marcar` grava a rodada do dia).
 {secoes_codigo}{secoes_decisao}
 
 ## Regras invioláveis
 - Produção só leitura; nunca imprimir tokens, senhas ou dados de comprador. Em lançamento pelo `orq`, não faça git add/commit/push/merge/rebase nem crie PR; o Orquestra cuida disso após conferir o diff. {rev}
+- Para encerrar processos em segundo plano da sessão, use `orq encerrar-fundo self` (ou `orq encerrar-fundo <session_id>`), sem repetir o caminho do executável.
 - Nunca dois executores escrevendo os mesmos arquivos.
 - [PREENCHER: regras específicas do projeto]
 
@@ -57,7 +61,7 @@ Nível {nivel} · projeto: {projeto or '[PREENCHER]'} · criado em {datetime.now
 
 ## Onde escrever o resultado
 - Resultado em 3 linhas: `orq tarefa feita <id> --resultado "…"` (nível 1–2 vai para revisão).
-- Se travar ou faltar cota: `orq tarefa bloqueada <id> --motivo "…"`, nunca abandonar calado.
+- Teste vermelho, diff incompleto ou erro seu NÃO é bloqueio: continue iterando até o critério de pronto. `orq tarefa bloqueada <id> --tipo acesso|dono|dependencia|cota|externo --motivo "…"` só quando algo fora do seu alcance impede seguir; nunca abandonar calado. A 1ª linha `BLOQUEADO:` do RESULTADO também exige `[tipo]` externo (`BLOQUEADO: [dono] …`); sem ele a Orquestra relança com "continue".
 - Etapas longas: `orq tarefa etapa <id> "…"` e `orq pulso`.
 """
 

@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime
 
@@ -68,6 +69,19 @@ def montar():
     p = argparse.ArgumentParser(prog="orq", description="Quadro comum de orquestração (Claude + Codex).")
     s = p.add_subparsers(dest="cmd", required=True)
 
+    ch = s.add_parser("chave").add_subparsers(dest="sub", required=True)
+    ch_n = ch.add_parser("criar"); ch_n.add_argument("--nome", required=True); ch_n.add_argument("--escopos", default=None); ch_n.add_argument("--expira")
+    ch.add_parser("listar")
+    ch_r = ch.add_parser("revogar"); ch_r.add_argument("id", type=int)
+    ch_a = ch.add_parser("auditoria"); ch_a.add_argument("id", type=int, nargs="?")
+    s.add_parser("mcp")
+    s.add_parser("pendentes")
+    mu = s.add_parser("muse").add_subparsers(dest="sub", required=True)
+    mu_a = mu.add_parser("aprovar"); mu_a.add_argument("id", type=int)
+
+    ef = s.add_parser("encerrar-fundo", help="encaminha para o encerrar-fundo instalado")
+    ef.add_argument("args", nargs=argparse.REMAINDER)
+
     t = s.add_parser("tarefa").add_subparsers(dest="sub", required=True)
     n = t.add_parser("nova"); n.add_argument("titulo"); n.add_argument("--nivel", type=int, default=2)
     n.add_argument("--projeto", default=""); n.add_argument("--brief", default=""); n.add_argument("--executor", default="")
@@ -75,11 +89,11 @@ def montar():
     g = t.add_parser("pegar"); g.add_argument("id", type=int); g.add_argument("--agente", default=None); g.add_argument("--forcar", action="store_true")
     f = t.add_parser("feita"); f.add_argument("id", type=int); f.add_argument("--resultado", default=""); f.add_argument("--agente")
     f.add_argument("--tokens-in", type=int, default=0); f.add_argument("--tokens-out", type=int, default=0); f.add_argument("--modelo")
-    rv = t.add_parser("revisada"); rv.add_argument("id", type=int); rv.add_argument("--por", default="orquestrador")
+    rv = t.add_parser("revisada"); rv.add_argument("id", type=int); rv.add_argument("--por", default="orquestrador"); rv.add_argument("--forcar", action="store_true")
     vo = t.add_parser("voltou"); vo.add_argument("id", type=int); vo.add_argument("--motivo", required=True)
     vp = t.add_parser("voltou-pr"); vp.add_argument("pr", type=int); vp.add_argument("--motivo", required=True); vp.add_argument("--origem", required=True, choices=["bloquear", "ajuste"])
     gt = t.add_parser("gate"); gt.add_argument("id", type=int); gt.add_argument("--falhou", action="store_true")
-    b = t.add_parser("bloqueada"); b.add_argument("id", type=int); b.add_argument("--motivo", required=True); b.add_argument("--agente")
+    b = t.add_parser("bloqueada"); b.add_argument("id", type=int); b.add_argument("--motivo", required=True); b.add_argument("--agente"); b.add_argument("--tipo", choices=TIPOS_BLOQUEIO)
     b.add_argument("--espera", default="", help="o que destrava: dono, data:AAAA-MM-DD ou tarefa:M (sem isto, indefinida)")
     e = t.add_parser("etapa"); e.add_argument("id", type=int); e.add_argument("texto")
     pz = t.add_parser("pausar"); pz.add_argument("id", type=int); pz.add_argument("--motivo", required=True)
@@ -87,6 +101,12 @@ def montar():
     cf = t.add_parser("cancelar-fila"); cf.add_argument("id", type=int)
     tc = t.add_parser("cancelar"); tc.add_argument("ids", nargs="+", type=int); tc.add_argument("--motivo", required=True)
     l = t.add_parser("lista"); l.add_argument("--estado", choices=db.ESTADOS); l.add_argument("--projeto"); l.add_argument("--json", action="store_true")
+    tp = t.add_parser("pronta"); tp.add_argument("id", type=int); tp.add_argument("--dir", required=True)
+    tp.add_argument("--peso", required=True, choices=["leve", "pesado"]); tp.add_argument("--modelo", default="gpt-6-sol")
+    tp.add_argument("--projeto", default=""); tp.add_argument("--brief", help="arquivo com o brief atualizado (troca o texto da tarefa)")
+    pm = tp.add_mutually_exclusive_group()
+    pm.add_argument("--pr", type=int); pm.add_argument("--pr-novo", action="store_true")
+    tp.add_argument("--branch"); tp.add_argument("--resultado"); tp.add_argument("--urgente", action="store_true")
 
     m = s.add_parser("msg"); m.add_argument("para"); m.add_argument("texto"); m.add_argument("--de", default=None)
     ms = s.add_parser("msgs"); ms.add_argument("--agente", default=None); ms.add_argument("--todas", action="store_true")
@@ -107,7 +127,8 @@ def montar():
     pr = s.add_parser("processo"); pr.add_argument("acao", choices=["pausar", "retomar", "encerrar"]); pr.add_argument("pid"); pr.add_argument("--sim", action="store_true")
     lt = s.add_parser("linha-do-tempo"); lt.add_argument("--dia", default=None); lt.add_argument("--md", action="store_true"); lt.add_argument("--json", action="store_true")
     es = s.add_parser("esperar"); es.add_argument("--falha", action="store_true"); es.add_argument("--merge", action="store_true")
-    es.add_argument("--feita", type=int, default=None); es.add_argument("--travada", action="store_true"); es.add_argument("--timeout", default="55m")
+    es.add_argument("--feita", action="append"); es.add_argument("--pr", type=int, action="append"); es.add_argument("--arquivo", action="append"); es.add_argument("--padrao", action="append")
+    es.add_argument("--travada", action="store_true"); es.add_argument("--timeout", default="55m")
     lc = s.add_parser("lancar"); lc.add_argument("executor", choices=["codex"]); lc.add_argument("--brief", required=True)
     lc.add_argument("--modelo", default="gpt-6-sol"); lc.add_argument("--dir", required=True); lc.add_argument("--titulo"); lc.add_argument("--projeto", default="")
     lc.add_argument("--forcar", action="store_true")
@@ -126,9 +147,13 @@ def montar():
     bn = bf.add_parser("novo"); bn.add_argument("--titulo", required=True); bn.add_argument("--nivel", type=int, default=2); bn.add_argument("--projeto", default=""); bn.add_argument("--saida"); bn.add_argument("--mecanico", action="store_true"); bn.add_argument("--tipo", default="")
     bv = bf.add_parser("validar"); bv.add_argument("arquivo")
     dr = s.add_parser("diario"); dr.add_argument("linha"); dr.add_argument("--arquivo")
-    ml = s.add_parser("melhorias").add_subparsers(dest="sub", required=True)
+    tr = s.add_parser("triar", help="fecha o que tem prova (PR mesclado etc.) e lista o resto para o dono"); tr.add_argument("--simular", action="store_true"); tr.add_argument("--sem-avisar", action="store_true")
+    ml_cmd = s.add_parser("melhorias")
+    ml_cmd.set_defaults(estado=None, json=False)
+    ml = ml_cmd.add_subparsers(dest="sub")
     ma = ml.add_parser("analisar"); mg = ma.add_mutually_exclusive_group(); mg.add_argument("--dia", action="store_true"); mg.add_argument("--semana", action="store_true"); ma.add_argument("--simular", action="store_true")
     mmed = ml.add_parser("medir", help="mede o efeito dos cartões aplicados/feitos há N dias"); mmed.add_argument("--dias", type=int, default=2); mmed.add_argument("--forcar", action="store_true"); mmed.add_argument("--json", action="store_true")
+    msen = ml.add_parser("sentinela", help="confere recorrência e suspeitas por lote"); msen.add_argument("--simular", action="store_true")
     ml.add_parser("sincronizar", help="alinha o estado das aprovadas ao da tarefa (feita, cancelada, sumida)")
     ml.add_parser("relancar", help="tenta de novo lançar as aprovadas de risco baixo paradas (máx. 3)")
     mlst = ml.add_parser("lista"); mlst.add_argument("--estado", choices=["sugerida", "aplicada", "aprovada", "recusada", "feita"]); mlst.add_argument("--json", action="store_true")
@@ -146,6 +171,7 @@ def montar():
     mn.add_argument("--ganho", default=""); mn.add_argument("--custo", default=""); mn.add_argument("--executor", default="Sonnet"); mn.add_argument("--risco", default="baixo")
     pc = s.add_parser("pendentes-conferir", help="confere a seção Pendente da PASSAGEM com PRs e tarefas"); pc.add_argument("arquivo"); pc.add_argument("--aplicar", action="store_true")
     s.add_parser("pr-parados", help="PRs abertos parados (só leitura)"); s.add_parser("prs-mesclados-abertos", help="tarefas abertas ligadas a PR mesclado (só leitura)")
+    fp = s.add_parser("familias-pos-deploy", help="famílias esperando conferência no ar"); fp.add_argument("--json", action="store_true")
     s.add_parser("fila"); dz = s.add_parser("desperdicio"); dz.add_argument("--json", action="store_true")
     ap = s.add_parser("autopiloto"); ap.add_argument("acao", nargs="?", choices=["destravar"])
     pc = s.add_parser("placar"); pc.add_argument("--json", action="store_true")
@@ -174,6 +200,7 @@ def montar():
     ctg.add_argument("--dia", action="store_true"); ctg.add_argument("--semana", action="store_true"); ctg.add_argument("--mes", action="store_true")
     ct.add_argument("--json", action="store_true"); ct.add_argument("--por", choices=["classe", "tarefa"], default="classe")
     s.add_parser("teto").add_argument("--json", action="store_true")
+    se_ = s.add_parser("sessao", help="data, hora e paradas do zelador para iniciar uma sessão"); se_.add_argument("--marcar", action="store_true", help="grava a data de hoje como rodada diária do zelador")
     s.add_parser("rendimento").add_argument("--json", action="store_true")
     mt = s.add_parser("metricas"); mt.add_argument("--json", action="store_true")
     sk = s.add_parser("skill"); sk.add_argument("acao", choices=["ativar", "desativar"]); sk.add_argument("nome")
@@ -184,13 +211,76 @@ def montar():
     return p
 
 
+TIPOS_BLOQUEIO = ("acesso", "dono", "dependencia", "cota", "externo", "incompleto")
+
+
 def main(argv=None, out=None):
     out = out or sys.stdout
     P = lambda *a, **k: print(*a, file=out, **k)
     a = montar().parse_args(argv)
     try:
-        if a.cmd == "tarefa":
-            if a.sub == "cancelar":
+        if a.cmd == "encerrar-fundo":
+            return subprocess.run(["encerrar-fundo", *a.args]).returncode
+        elif a.cmd == "mcp":
+            from . import mcp_servidor
+            mcp_servidor.main()
+        elif a.cmd == "chave":
+            from . import assistente
+            if a.sub == "criar":
+                escopos = None if a.escopos is None else [x.strip() for x in a.escopos.split(",")]
+                P(assistente.criar_chave(a.nome, escopos, a.expira))
+            elif a.sub == "listar":
+                with db.conectar() as con:
+                    for x in con.execute("SELECT id,prefixo,nome,escopos,expira_em,revogada,criado FROM assistente_chaves ORDER BY id"):
+                        P(json.dumps(dict(x), ensure_ascii=False))
+            elif a.sub == "revogar":
+                with db.conectar() as con:
+                    cur = con.execute("UPDATE assistente_chaves SET revogada=1 WHERE id=?", (a.id,))
+                P("chave revogada" if cur.rowcount else "chave inexistente")
+            else:
+                with db.conectar() as con:
+                    q = "SELECT id,chave_id,quando,rota,metodo,status,pedido_por,corpo,resultado FROM assistente_auditoria"
+                    rows = con.execute(q + (" WHERE chave_id=?" if a.id else "") + " ORDER BY id DESC LIMIT 100", (a.id,) if a.id else ())
+                    for x in rows:
+                        P(json.dumps(dict(x), ensure_ascii=False))
+        elif a.cmd == "pendentes":
+            with db.conectar() as con:
+                for x in con.execute("SELECT id,acao,alvo,pedido_por,criado FROM assistente_pedidos WHERE estado='pendente' ORDER BY id"):
+                    P(json.dumps(dict(x), ensure_ascii=False))
+                for x in con.execute("SELECT id,tarefa_id,pedido_por,criado FROM assistente_retestes WHERE estado='pendente' ORDER BY id"):
+                    P(json.dumps(dict(x), ensure_ascii=False))
+        elif a.cmd == "muse":
+            with db.conectar() as con:
+                x = con.execute("SELECT * FROM assistente_pedidos WHERE id=? AND estado='pendente'", (a.id,)).fetchone()
+            if not x:
+                raise ValueError("pedido pendente inexistente")
+            if x["acao"] == "pausar":
+                db.tarefa_pausar(int(x["alvo"]), x["motivo"])
+            elif x["acao"] == "cancelar":
+                db.tarefa_cancelar([int(x["alvo"])], x["motivo"])
+            elif x["acao"] == "aprovar_melhoria":
+                from . import melhorias
+                m = melhorias._get(int(x["alvo"]))
+                if m["estado"] != "sugerida":
+                    raise ValueError("melhoria já decidida")
+                tid = db.tarefa_nova("Melhoria #%d: %s" % (m["id"], m["problema"][:90]), melhorias._nivel_lancamento(m),
+                                    m["projeto"] or "orquestra", m["executor"], melhorias._brief_melhoria(m), "melhoria")
+                db.tarefa_bloqueada(tid, "aguarda decisão de lançamento do dono", espera="dono")
+                with db.conectar() as con:
+                    con.execute("UPDATE melhorias SET estado='aprovada', aprovada_por='dono', tarefa_id=?, atualizado=? WHERE id=?",
+                                (tid, db.agora(), m["id"]))
+            else:
+                raise ValueError("ação requer execução manual do dono: %s" % x["acao"])
+            with db.conectar() as con:
+                con.execute("UPDATE assistente_pedidos SET estado='aprovado' WHERE id=?", (a.id,))
+            P("pedido %d aprovado" % a.id)
+        elif a.cmd == "tarefa":
+            if a.sub == "pronta":
+                from . import despacho
+                despacho.preparar(a.id, a.dir, a.peso, a.modelo, a.projeto, a.pr, a.pr_novo, a.branch, a.resultado, a.urgente,
+                                  brief=open(a.brief, encoding="utf-8").read() if a.brief else None)
+                P("tarefa %d pronta para Codex" % a.id)
+            elif a.sub == "cancelar":
                 db.tarefa_cancelar(a.ids, a.motivo); P("%d tarefa(s) cancelada(s)" % len(a.ids))
             elif a.sub == "cancelar-fila":
                 from . import lancar
@@ -215,7 +305,7 @@ def main(argv=None, out=None):
                 from . import custo
                 P(custo.resumo(db.tarefa(a.id))["texto"])
             elif a.sub == "revisada":
-                db.tarefa_revisada(a.id, a.por); P("tarefa %d revisada → feita" % a.id)
+                db.tarefa_revisada(a.id, a.por, a.forcar); P("tarefa %d revisada → feita" % a.id)
             elif a.sub == "voltou":
                 db.tarefa_voltou(a.id, a.motivo); P("tarefa %d voltou ao executor" % a.id)
             elif a.sub == "voltou-pr":
@@ -224,7 +314,14 @@ def main(argv=None, out=None):
             elif a.sub == "gate":
                 db.tarefa_gate(a.id, a.falhou); P("gate da tarefa %d: %s" % (a.id, "FALHOU" if a.falhou else "passou"))
             elif a.sub == "bloqueada":
-                db.tarefa_bloqueada(a.id, a.motivo, a.agente, a.espera); P("tarefa %d bloqueada" % a.id)
+                ag = a.agente or os.environ.get("ORQ_AGENTE", "")
+                executor = ag.startswith("codex-") or bool(os.environ.get("ORQ_TAREFA"))
+                if executor and a.tipo in (None, "incompleto"):
+                    print("trabalho incompleto não é bloqueio: continue iterando até o critério de pronto; "
+                          "bloqueie só por motivo externo (--tipo acesso|dono|dependencia|cota|externo)", file=sys.stderr)
+                    return 3
+                motivo = "[%s] %s" % (a.tipo, a.motivo) if a.tipo else a.motivo
+                db.tarefa_bloqueada(a.id, motivo, a.agente, a.espera); P("tarefa %d bloqueada" % a.id)
             else:
                 ts = db.tarefas(a.estado, a.projeto)
                 if a.json:
@@ -258,8 +355,11 @@ def main(argv=None, out=None):
                     cotas_mod.nome(c["agente"]), c["usado_pct"], c["disponivel_pct"], _quando(c["renova_em"]), c["horas_ate_renovar"],
                     c["texto_ritmo"],
                     "  ⚠ VAI ESTOURAR" if c["estoura"] else "",
-                    "  [%sconfirmado %s%% há %s%s]" % ("estimado; " if c["origem"] == "estimado" else "zerou na renovação; " if c["resetou"] else "", c["confirmado_pct"],
-                                                  cotas_mod.idade_texto(c["idade_leitura_s"]), ", leitura velha" if c["leitura_velha"] else "")))
+                    "  [%s%s %s%% há %s%s]" % ("estimado; " if c["origem"] == "estimado" else "zerou na renovação; " if c["resetou"] else "", "real" if c["origem"] in ("estimado", "real") else "confirmado", c["confirmado_pct"],
+                                                  cotas_mod.idade_texto(c["idade_leitura_s"]), ", leitura velha" if c["leitura_velha"] else "")
+                    + ("  [%s, lida há %s%s; previsão só informa]" % ("ao vivo" if "ao-vivo" in str(c.get("fonte")) else "fonte rollout",
+                                                               cotas_mod.idade_texto(c["idade_leitura_s"]), ", BLOQUEADO" if c.get("bloqueado") else "")
+                       if c["agente"] == "codex" else "")))
         elif a.cmd == "executor":
             from . import executor
             d, _ = executor.decidir(a.fila)
@@ -292,7 +392,11 @@ def main(argv=None, out=None):
             P(json.dumps(timeline.dia(a.dia), ensure_ascii=False, indent=1) if a.json else timeline.markdown(a.dia))
         elif a.cmd == "esperar":
             from . import esperar
-            cod, linha = esperar.esperar(a.falha, a.merge, a.feita, a.travada, esperar.parse_timeout(a.timeout))
+            if len(a.arquivo or []) != len(a.padrao or []):
+                P("ERRO: --arquivo e --padrao devem formar pares")
+                return 1
+            cod, linha = esperar.esperar(a.falha, a.merge, a.feita, a.travada, esperar.parse_timeout(a.timeout),
+                                        prs=a.pr, arquivos=list(zip(a.arquivo or [], a.padrao or [])))
             P(linha)
             return cod
         elif a.cmd == "lancar":
@@ -331,6 +435,7 @@ def main(argv=None, out=None):
                    "indisponível" if c["memoria_livre_pct"] is None else "%.1f%%" % c["memoria_livre_pct"]))
                 if v["fora_do_codex"]:
                     P("fora do Codex: " + ", ".join(v["fora_do_codex"]))
+                P("ocioso: última ação " + v["ocioso"])
                 for x in v["rodando"]:
                     P("pid %d · %s · %s · %s · %s · há %s%s" % (x["pid"], x["modelo"], x["peso"], "#%s %s" % (x["tarefa"], x["titulo"]) if x["tarefa"] else x["titulo"], x["chat"], _dur(x["ha_segundos"]), " [acesso total]" if x["acesso_total"] else ""))
                 for x in v["fila"]:
@@ -383,6 +488,16 @@ def main(argv=None, out=None):
         elif a.cmd == "diario":
             from . import brief
             P("diário: %s" % brief.diario(a.linha, a.arquivo))
+        elif a.cmd == "triar":
+            from . import triagem
+            r = triagem.triar(simular=a.simular, avisar=not a.sem_avisar)
+            P("%s: %d tarefa(s) fecham por regra, %d ficam, %d melhoria(s) recusadas" % ("SIMULAÇÃO" if a.simular else "triagem", len(r["fechadas"]), len(r["restam"]), len(r["melhorias"])))
+            for tid, acao, motivo in r["fechadas"]:
+                P("  #%d %s: %s" % (tid, acao, motivo))
+            for mid, motivo in r["melhorias"]:
+                P("  melhoria #%d recusada: %s" % (mid, motivo))
+            for d, ch in r["grupos"].items():
+                P("  lista para %s: %d item(ns) %s" % (d, len(ch), " ".join(ch[:triagem.MAX_LISTA])))
         elif a.cmd == "melhorias":
             from . import melhorias
             if a.sub == "analisar":
@@ -411,17 +526,35 @@ def main(argv=None, out=None):
                     P("#%-3d %-13s base %s → %s (meta %s) · %s · %s" % (m["id"], m["efeito"], m["linha_base"], m["efeito_valor"], m["meta"], m["metrica"], m["problema"][:60]))
                 if not a.json:
                     r = melhorias.resumo_efeito()
-                    P("%d funcionaram · %d não · %d sem medida · %d não mensuráveis · %d aguardando" % (r["funcionou"], r["nao_funcionou"], r["sem_medida"], r["nao_mensuravel"], r["aguardando"]))
+                    P("%d funcionaram · %d não · %d voltaram · %d provável ok · %d sem métrica · %d sem medida · %d não mensuráveis · %d aguardando" % (r["funcionou"], r["nao_funcionou"], r["voltou"], r["sem_recorrencia"], r["sem_metrica"], r["sem_medida"], r["nao_mensuravel"], r["aguardando"]))
+            elif a.sub == "sentinela":
+                from . import sentinela
+                r = sentinela.rodar(simular=a.simular)
+                P("%d voltaram · %d sem recorrência · %d aguardando · %d suspeitas" % (r["voltou"], r["sem_recorrencia"], r["aguardando"], r["suspeitas"]))
+                for m in r["mudancas"]:
+                    P("#%d %s → %s: %s" % (m["id"], m["chave"], m["efeito"], m["nota"]))
             else:
                 ls = melhorias.lista(a.estado)
                 if a.json:
                     P(json.dumps(ls, ensure_ascii=False, indent=1))
                 else:
-                    P("%d sugeridas · %d aprovadas (tarefa criada) · %d aplicadas (com evidência) · %d feitas · %d recusadas" %
-                      tuple(sum(m["estado"] == e for m in ls) for e in ("sugerida", "aprovada", "aplicada", "feita", "recusada")))
-                for m in ([] if a.json else ls):
-                    rotulo = {"aprovada": "aprovada (tarefa criada)", "aplicada": "aplicada (com evidência)"}.get(m["estado"], m["estado"])
+                    abertas = [m for m in ls if m["estado"] in ("sugerida", "aprovada", "aplicada") and not m["decisao_dono"]]
+                    decisoes = [m for m in ls if m["decisao_dono"]]
+                    feitas = [m for m in ls if m["estado"] in ("feita", "desinstalada")]
+                    sem = sum((m["efeito"] in ("sem_medida", "nao_mensuravel") and not melhorias.tem_medida(m)) or m["efeito_nota"] == "sem leitura em 7 dias" for m in feitas)
+                    P("%d em andamento · Precisa de você (%d) · %d feitas (%d funcionou, %d não funcionou) · %d sem métrica [PROBLEMA]" %
+                      (len(abertas), len(decisoes), len(feitas), sum(m["efeito"] == "funcionou" for m in feitas),
+                       sum(m["efeito"] == "nao_funcionou" for m in feitas), sem))
+                    P("%d aprovadas pelo dono · %d auto (tarefa criada) · %d aplicadas" %
+                      (sum(m["aprovada_por"] == "dono" for m in ls), sum(m["aprovada_por"] == "auto" for m in ls),
+                       sum(m["estado"] == "aplicada" for m in ls)))
+                for m in ([] if a.json else [x for x in ls if x["estado"] in ("sugerida", "aprovada", "aplicada") and not x["decisao_dono"]]):
+                    rotulo = ("aprovada pelo dono" if m["aprovada_por"] == "dono" else "auto (tarefa criada)" if m["aprovada_por"] == "auto" else "aprovada (origem desconhecida)") if m["estado"] == "aprovada" else m["estado"]
                     P("#%-3d %-26s %-13s [%.0f] %s  (%s · %s)" % (m["id"], rotulo, m["efeito"] or "-", m["prioridade"], m["problema"], m["executor"], m["risco"]))
+                if not a.json:
+                    P("Precisa de você (%d)" % len(decisoes))
+                    for m in decisoes:
+                        P("#%-3d %s: %s" % (m["id"], m["problema"], m["decisao_dono"]))
         elif a.cmd == "melhoria":
             from . import melhorias
             if a.sub == "aprovar":
@@ -431,7 +564,7 @@ def main(argv=None, out=None):
             elif a.sub == "feita":
                 melhorias.feita(a.id); P("melhoria %d feita" % a.id)
             elif a.sub == "aplicada":
-                melhorias.aplicada(a.id, a.artefato, a.uso); P("melhoria %d aplicada" % a.id)
+                m = melhorias.aplicada(a.id, a.artefato, a.uso); P("melhoria %d %s" % (a.id, m["estado"]))
             elif a.sub == "metrica":
                 m = melhorias.definir_metrica(a.id, a.metrica, a.dias.split(",") if a.dias else None, a.linha_base, a.meta, a.meta_fator)
                 P("melhoria %d: %s · base %s · meta %s · %s" % (a.id, m["metrica"], m["linha_base"], m["meta"], m["efeito"]))
@@ -463,6 +596,15 @@ def main(argv=None, out=None):
             for t, pr in r:
                 P("tarefa #%d [%s] ligada ao PR #%d MERGED: %s" % (t["id"], t["estado"], pr["number"], t["titulo"][:80]))
             P("tarefas abertas ligadas a PR mesclado: %d" % len(r))
+        elif a.cmd == "familias-pos-deploy":
+            from . import familia_pos_deploy
+            r = familia_pos_deploy.listar()
+            if a.json:
+                P(json.dumps(r, ensure_ascii=False))
+            else:
+                for x in r:
+                    P("tarefa #%d PR #%d %s [%s]: %s" % (x["tarefa_id"], x["pr"], x["familia"], x["estado"], x["etapa"]))
+                P("famílias esperando: %d" % len(r))
         elif a.cmd == "fila":
             from . import orcamento
             fl = orcamento.fila()
@@ -700,6 +842,18 @@ def main(argv=None, out=None):
         elif a.cmd == "skills":
             for x in skills.listar():
                 P("%-34s %s" % (x["nome"], "ativa" if x["ativa"] else "DESATIVADA"))
+        elif a.cmd == "sessao":
+            P(datetime.now().strftime("%Y-%m-%d\n%H:%M"))
+            caminho = os.path.expanduser("~/.orquestra-zelador-paradas-dia")
+            if a.marcar:
+                with open(caminho, "w", encoding="utf-8") as f:
+                    f.write(datetime.now().strftime("%Y-%m-%d") + "\n")
+            try:
+                with open(caminho, encoding="utf-8", errors="replace") as f:
+                    conteudo = f.read().rstrip()
+            except FileNotFoundError:
+                conteudo = "(sem arquivo de paradas)"
+            P(conteudo or "(sem paradas)")
         elif a.cmd == "skill":
             (skills.ativar if a.acao == "ativar" else skills.desativar)(a.nome)
             P("skill %s %s" % (a.nome, "ativada" if a.acao == "ativar" else "desativada (link movido, nada apagado)"))
@@ -736,7 +890,7 @@ def main(argv=None, out=None):
                           (chave, v["n"], v["certo_pct"], v["baixo_pct"], v["talvez_alto_pct"]))
                 P("Candidatas a subir (n≥5): " + ", ".join(dados["candidatas_subir"]))
                 P("Candidatas a descer (n≥5): " + ", ".join(dados["candidatas_descer"]))
-    except (KeyError, ValueError, PermissionError) as e:
+    except (KeyError, ValueError, PermissionError, OSError) as e:
         print("orq: %s" % (e.args[0] if e.args else e), file=sys.stderr)
         return 1
     return 0

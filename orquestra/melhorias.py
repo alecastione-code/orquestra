@@ -1,6 +1,7 @@
 """Analisador de melhorias (skill auto-melhoria): lê o que aconteceu e grava sugestões com evidência. Só sugere."""
 import glob
 import json
+import math
 import os
 import re
 import subprocess
@@ -18,6 +19,8 @@ NIVEL_DO_EXECUTOR = {"haiku": 1, "sonnet": 2, "orquestrador": 3, "script": 0, "c
 PLACAR_NOVO_DESDE = datetime(2026, 12, 2, 20, 0).timestamp()
 TITULOS_AUTOMATICOS = ("Ajuste do PR", "Melhoria #", "Revisão cruzada", "Revisão do PR")
 DIAGNOSTICOS = ("voltou2:", "repetido-tarefa:", "repetido-cmd:", "skill-otimizar:")
+with open(os.path.join(os.path.dirname(__file__), "..", "config", "melhorias_ignorar.json"), encoding="utf-8") as _f:
+    COMANDOS_IGNORADOS = json.load(_f)["comandos"]
 
 
 def _janela(periodo):
@@ -28,6 +31,10 @@ def _janela(periodo):
 def _s(chave, problema, evidencia, proposta, ganho, custo_, executor, risco, prioridade, projeto_nome="orquestra"):
     return {"chave": chave, "problema": problema, "evidencia": evidencia, "proposta": proposta, "ganho": ganho,
             "custo": custo_, "executor": executor, "risco": risco, "prioridade": prioridade, "projeto": projeto_nome}
+
+
+def tem_medida(m):
+    return bool(m["metrica"]) and isinstance(m["linha_base"], (int, float)) and math.isfinite(m["linha_base"])
 
 
 def projeto_da_memoria(caminho):
@@ -74,9 +81,16 @@ def _norm(txt):
 
 
 def normalizar_comando(cmd):
+    if any(re.search(p, cmd, re.I) for p in COMANDOS_IGNORADOS):
+        return None
+    cmd = re.sub(r"\s*(?:2>&1\s*)?\|\s*(?:tail|head)\s+-\d+\s*$", "", cmd)
+    cmd = re.sub(r"\bdate\s+\+%H[^;]*;\s*date\s+\+%F\b", "date +%F; date +%H", cmd)
+    cmd = re.sub(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b", "<data>", cmd)
+    cmd = re.sub(r"(?<![/\w])\d{10,13}(?!\w)", "<data>", cmd)
+    cmd = re.sub(r"(?<=:)\d{2,5}\b|(?<=--port )\d{2,5}\b", "<porta>", cmd)
     cmd = re.sub(r"/private/tmp/claude-[^\s;]+|/tmp/[^\s;]+|[^\s;]*(?:scratchpad|wt-\d+)[^\s;]*", "<caminho>", cmd, flags=re.I)
     cmd = re.sub(r"\blocal_[0-9a-f-]+\b|\b[0-9a-f]{8}-[0-9a-f-]{27,}\b", "<id>", cmd, flags=re.I)
-    cmd = re.sub(r"\b[0-9a-f]{7,40}\b|\b(?:pid[=: ]*)?\d{4,}\b", "<id>", cmd, flags=re.I)
+    cmd = re.sub(r"\b[0-9a-f]{7,40}\b|(?<![/\w])\b(?:pid[=: ]*)?\d{4,}\b", "<id>", cmd, flags=re.I)
     cmd = " ".join(cmd.split())
     if re.match(r"(?:\S*/)?orq\s", cmd):      # já é um comando `orq`: sugerir "virar comando" não tem sentido
         return None
@@ -114,21 +128,23 @@ def h_trabalho_repetido(ini, dias):
             out.append(_s("repetido-tarefa:" + titulo, "Mesma tarefa criada %d× à mão" % n, "título normalizado: “%s” (%d vezes no período)" % (titulo, n),
                           "Virar script, comando `orq`, sonda ou função de app (skill analise-vira-funcao).", "%d× menos retrabalho por período" % n,
                           "baixo (script pequeno)", "Sonnet", "baixo", n * 2.0))
-    cmds = Counter()
+    cmds, sessoes, dias_vistos = Counter(), {}, {}
     for s in coletores.claude_sessoes(horas=24 * dias):
-        for c in _bash_do_transcript(s.get("arquivo")):
-            c = normalizar_comando(c)
+        for bruto, dia in _bash_do_transcript(s.get("arquivo"), com_dia=True):
+            c = normalizar_comando(bruto)
             if c:
                 cmds[c] += 1
+                sessoes.setdefault(c, set()).add(s.get("id_completo") or s.get("arquivo"))
+                dias_vistos.setdefault(c, set()).add(dia)
     for c, n in cmds.most_common(5):
-        if n >= 3:
+        if n >= 10 and (len(sessoes[c]) >= 2 or len(dias_vistos[c]) >= 2):
             out.append(_s("repetido-cmd:" + c, "Comando rodado %d× nas sessões" % n, "`%s` (redigido), %d vezes" % (c, n),
                           "Criar um script/atalho (ou comando `orq`) para esse passo e usá-lo nos briefs.", "menos tokens e erro de digitação",
                           "baixo", "Haiku", "baixo", n * 1.5))
     return out
 
 
-def _bash_do_transcript(arq):
+def _bash_do_transcript(arq, com_dia=False):
     if not arq:
         return []
     saida = []
@@ -142,7 +158,8 @@ def _bash_do_transcript(arq):
                     c = ATRIBUICOES_INICIAIS.sub("", (x.get("input") or {}).get("command", "")).strip()
                     c = aovivo.ocultar(c, 90)
                     if len(c) >= 25 and not TRIVIAL.match(c):
-                        saida.append(c)
+                        dia = (o.get("timestamp") or "")[:10] or time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(arq)))
+                        saida.append((c, dia) if com_dia else c)
         except (ValueError, KeyError, TypeError):
             continue
     return saida
@@ -160,7 +177,7 @@ def h_espera_sem_vigia(ini, dias):
 
 def h_barata_voltou(ini, dias):
     with db.conectar() as con:
-        rows = con.execute("SELECT t.id, t.projeto, COUNT(*) AS n FROM pr_retornos r JOIN tarefas t ON t.id=r.tarefa_id "
+        rows = con.execute("SELECT t.id, t.projeto, COUNT(*) AS n, GROUP_CONCAT(substr(r.motivo,1,80), char(31)) AS motivos FROM pr_retornos r JOIN tarefas t ON t.id=r.tarefa_id "
                            "WHERE r.quando>=? AND r.historico=0 AND t.auto=0 AND t.nivel IN (1,2) AND t.estado!='cancelada' "
                            "GROUP BY t.id HAVING n>=2 ORDER BY n DESC, t.id", (max(ini, PLACAR_NOVO_DESDE),)).fetchall()
     por_projeto = {}
@@ -170,8 +187,15 @@ def h_barata_voltou(ini, dias):
     for destino, grupo in por_projeto.items():
         if len(grupo) < 2 and grupo[0]["n"] < 5:
             continue
-        evidencia = ", ".join("#%d (%d×)" % (r["id"], r["n"]) for r in grupo[:5])
-        chave = "voltou2:" + (destino + ":" if destino != "orquestra" else "") + time.strftime("%Y-%m-%d", time.localtime())
+        partes = []
+        for r in grupo[:5]:
+            motivos = Counter((r["motivos"] or "sem motivo").split("\x1f"))
+            resumo = "; ".join("%s%s" % (motivo, " (%d×)" % n if n > 1 else "") for motivo, n in motivos.most_common(3))
+            if len(motivos) > 3:
+                resumo += "; +%d motivos" % (len(motivos) - 3)
+            partes.append("#%d (%d×): %s" % (r["id"], r["n"], resumo))
+        evidencia = "projeto %s: %s" % (destino, ", ".join(partes))
+        chave = "voltou2:" + (destino + ":" if destino != "orquestra" else "")
         out.append(_s(chave, "%d tarefas voltaram da revisão" % len(grupo),
                       evidencia, "Revisar briefs, critérios de pronto e testes dos casos mais recorrentes; conferir o placar.",
                       "menos idas e vindas, menos tokens", "baixo", "orquestrador", "baixo", 6.0 + len(grupo), destino))
@@ -323,7 +347,7 @@ def classificar_risco(s):
 
 def decidir(s):
     """Risco baixo cria tarefa aprovada; risco alto aguarda decisão."""
-    return "sugerida" if classificar_risco(s) == "alto" else "aprovada"
+    return "sugerida" if s["chave"].startswith("repetido-cmd:") or classificar_risco(s) == "alto" else "aprovada"
 
 
 def registrar(s, origem="analise", estado=None, autoaprovar=True):
@@ -334,13 +358,13 @@ def registrar(s, origem="analise", estado=None, autoaprovar=True):
         datetime.strptime(s["uso"][:10], "%Y-%m-%d")
     t = db.agora()
     risco = classificar_risco(s)
-    evid = " ".join(s["evidencia"].split())[:300]
+    evid = " ".join(s["evidencia"].split())[:700]
     linha = time.strftime("%Y-%m-%d", time.localtime(t)) + ": " + evid
     with db.conectar() as con:
         anterior = con.execute("SELECT m.*, t.estado AS tarefa_estado FROM melhorias m LEFT JOIN tarefas t ON t.id=m.tarefa_id "
-                               "WHERE m.chave=? ORDER BY m.id DESC LIMIT 1", (s["chave"],)).fetchone()
+                               "WHERE m.chave=? ORDER BY CASE WHEN m.estado IN ('sugerida','aprovada','aplicada') OR (m.estado!='recusada' AND m.tarefa_id IS NOT NULL AND t.estado!='feita') THEN 0 ELSE 1 END, m.id DESC LIMIT 1", (s["chave"],)).fetchone()
         if anterior:
-            aberto = anterior["estado"] in ("sugerida", "aprovada", "aplicada") or (anterior["tarefa_id"] and anterior["tarefa_estado"] != "feita")
+            aberto = anterior["estado"] in ("sugerida", "aprovada", "aplicada") or (anterior["estado"] != "recusada" and anterior["tarefa_id"] and anterior["tarefa_estado"] != "feita")
             if aberto:
                 linhas = anterior["evidencia"].splitlines()
                 if linha not in linhas:
@@ -356,6 +380,7 @@ def registrar(s, origem="analise", estado=None, autoaprovar=True):
         mid = cur.lastrowid
         con.execute("UPDATE melhorias SET evidencia=? WHERE id=?", (linha, mid))
         db.evento(con, "melhoria", "sugerida #%d: %s" % (mid, s["problema"]))
+    _preparar_medida(mid, s, t)
     if estado == "aplicada":
         aplicada(mid, s.get("artefato"), s.get("uso"), s)
     elif autoaprovar and decidir(dict(s, risco=risco)) == "aprovada":
@@ -366,9 +391,11 @@ def registrar(s, origem="analise", estado=None, autoaprovar=True):
 def _aplicar(mid):
     """Baixo risco e reversível: cria a tarefa já no quadro, avisa em uma linha no painel e ao orquestrador."""
     m = _get(mid)
+    if m["chave"].startswith("repetido-cmd:"):
+        raise ValueError("comando repetido exige aprovação do dono")
     tid = _criar_tarefa(m)
     with db.conectar() as con:
-        con.execute("UPDATE melhorias SET estado='aprovada', tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), mid))
+        con.execute("UPDATE melhorias SET estado='aprovada', aprovada_por='auto', tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), mid))
         db.evento(con, "melhoria", "melhoria #%d aprovada automaticamente (risco baixo): %s → tarefa #%d" % (mid, m["problema"][:100], tid))
     db.msg("orquestra", "orquestrador", "Melhoria #%d aprovada automaticamente (risco baixo): %s → tarefa #%d. Recuse no painel se discordar." % (mid, m["problema"][:90], tid))
 
@@ -383,10 +410,17 @@ def aplicada(mid, artefato, uso, extra=None):
     if m["tarefa_id"] and db.tarefa(m["tarefa_id"])["estado"] != "feita":
         raise ValueError("tarefa vinculada ainda não está feita")
     with db.conectar() as con:
-        con.execute("UPDATE melhorias SET estado='aplicada', evidencia_aplicacao=?, atualizado=? WHERE id=?",
-                    ("artefato: %s; uso: %s" % (artefato, uso), db.agora(), mid))
-        db.evento(con, "melhoria-aplicada", "melhoria #%d aplicada: %s; %s" % (mid, artefato, uso))
-    return _iniciar(mid, extra)
+        instalado = {"arquivos": [x.strip() for x in artefato.split(",") if x.strip()], "commits": re.findall(r"\b[0-9a-f]{7,40}\b", artefato),
+                     "vigias": (extra or {}).get("vigias", []), "agendamentos": (extra or {}).get("agendamentos", []),
+                     "config": (extra or {}).get("config", []), "processos": (extra or {}).get("processos", []), "rastro": "informado"}
+        con.execute("UPDATE melhorias SET evidencia_aplicacao=?, instalado=?, atualizado=? WHERE id=?",
+                    ("artefato: %s; uso: %s" % (artefato, uso), json.dumps(instalado, ensure_ascii=False), db.agora(), mid))
+    medida = _iniciar(mid, extra)
+    estado = "aplicada" if medida["efeito"] == "aguardando" else "feita"
+    with db.conectar() as con:
+        con.execute("UPDATE melhorias SET estado=? WHERE id=?", (estado, mid))
+        db.evento(con, "melhoria-aplicada", "melhoria #%d %s: %s; %s" % (mid, estado, artefato, uso))
+    return _get(mid)
 
 
 def analisar(periodo="dia", simular=False):
@@ -408,9 +442,9 @@ def analisar(periodo="dia", simular=False):
         if simular:
             with db.conectar() as con:
                 anterior = con.execute("SELECT m.*, t.estado AS tarefa_estado FROM melhorias m LEFT JOIN tarefas t ON t.id=m.tarefa_id "
-                                       "WHERE m.chave=? ORDER BY m.id DESC LIMIT 1", (s["chave"],)).fetchone()
+                                       "WHERE m.chave=? ORDER BY CASE WHEN m.estado IN ('sugerida','aprovada','aplicada') OR (m.estado!='recusada' AND m.tarefa_id IS NOT NULL AND t.estado!='feita') THEN 0 ELSE 1 END, m.id DESC LIMIT 1", (s["chave"],)).fetchone()
             if anterior:
-                aberto = anterior["estado"] in ("sugerida", "aprovada", "aplicada") or (anterior["tarefa_id"] and anterior["tarefa_estado"] != "feita")
+                aberto = anterior["estado"] in ("sugerida", "aprovada", "aplicada") or (anterior["estado"] != "recusada" and anterior["tarefa_id"] and anterior["tarefa_estado"] != "feita")
                 hoje = time.strftime("%Y-%m-%d", time.localtime())
                 mesma_evidencia = " ".join(s["evidencia"].split())[:300] in [re.sub(r"^\d{4}-\d{2}-\d{2}: ", "", l) for l in anterior["evidencia"].splitlines()]
                 if aberto or time.strftime("%Y-%m-%d", time.localtime(anterior["atualizado"])) == hoje or mesma_evidencia:
@@ -479,7 +513,7 @@ def _nivel_lancamento(m):
 
 def _lancavel(m):
     """Lança sozinho: risco baixo e executor que não é o dono. Risco alto espera o dono."""
-    return (m["risco"] or "").lower() == "baixo" and "dono" not in (m["executor"] or "").lower()
+    return not m["chave"].startswith("repetido-cmd:") and (m["risco"] or "").lower() == "baixo" and "dono" not in (m["executor"] or "").lower()
 
 
 def _criar_tarefa(m):
@@ -516,7 +550,7 @@ def aprovar(mid):
         raise ValueError("melhoria %s já está %s" % (mid, m["estado"]))
     tid = _criar_tarefa(m)
     with db.conectar() as con:
-        con.execute("UPDATE melhorias SET estado='aprovada', tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), m["id"]))
+        con.execute("UPDATE melhorias SET estado='aprovada', aprovada_por='dono', tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), m["id"]))
         db.evento(con, "melhoria", "aprovada #%d → tarefa #%d" % (m["id"], tid))
     return tid
 
@@ -537,16 +571,85 @@ def feita(mid):
         db.evento(con, "melhoria", "feita #%s" % mid)
 
 
+def _sugestao_unica(con, chave, problema, proposta):
+    row = con.execute("SELECT id,problema FROM melhorias WHERE chave=? AND estado='sugerida' LIMIT 1", (chave,)).fetchone()
+    if row:
+        if row["problema"] != problema:
+            con.execute("UPDATE melhorias SET problema=?, atualizado=? WHERE id=?", (problema, db.agora(), row["id"]))
+        return
+    # recusada com o mesmo texto não volta (laço #322–#327: triar recusa, fechamento recriava a cada rodada)
+    if con.execute("SELECT 1 FROM melhorias WHERE chave=? AND problema=? AND estado='recusada' AND COALESCE(efeito_nota,'')!='sem pendentes' LIMIT 1", (chave, problema)).fetchone():
+        return
+    con.execute("INSERT INTO melhorias(chave,problema,proposta,estado,origem,criado,atualizado) VALUES (?,?,?,'sugerida','fechamento',?,?)",
+                (chave, problema, proposta, db.agora(), db.agora()))
+
+
+def fechar_pendentes(agora=None):
+    """Fecha aplicações julgadas, vencidas ou sem contador; a decisão humana fica marcada no cartão."""
+    agora = agora or db.agora()
+    with db.conectar() as con:
+        for m in [dict(r) for r in con.execute("SELECT * FROM melhorias WHERE estado IN ('aplicada','feita')")]:
+            idade = agora - (m["aplicado_em"] or m["criado"])
+            if m["estado"] == "feita":
+                if m["efeito"] == "aguardando" and idade >= 7 * 86400 and m["efeito_nota"] != "sem leitura em 7 dias":
+                    con.execute("UPDATE melhorias SET efeito_nota='sem leitura em 7 dias' WHERE id=?", (m["id"],))
+                continue
+            t = con.execute("SELECT estado FROM tarefas WHERE id=?", (m["tarefa_id"],)).fetchone() if m["tarefa_id"] else None
+            pronto = t and t["estado"] == "feita" or not m["tarefa_id"] and agora - (m["aplicado_em"] or m["criado"]) >= 2 * 86400
+            if not pronto:
+                continue
+            e = m["efeito"]
+            if e == "aguardando" and idade < 7 * 86400:
+                continue
+            if e not in ("funcionou", "nao_funcionou", "voltou", "sem_recorrencia", "nao_mensuravel", "sem_medida", "aguardando"):
+                continue
+            nota = m["efeito_nota"] or ("sem leitura em 7 dias" if e == "aguardando" else "sem contador disponível" if e in ("nao_mensuravel", "sem_medida") else "efeito medido")
+            con.execute("UPDATE melhorias SET estado='feita', efeito_nota=?, atualizado=? WHERE id=?", (nota, agora, m["id"]))
+            db.evento(con, "melhoria-fechada", "melhoria-fechada #%d → feita/%s: %s" % (m["id"], e, nota))
+            if e in ("nao_funcionou", "voltou"):
+                _sugestao_unica(con, "rever:%d" % m["id"], "Rever melhoria #%d" % m["id"], "Avaliar causa do efeito e desinstalação segura.")
+        ids = [r[0] for r in con.execute("SELECT id FROM melhorias WHERE estado='feita' AND ((efeito IN ('nao_mensuravel','sem_medida') AND (COALESCE(metrica,'')='' OR linha_base IS NULL)) OR efeito_nota='sem leitura em 7 dias') ORDER BY id")]
+        if ids:
+            _sugestao_unica(con, "criar-metricas-pendentes", "Criar métrica para: " + ", ".join("#%d" % i for i in ids),
+                            "Adicionar contador verificável e linha de base aos cartões listados.")
+        else:      # nada mais a listar: o cartão de pendentes se encerra sozinho
+            con.execute("UPDATE melhorias SET estado='recusada', efeito_nota='sem pendentes', atualizado=? WHERE chave='criar-metricas-pendentes' AND estado='sugerida'", (agora,))
+
+
+def _desinstalacao(mid, agora):
+    m = _get(mid)
+    if m["desinstalar_tarefa_id"] or m["decisao_dono"]:
+        return
+    rastro = json.loads(m["instalado"] or "{}")
+    desligou = bool(re.search(r"\b(deslig|desativ|remov|parou|pausou)\w*\b", " ".join(str(m[k] or "") for k in ("problema", "proposta", "evidencia_aplicacao")), re.I))
+    if rastro.get("rastro") != "informado" or desligou:
+        motivo = "Desfazer pode religar algo e aumentar custo" if desligou else "Rastro de instalação desconhecido"
+        with db.conectar() as con:
+            con.execute("UPDATE melhorias SET decisao_dono=? WHERE id=?", (motivo + ": desinstalar melhoria #%d?" % mid, mid))
+        return
+    brief = "Desinstalar melhoria #%d. Rastro: %s\nReverter código (git revert ou remoção limpa); testes verdes. Parar/remover vigias, agendamentos, processos e config listados. Registrar a prova no resultado.\n" % (mid, m["instalado"])
+    tid = db.tarefa_nova("Desinstalar melhoria #%d" % mid, 1, m["projeto"] or "orquestra", "Codex", brief, "melhoria")
+    with db.conectar() as con:
+        con.execute("UPDATE melhorias SET desinstalar_tarefa_id=? WHERE id=?", (tid, mid))
+        db.evento(con, "melhoria", "melhoria #%d → tarefa #%d de desinstalação" % (mid, tid))
+
+
 # ------------------------------------------------------------------ estado da melhoria acompanha a tarefa
 def sincronizar():
     """Aprovada com tarefa feita → feita; tarefa cancelada → recusada (ou segue a que a substituiu); tarefa inexistente → volta a sugerida.
     → lista de (id, novo estado)."""
     mexidas = []
     with db.conectar() as con:
+        for m in [dict(r) for r in con.execute("SELECT * FROM melhorias WHERE desinstalar_tarefa_id IS NOT NULL AND estado!='desinstalada'")]:
+            t = con.execute("SELECT estado FROM tarefas WHERE id=?", (m["desinstalar_tarefa_id"],)).fetchone()
+            if t and t["estado"] == "feita":
+                con.execute("UPDATE melhorias SET estado='desinstalada', decisao_dono='', atualizado=? WHERE id=?", (db.agora(), m["id"]))
+                db.evento(con, "melhoria-desinstalada", "melhoria #%d desinstalada" % m["id"])
+                mexidas.append((m["id"], "desinstalada"))
         for m in [dict(r) for r in con.execute("SELECT * FROM melhorias WHERE estado='aprovada'")]:
             tid, t = m["tarefa_id"], None
             for _ in range(5):      # segue tarefa substituída (lancar --substitui) até a viva
-                t = con.execute("SELECT id, estado, substituida_por FROM tarefas WHERE id=?", (tid,)).fetchone() if tid else None
+                t = con.execute("SELECT id, estado, substituida_por, pausa, atualizado FROM tarefas WHERE id=?", (tid,)).fetchone() if tid else None
                 if t and t["estado"] == "cancelada" and t["substituida_por"]:
                     tid = t["substituida_por"]
                 else:
@@ -554,6 +657,8 @@ def sincronizar():
             if t and t["estado"] not in ("feita", "cancelada"):
                 if tid != m["tarefa_id"]:
                     con.execute("UPDATE melhorias SET tarefa_id=?, atualizado=? WHERE id=?", (tid, db.agora(), m["id"]))
+                if t["estado"] in ("bloqueada", "aguardando") and db.agora() - m["criado"] > 3 * 86400:
+                    con.execute("UPDATE melhorias SET decisao_dono=? WHERE id=?", (t["pausa"] or "tarefa aguardando revisão", m["id"]))
                 continue
             if not t:
                 novo, extra, motivo = "sugerida", ", tarefa_id=NULL", "sem tarefa existente (#%s)" % (m["tarefa_id"] or "—")
@@ -561,9 +666,11 @@ def sincronizar():
                 novo, extra, motivo = "feita", "", "tarefa #%d feita" % t["id"]
             else:
                 novo, extra, motivo = "recusada", "", "tarefa #%d cancelada" % t["id"]
-            con.execute("UPDATE melhorias SET estado=?%s, atualizado=? WHERE id=?" % extra, (novo, db.agora(), m["id"]))
-            db.evento(con, "melhoria", "melhoria #%d → %s: %s" % (m["id"], novo, motivo))
+            con.execute("UPDATE melhorias SET estado=?%s, decisao_dono='', efeito_nota=CASE WHEN ?='recusada' THEN ? ELSE efeito_nota END, atualizado=? WHERE id=?" % extra,
+                        (novo, novo, motivo, db.agora(), m["id"]))
+            db.evento(con, "melhoria-fechada" if novo in ("feita", "recusada") else "melhoria", "melhoria-fechada #%d → %s/%s: %s" % (m["id"], novo, m["efeito"], motivo))
             mexidas.append((m["id"], novo))
+    fechar_pendentes()
     return mexidas
 
 
@@ -584,7 +691,7 @@ def relancar(limite=3):
         cand = [dict(r) for r in con.execute(
             "SELECT m.*, t.id AS tid FROM melhorias m JOIN tarefas t ON t.id=m.tarefa_id "
             "LEFT JOIN fila_codex f ON f.tarefa_id=t.id "
-            "WHERE m.estado='aprovada' AND lower(m.risco)='baixo' AND COALESCE(m.projeto,'') IN ('','orquestra') "
+            "WHERE m.estado='aprovada' AND m.chave NOT LIKE 'repetido-cmd:%' AND lower(m.risco)='baixo' AND COALESCE(m.projeto,'') IN ('','orquestra') "
             "AND t.estado IN ('nova','bloqueada') AND t.substituida_por IS NULL "
             "AND f.tarefa_id IS NULL AND COALESCE(t.pid,0)=0 ORDER BY m.prioridade DESC, m.id")]
     cand = [m for m in cand if _lancavel(m)]
@@ -617,6 +724,69 @@ def _leitura(metrica, dias):
         return None
 
 
+def _metrica_automatica(m):
+    chave = m["chave"] or ""
+    txt = " ".join(str(m.get(k) or "") for k in ("chave", "problema", "proposta", "ganho")).lower()
+    if chave.startswith("repetido-cmd:") and re.search(r"\borq\s+status\b.*--fixadas\b", chave):
+        return "status_fixadas_dia", None, ""
+    inf = efeito.inferir(chave, m["problema"], m.get("evidencia") or "", m["criado"])
+    if inf["metrica"]:
+        return inf["metrica"], inf["meta"], ""
+    if chave.startswith("repetido-cmd:"):
+        return "cmd:" + chave.split(":", 1)[1], None, ""
+    if chave.startswith("voltou2:"):
+        destino = chave.split(":", 1)[1].strip(":")
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", destino):
+            destino = ""
+        return "pr_retornos:" + (destino or m.get("projeto") or "orquestra"), None, ""
+    if chave.startswith("repetido-tarefa:"):
+        return "tarefa_qualquer:" + chave.split(":", 1)[1], None, ""
+    if "tarefa" in txt and ("repetid" in txt or "mesmo título" in txt):
+        return "tarefa_qualquer:" + _norm(m["problema"]), None, ""
+    if "gate" in txt:
+        return "gate_1a", efeito.META_PADRAO["gate_1a"], ""
+    if re.search(r"trava(d|ment)", txt):
+        return "travadas_dia", None, ""
+    if "pergunta" in txt and "dono" in txt:
+        return "perguntas", efeito.META_PADRAO["perguntas"], ""
+    if any(x in txt for x in ("economia", "custo", "tokens", "contexto")):
+        if "primeiro turno" in txt or "piso" in txt:
+            metrica = "piso_primeiro_turno"
+        elif "contexto" in txt or "opus" in txt and "turno" in txt:
+            metrica = "contexto_opus_turno"
+        elif "rodada" in txt:
+            metrica = "custo_rodada_dia"
+        else:
+            metrica = "custo_dia"
+        return metrica, None, ""
+    return "", None, "mudança de texto/UI" if re.search(r"\b(texto|interface|ui|painel)\b", txt) else "regra de processo, sem contador"
+
+
+def _preparar_medida(mid, extra=None, quando=None):
+    m = _get(mid)
+    extra = extra or {}
+    quando = quando or m["aplicado_em"] or m["atualizado"] or m["criado"]
+    auto, meta_auto, motivo = _metrica_automatica(m)
+    metrica = extra.get("metrica") or (auto if m["efeito"] == "nao_mensuravel" and auto == "status_fixadas_dia" else m["metrica"] or auto)
+    meta = extra.get("meta") if extra.get("meta") is not None else m["meta"] if m["meta"] is not None else meta_auto
+    base = extra.get("linha_base") if extra.get("linha_base") is not None else (None if metrica == "status_fixadas_dia" and m["metrica"] != metrica else m["linha_base"])
+    if metrica and base is None:
+        base = _leitura(metrica, efeito.dias_antes(quando))
+    try:
+        base = float(base) if base is not None else None
+        if base is not None and not math.isfinite(base):
+            base = None
+    except (TypeError, ValueError):
+        base = None
+    novo = "aguardando" if metrica and base is not None else "nao_mensuravel"
+    nota = "" if novo == "aguardando" else "fonte sem leitura nos 3 dias anteriores" if metrica else motivo
+    base_em = (extra.get("linha_base_em") or (m["linha_base_em"] if m["linha_base"] is not None else quando)) if base is not None else None
+    with db.conectar() as con:
+        con.execute("UPDATE melhorias SET metrica=?, meta=?, linha_base=?, linha_base_em=?, efeito=?, efeito_nota=? WHERE id=?",
+                    (metrica, meta, base, base_em, novo, nota, mid))
+    return _get(mid)
+
+
 def contar_tarefa(chave, dias):
     """Tarefas criadas à mão (nível ≤ 2) nesses dias cujo título normalizado é `chave`."""
     dias = set(dias)
@@ -635,39 +805,109 @@ def contar_cmd(prefixo, horas):
     return sum(1 for ss in coletores.claude_sessoes(horas=horas) for c in _bash_do_transcript(ss.get("arquivo")) if normalizar_comando(c) == prefixo)
 
 
+def contar_cmd_dias(prefixo, dias):
+    """Conta só comandos datados na janela, sem vazar o dia do registro para a base."""
+    raiz = config.claude_home()
+    cache = getattr(contar_cmd_dias, "cache", {})
+    if cache.get("raiz") != raiz or time.time() - cache.get("em", 0) > 300:
+        contagens = Counter()
+        for arq in glob.glob(os.path.join(raiz, "projects", "*", "*.jsonl")):
+            try:
+                comandos = _bash_do_transcript(arq, com_dia=True)
+            except OSError:
+                continue
+            for cmd, dia in comandos:
+                forma = normalizar_comando(cmd)
+                if forma:
+                    contagens[forma, dia] += 1
+        cache = {"raiz": raiz, "em": time.time(), "contagens": contagens, "dias": {dia for _, dia in contagens}}
+        contar_cmd_dias.cache = cache
+    return sum(cache["contagens"][prefixo, dia] for dia in dias) if set(dias) & cache["dias"] else None
+
+
 def _iniciar(mid, extra=None, quando=None):
-    """Grava metrica, meta e linha de base de um cartão que acaba de ser aplicado/feito (ou, para cartão antigo, na data dele: `quando`).
-    Sem métrica ou sem linha de base legível o efeito fica sem_medida: nunca se inventa linha de base."""
-    m, extra = _get(mid), extra or {}
+    """Inicia a medição ao aplicar, tentando novamente uma base ainda ilegível."""
     quando = quando or db.agora()
-    inf = {} if extra.get("metrica") or m["metrica"] else efeito.inferir(m["chave"], m["problema"], m["evidencia"], m["criado"])
-    metrica = extra.get("metrica") or m["metrica"] or inf.get("metrica", "")
-    meta = extra.get("meta") if extra.get("meta") is not None else inf.get("meta") if inf.get("meta") is not None else m["meta"]
-    base, base_em = extra.get("linha_base"), extra.get("linha_base_em")
-    if metrica and base is None:
-        base = inf.get("linha_base")
-        if base is None:
-            base = _leitura(metrica, efeito.dias_antes(quando))
-    if base is not None:
-        base_em = base_em or quando
+    m = _preparar_medida(mid, extra, quando)
     with db.conectar() as con:
-        con.execute("UPDATE melhorias SET metrica=?, meta=?, linha_base=?, linha_base_em=?, efeito=?, aplicado_em=COALESCE(aplicado_em, ?) WHERE id=?",
-                    (metrica, meta, base, base_em, "aguardando" if metrica and base is not None else "sem_medida", quando, mid))
+        con.execute("UPDATE melhorias SET aplicado_em=COALESCE(aplicado_em, ?) WHERE id=?", (quando, mid))
     return _get(mid)
 
 
 def definir_metrica(mid, metrica, dias=None, linha_base=None, meta=None, meta_fator=None):
     """Troca a métrica de um cartão e recalcula a linha de base (média/valor nos `dias` AAAA-MM-DD, ou `linha_base` explícita). meta_fator: meta = base × fator.
     Zera o efeito: o cartão volta a aguardar a próxima medição."""
-    _get(mid)
+    m = _get(mid)
     base = linha_base if linha_base is not None else (_leitura(metrica, dias) if dias else None)
     if meta is None and meta_fator is not None and base is not None:
         meta = base * meta_fator
     with db.conectar() as con:
-        con.execute("UPDATE melhorias SET metrica=?, linha_base=?, linha_base_em=?, meta=?, efeito=?, efeito_valor=NULL, efeito_em=NULL WHERE id=?",
-                    (metrica, base, db.agora() if base is not None else None, meta, "aguardando" if base is not None else "sem_medida", int(mid)))
+        estado = "aplicada" if m["estado"] == "feita" and m["evidencia_aplicacao"] and metrica and base is not None else m["estado"]
+        con.execute("UPDATE melhorias SET metrica=?, linha_base=?, linha_base_em=?, meta=?, efeito=?, efeito_nota=?, estado=?, efeito_valor=NULL, efeito_em=NULL WHERE id=?",
+                    (metrica, base, db.agora() if base is not None else None, meta, "aguardando" if metrica and base is not None else "nao_mensuravel",
+                     "" if metrica and base is not None else "fonte sem leitura nos 3 dias anteriores" if metrica else "regra de processo, sem contador", estado, int(mid)))
         db.evento(con, "melhoria", "métrica #%s → %s (base %s, meta %s)" % (mid, metrica, base, meta))
     return _get(mid)
+
+
+# ------------------------------------------------------------------ métrica retroativa (brief 106)
+_RETRO_TEXTO = (      # (regex no problema+proposta+chave, métrica do catálogo); a primeira que casa vale
+    (r"retrabalho|voltou da revis|voltou (duas|2) vezes|devolvid", "retrabalho"),
+    (r"trava(d|ment)", "travadas_dia"),
+    (r"status.*(fixad|sess)|(fixad|sess).*status", "status_fixadas_dia"),
+    (r"passar a vez|passagem|1º turno|primeiro turno|piso", "piso_primeiro_turno"),
+    (r"corre[cç][aãõo]\w* do dono|feedback do dono|mem[oó]ria.*dono", "correcoes"),
+    (r"monitor|sleep|until|espera", "turnos_espera_dia"),
+    (r"minutos de gate|gate lento|demora do gate|\bci\b.*(lent|demor|minut)|\bgate\b", "minutos_gate"),
+    (r"contexto.*(opus|turno)|opus.*turno", "contexto_opus_turno"),
+    (r"tokens.*pr\b|tokens por pr", "tokens_pr"),
+    (r"custo|economia|tokens", "custo_dia"),
+)
+
+
+def decidir_retro(m):
+    """→ (saida, metrica_ou_motivo, linha_base, quando). saida: 'catalogo' | 'contador' | 'sem_metrica'. Só leitura."""
+    quando = m["aplicado_em"] or m["criado"]
+    chave = m["chave"] or ""
+    txt = " ".join(str(m.get(k) or "") for k in ("chave", "problema", "proposta")).lower()
+    saida, metrica = "", ""
+    if chave.startswith(("repetido-cmd:", "repetido-tarefa:", "voltou2:")):
+        saida, metrica = "contador", _metrica_automatica(m)[0]
+        if any(p in metrica for p in ("/private/tmp", "/tmp/", "claude-501", "scratchpad")):
+            return "sem_metrica", "contador dependia de pasta temporária", None, quando
+    elif chave.startswith(("metrica:", "gate:")):
+        saida, metrica = "catalogo", efeito.inferir(chave, m["problema"], m.get("evidencia") or "", m["criado"])["metrica"]
+    else:
+        for rx, nome in _RETRO_TEXTO:
+            if re.search(rx, txt):
+                saida, metrica = "catalogo", nome
+                break
+    if not metrica:
+        motivo = "mudança de texto/UI" if re.search(r"\b(texto|interface|ui|painel)\b", txt) else "conserto pontual ou regra de processo, sem contador"
+        return "sem_metrica", motivo, None, quando
+    base = _leitura(metrica, efeito.dias_antes(quando))
+    if base is None:
+        return "sem_metrica", "sem série para %s na data de aplicação" % metrica, None, quando
+    if saida == "contador" and float(base) == 0:
+        return "sem_metrica", "contador sem histórico antes da aplicação (base 0)", None, quando
+    return saida, metrica, float(base), quando
+
+
+def aplicar_retro(mid, saida, alvo, base, quando):
+    """Grava a decisão de decidir_retro. Métrica: mesma gravação de definir_metrica, mas com a data antiga; senão marca 'sem_metrica' (fora do cartão de pendentes)."""
+    meta = efeito.META_PADRAO.get(alvo) if saida != "sem_metrica" else None
+    with db.conectar() as con:
+        if saida == "sem_metrica":
+            con.execute("UPDATE melhorias SET efeito='sem_metrica', efeito_nota=?, atualizado=? WHERE id=?", ("sem métrica possível: " + alvo, db.agora(), int(mid)))
+        else:
+            con.execute("UPDATE melhorias SET metrica=?, linha_base=?, linha_base_em=?, meta=COALESCE(meta,?), efeito='aguardando', efeito_nota='', efeito_valor=NULL, efeito_em=NULL, aplicado_em=?, evidencia_aplicacao=COALESCE(NULLIF(evidencia_aplicacao,''),'métrica retroativa (brief 106)'), atualizado=? WHERE id=?",
+                        (alvo, base, quando, meta, db.agora(), db.agora(), int(mid)))
+        db.evento(con, "melhoria", "métrica retroativa #%s → %s (%s)" % (mid, alvo, "base %s" % base if saida != "sem_metrica" else "sem métrica"))
+
+
+def pendentes_retro():
+    with db.conectar() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM melhorias WHERE estado='feita' AND ((efeito IN ('nao_mensuravel','sem_medida') AND (COALESCE(metrica,'')='' OR linha_base IS NULL)) OR efeito_nota='sem leitura em 7 dias') ORDER BY id")]
 
 
 def medir(dias=2, agora=None, forcar=False):
@@ -675,42 +915,103 @@ def medir(dias=2, agora=None, forcar=False):
     com a linha de base e a meta. Cartão sem métrica é sem_medida. Mede no máximo uma vez a cada 20 h (forcar ignora). Devolve os cartões medidos."""
     agora = agora or db.agora()
     efeito._memo.clear()
+    sincronizar()
     out = []
     for m in lista():
         if m["estado"] not in ("aplicada", "feita"):
             continue
-        if not m["evidencia_aplicacao"]:
+        if m["efeito"] in ("sem_metrica", "voltou", "sem_recorrencia"):   # esses a sentinela confere
             continue
+        if not m["aplicado_em"] and m["estado"] == "feita" and m["linha_base_em"] and m["linha_base"] is not None:
+            with db.conectar() as con:     # feita sem aplicada(): a linha de base marca o início (senão nunca seria medida)
+                con.execute("UPDATE melhorias SET aplicado_em=? WHERE id=?", (m["linha_base_em"], m["id"]))
+            m = dict(m, aplicado_em=m["linha_base_em"])
+        if not m["evidencia_aplicacao"] and not m["aplicado_em"]:
+            continue
+        if m["efeito"] == "nao_mensuravel" and m["metrica"] != "status_fixadas_dia" and _metrica_automatica(m)[0] == "status_fixadas_dia":
+            m = _preparar_medida(m["id"], quando=m["aplicado_em"] or m["atualizado"])
         if not m["efeito"]:
-            m = _iniciar(m["id"], quando=m["criado"])
-        if m["efeito"] in ("sem_medida", "nao_mensuravel") or agora - (m["aplicado_em"] or agora) < dias * 86400:
+            m = _iniciar(m["id"], quando=m["aplicado_em"] or m["atualizado"])
+        if not tem_medida(m):
+            m = _preparar_medida(m["id"], quando=m["aplicado_em"] or m["atualizado"])
+        if not tem_medida(m) or agora - (m["aplicado_em"] or agora) < dias * 86400:
             continue
         if not forcar and m["efeito_em"] and agora - m["efeito_em"] < 20 * 3600:
             continue
         desde = efeito.inicio_depois(m)
         v = _leitura(m["metrica"], efeito.dias_depois(desde, agora))
-        if m["metrica"].startswith("cmd:") and not v:      # transcript sem data por comando: contagem 0 pode ser só janela vazia, não prova nada
-            v = None
-            e = "sem_medida"
-        elif m["metrica"].startswith("tarefa:") and not v and contar_tarefa_qualquer(m["metrica"][7:], efeito.dias_depois(desde, agora)):
+        if m["metrica"].startswith("tarefa:") and not v and contar_tarefa_qualquer(m["metrica"][7:], efeito.dias_depois(desde, agora)):
             v = None      # a tarefa segue sendo criada (automática ou do gate), só saiu da contagem "à mão": não prova que funcionou
             e = "sem_medida"
         else:
             e = efeito.julgar(m["linha_base"], v, m["meta"], efeito.melhor_se(m["metrica"]))
         with db.conectar() as con:
-            con.execute("UPDATE melhorias SET efeito=?, efeito_valor=?, efeito_em=? WHERE id=?", (e, v, agora, m["id"]))
+            falha_desde = (m["falha_desde"] or m["efeito_em"] or agora) if e == "nao_funcionou" and m["efeito"] == "nao_funcionou" else agora if e == "nao_funcionou" else None
+            con.execute("UPDATE melhorias SET efeito=?, efeito_valor=?, efeito_em=?, efeito_nota=?, falha_desde=? WHERE id=?",
+                        (e, v, agora, "contagem zero sem confirmação do transcript" if e == "sem_medida" else "", falha_desde, m["id"]))
             db.evento(con, "melhoria-efeito", "#%d %s: base %s → %s (meta %s)" % (m["id"], e, m["linha_base"], v, m["meta"]))
+        if e == "nao_funcionou" and m["efeito"] == "nao_funcionou" and m["efeito_em"] and agora - m["efeito_em"] >= 3 * 86400:
+            _desinstalacao(m["id"], agora)
         out.append({"id": m["id"], "problema": m["problema"], "metrica": m["metrica"], "efeito": e, "linha_base": m["linha_base"], "efeito_valor": v, "meta": m["meta"]})
+    fechar_pendentes(agora)
     return out
 
 
 def resumo_efeito():
     """Contagem dos cartões aplicados/feitos por efeito (sem efeito gravado conta como sem_medida)."""
-    r = {"funcionou": 0, "nao_funcionou": 0, "sem_medida": 0, "nao_mensuravel": 0, "aguardando": 0}
+    r = {"funcionou": 0, "nao_funcionou": 0, "voltou": 0, "sem_recorrencia": 0, "sem_metrica": 0, "sem_medida": 0, "nao_mensuravel": 0, "aguardando": 0}
     for m in lista():
-        if m["estado"] in ("aplicada", "feita") or m["efeito"] == "nao_mensuravel":
+        if m["estado"] in ("aplicada", "feita", "desinstalada") or m["efeito"] == "nao_mensuravel":
             r[m["efeito"] if m["efeito"] in r else "sem_medida"] += 1
     return r
+
+
+def migrar_medidas():
+    """Reclassifica o estoque antigo; pode rodar novamente sem alterar cartões já revisados."""
+    with db.conectar() as con:
+        ids = [r["id"] for r in con.execute("SELECT id FROM melhorias WHERE estado IN ('feita','aplicada','aprovada') AND COALESCE(efeito,'') IN ('','sem_medida','nao_mensuravel') ORDER BY id")]
+    contagens = {"aguardando": 0, "nao_mensuravel": 0}
+    for mid in ids:
+        antigo = _get(mid)
+        novo = _preparar_medida(mid, quando=antigo["aplicado_em"] or antigo["atualizado"])
+        if any(novo[k] != antigo[k] for k in ("metrica", "meta", "linha_base", "linha_base_em", "efeito", "efeito_nota")):
+            contagens[novo["efeito"]] += 1
+    return contagens
+
+
+def migrar_legado():
+    """Migração explícita: consolida cartões antigos e corrige estados sem medida."""
+    contagens = {"sem_medida": 0, "voltou2_fundidas": 0, "voltou2_chaves": 0, "aprovacoes_auto": 0, "aprovacoes_dono": 0}
+    with db.conectar() as con:
+        for m in con.execute("SELECT * FROM melhorias ORDER BY id").fetchall():
+            if m["estado"] == "aplicada" and not tem_medida(m):
+                con.execute("UPDATE melhorias SET estado='feita', efeito='sem_medida' WHERE id=?", (m["id"],))
+                contagens["sem_medida"] += 1
+            if not m["aprovada_por"]:
+                auto = con.execute("SELECT 1 FROM eventos WHERE tipo='melhoria' AND texto LIKE ? LIMIT 1", ("melhoria #%d aprovada automaticamente%%" % m["id"],)).fetchone()
+                dono = con.execute("SELECT 1 FROM eventos WHERE tipo='melhoria' AND texto LIKE ? LIMIT 1", ("aprovada #%d →%%" % m["id"],)).fetchone()
+                if auto or dono:
+                    con.execute("UPDATE melhorias SET aprovada_por=? WHERE id=?", ("auto" if auto else "dono", m["id"]))
+                    contagens["aprovacoes_auto" if auto else "aprovacoes_dono"] += 1
+        grupos = {}
+        for m in con.execute("SELECT * FROM melhorias WHERE chave LIKE 'voltou2:%' AND estado IN ('sugerida','aprovada') ORDER BY criado,id").fetchall():
+            destino = m["projeto"] or projeto_da_melhoria(m["chave"], m["evidencia"], con)
+            chave = "voltou2:" + (destino + ":" if destino != "orquestra" else "")
+            grupos.setdefault(chave, []).append(m)
+        for chave, grupo in grupos.items():
+            mais_antiga = grupo[0]
+            evidencia = "\n".join(dict.fromkeys(l for m in grupo for l in (m["evidencia"] or "").splitlines()))
+            aprovada = next((m for m in grupo if m["estado"] == "aprovada"), None)
+            con.execute("UPDATE melhorias SET chave=?, evidencia=?, estado=?, tarefa_id=?, aprovada_por=? WHERE id=?",
+                        (chave, evidencia, "aprovada" if aprovada else mais_antiga["estado"],
+                         aprovada["tarefa_id"] if aprovada else mais_antiga["tarefa_id"],
+                         aprovada["aprovada_por"] if aprovada else mais_antiga["aprovada_por"], mais_antiga["id"]))
+            contagens["voltou2_chaves"] += int(mais_antiga["chave"] != chave)
+            for m in grupo[1:]:
+                con.execute("UPDATE melhorias SET estado='recusada', efeito_nota=?, chave=? WHERE id=?",
+                            ("fundida em melhoria #%d" % mais_antiga["id"], chave, m["id"]))
+                contagens["voltou2_fundidas"] += 1
+    return contagens
 
 
 # ------------------------------------------------------------------ rodada diária às 22:00
@@ -731,7 +1032,8 @@ def deve_rodar(agora=None):
 def rodada_diaria(agora=None):
     if not deve_rodar(agora):
         return None
-    for passo in (sincronizar, relancar):
+    from . import triagem
+    for passo in (triagem.triar, sincronizar, relancar):
         try:
             passo()
         except Exception as e:
@@ -743,6 +1045,12 @@ def rodada_diaria(agora=None):
     except Exception as e:
         with db.conectar() as con:
             db.evento(con, "melhoria", "medir falhou: %s" % e)
+    try:
+        from . import sentinela
+        sentinela.rodar()
+    except Exception as e:
+        with db.conectar() as con:
+            db.evento(con, "melhoria", "sentinela falhou: %s" % e)
     if novas:
         try:
             from . import notificar

@@ -31,6 +31,8 @@ METRICAS = {
     "turnos_espera_dia": ("Turnos de espera (Monitor/sleep/until) nos orquestradores", "turnos/dia", "menor"),
     "leituras_executor": ("Leituras de arquivo por sessão de executor", "leituras/sessão", "menor"),
     "contexto_opus_turno": ("Contexto médio por turno do Opus", "tokens/turno", "menor"),
+    "travadas_dia": ("Alertas TRAVADA por dia", "alertas/dia", "menor"),
+    "status_fixadas_dia": ("Consultas de status de sessões fixadas", "comandos/dia", "menor"),
 }
 DIARIAS = ("custo_dia", "custo_dia_opus", "custo_dia_sonnet", "rodadas_igual_dia", "minutos_gate", "minutos_gate_maquina", "minutos_build", "saida_grande_dia", "piso_primeiro_turno",
            "custo_rodada_dia", "custo_zelador_dia", "turnos_espera_dia", "leituras_executor", "contexto_opus_turno")
@@ -245,6 +247,23 @@ def valor(metrica, dias, agora=None):
     dias = list(dias)
     if not dias:
         return None
+    if metrica == "status_fixadas_dia":
+        from . import melhorias
+        chave = (metrica, tuple(dias))
+        if chave in _memo:
+            return _memo[chave]
+        vistos, total = set(), 0
+        for arq in glob.glob(os.path.join(config.claude_home(), "projects", "*", "*.jsonl")):
+            for cmd, dia in melhorias._bash_do_transcript(arq, com_dia=True):
+                if dia in dias:
+                    vistos.add(dia)
+                    total += bool(re.search(r"\borq\s+status\b.*--fixadas\b", cmd))
+        _memo[chave] = total / len(dias) if vistos else None
+        return _memo[chave]
+    if metrica == "travadas_dia":
+        with db.conectar() as con:
+            n = con.execute("SELECT COUNT(*) FROM eventos WHERE tipo='alerta' AND texto LIKE '%%TRAVADA%%' AND date(quando, 'unixepoch', 'localtime') IN (%s)" % ",".join("?" * len(dias)), dias).fetchone()[0]
+        return n / len(dias)
     if metrica in DIARIAS:
         return agregar(por_dia(metrica, dias), dias)
     if metrica in METRICAS:
@@ -263,9 +282,15 @@ def valor(metrica, dias, agora=None):
     from . import melhorias
     if metrica.startswith("tarefa:"):
         return melhorias.contar_tarefa(metrica[7:], dias) / len(dias)
+    if metrica.startswith("tarefa_qualquer:"):
+        return melhorias.contar_tarefa_qualquer(metrica[16:], dias) / len(dias)
+    if metrica.startswith("pr_retornos:"):
+        with db.conectar() as con:
+            n = con.execute("SELECT COUNT(*) FROM pr_retornos r JOIN tarefas t ON t.id=r.tarefa_id WHERE t.projeto=? AND r.historico=0 AND r.dia IN (%s)" % ",".join("?" * len(dias)), [metrica[12:], *dias]).fetchone()[0]
+        return n * 7 / len(dias)
     if metrica.startswith("cmd:"):
-        horas = max(24.0, (time.time() - datetime.strptime(min(dias), "%Y-%m-%d").timestamp()) / 3600)
-        return melhorias.contar_cmd(metrica[4:], horas) / (horas / 24)
+        n = melhorias.contar_cmd_dias(metrica[4:], dias)
+        return n / len(dias) if n is not None else None
     return None
 
 

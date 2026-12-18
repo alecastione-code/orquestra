@@ -99,9 +99,10 @@ class TestAplicarEMedir(BaseEfeito):
         m = melhorias._get(mid)
         self.assertEqual((m["linha_base"], m["linha_base_em"]), (321.5, 1794000000.0))
 
-    def test_sem_metrica_vira_sem_medida(self):
+    def test_sem_metrica_vira_nao_mensuravel(self):
         mid = melhorias.registrar(cartao("a:3"), "manual", estado="aplicada")
-        self.assertEqual(melhorias._get(mid)["efeito"], "sem_medida")
+        self.assertEqual(melhorias._get(mid)["efeito"], "nao_mensuravel")
+        self.assertTrue(melhorias._get(mid)["efeito_nota"])
 
     def test_medir_respeita_dias_e_marca_efeito(self):
         with mock.patch.object(efeito, "valor", return_value=100.0):
@@ -114,7 +115,7 @@ class TestAplicarEMedir(BaseEfeito):
         with mock.patch.object(efeito, "valor", side_effect=lambda m, dias, agora=None: 60.0 if len(dias) else None):
             r = melhorias.medir(dias=2)
         self.assertEqual(melhorias._get(novo)["efeito"], "aguardando")      # só tem 0 dia
-        self.assertEqual(melhorias._get(sem)["efeito"], "sem_medida")
+        self.assertEqual(melhorias._get(sem)["efeito"], "nao_mensuravel")
         m = melhorias._get(velho)
         self.assertEqual((m["efeito"], m["efeito_valor"]), ("funcionou", 60.0))
         self.assertIsNotNone(m["efeito_em"])
@@ -136,8 +137,8 @@ class TestAplicarEMedir(BaseEfeito):
         g = por["metrica:gate_1a"]
         self.assertEqual((g["metrica"], g["linha_base"], g["meta"]), ("gate_1a", 90.0, 80.0))
         self.assertAlmostEqual(g["linha_base_em"], t, delta=1)
-        self.assertEqual(por["skill-otimizar:x"]["efeito"], "sem_medida")
-        self.assertEqual(por["metrica:tempo_ar"]["efeito"], "sem_medida")   # métrica sem série na data: sem linha de base
+        self.assertEqual(por["skill-otimizar:x"]["efeito"], "nao_mensuravel")
+        self.assertEqual(por["metrica:tempo_ar"]["efeito"], "nao_mensuravel")   # métrica sem série na data: sem linha de base
         self.assertEqual(por["metrica:tempo_ar"]["metrica"], "tempo_ar")
 
     def test_feita_sem_uso_nao_inicia_medicao(self):
@@ -337,14 +338,14 @@ class TestCli(BaseEfeito):
         self.assertEqual((m["estado"], m["metrica"], m["linha_base"], m["meta"], m["efeito"]), ("aplicada", "custo_dia_opus", 227.5, 200.0, "aguardando"))
         self.assertEqual(time.strftime("%Y-%m-%d", time.localtime(m["linha_base_em"])), "2026-11-09")
 
-    def test_comando_com_contagem_zero_fica_sem_medida(self):
+    def test_comando_com_contagem_zero_confirmada_funcionou(self):
         with mock.patch.object(efeito, "valor", return_value=5.0):
             mid = melhorias.registrar(cartao("repetido-cmd:abc", "Comando rodado 5× nas sessões", metrica="cmd:abc"), "manual", estado="aplicada")
         self.velho(mid, 3)
         with mock.patch.object(efeito, "valor", return_value=0.0):
             melhorias.medir(dias=2)
         m = melhorias._get(mid)
-        self.assertEqual((m["efeito"], m["efeito_valor"]), ("sem_medida", None))
+        self.assertEqual((m["efeito"], m["efeito_valor"]), ("funcionou", 0.0))
 
     def test_trocar_metrica_recalcula_base_e_meta(self):
         mid = melhorias.registrar(cartao("t:1", metrica="custo_dia", linha_base=100.0), "manual", estado="aplicada")
@@ -356,7 +357,7 @@ class TestCli(BaseEfeito):
 
     def test_analisar_dia_tambem_mede(self):
         with mock.patch("orquestra.melhorias.medir", return_value=[]) as med:
-            orq("melhorias", "analisar", "--dia")
+            orq("melhorias", "analisar")
         med.assert_called_once()
 
     def test_rodada_diaria_mede(self):

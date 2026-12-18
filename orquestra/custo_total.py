@@ -156,6 +156,8 @@ def relatorio(periodo="semana", por="classe", agora=None):
         if r["orquestrador"] and r["fonte"] == "claude":
             orq[(r["dia"], r["sessao"])].append(r)
     diretas, delegadas = [], []
+    def tokens(rs):
+        return sum(sum(r.get(k, 0) or 0 for k in ("tin", "tout", "cache_leitura", "cache_escrita")) for r in rs)
     ids_ajustes = {a["id"] for aa in ajustes.values() for a in aa}
     for t in tarefas:
         if t["estado"] == "aguardando" and not t["entrega"] or t["id"] in ids_ajustes:
@@ -177,6 +179,8 @@ def relatorio(periodo="semana", por="classe", agora=None):
                 "gate": None, "gate_motivo": "CI/release-local sem custo ligado ao PR", "cota_pts": 0.0,
                 "claude_cota_pts": 0.0,
                 "sessao_mae": t["sessao_mae"] or "", "direta": direct}
+        item["tokens_executor"] = tokens(r for r in rr + [r for a in ajustes[t["id"]] for r in por_id[a["id"]]] if not r["orquestrador"])
+        item["tokens_orquestrador"] = 0
         for a in ajustes[t["id"]]:
             item["retrabalho"] += _executor_api(a, por_id[a["id"]], tab)
         custos_opus = [_tokens_opus(x, por_id[x["id"]], tab) for x in [t] + ajustes[t["id"]]]
@@ -191,16 +195,20 @@ def relatorio(periodo="semana", por="classe", agora=None):
         if t["sessao_mae"]:
             owners[t["sessao_mae"]].append(t)
     day_pool = defaultdict(float)
+    day_tokens = defaultdict(int)
     direct_ids = {t["id"] for t in diretas}
     for (dia, sessao), rs in orq.items():
         rs = [r for r in rs if r["tarefa_id"] not in direct_ids]
         amount = sum(r["brl"] for r in rs)
+        quantidade = tokens(rs)
         linked = owners.get(sessao, [])
         if len(linked) == 1 and linked[0]["dia"] == dia:
             linked[0]["orquestrador"] += amount
+            linked[0]["tokens_orquestrador"] += quantidade
             linked[0]["atribuicao"] = "sessao_mae"
         else:
             day_pool[dia] += amount
+            day_tokens[dia] += quantidade
     by_day = defaultdict(list)
     for t in delegadas:
         by_day[t["dia"]].append(t)
@@ -209,6 +217,7 @@ def relatorio(periodo="semana", por="classe", agora=None):
         for t in group:
             if day_pool[dia]:
                 t["orquestrador"] += day_pool[dia] * (t["executor"] / total if total else 1 / len(group))
+                t["tokens_orquestrador"] += round(day_tokens[dia] * (t["executor"] / total if total else 1 / len(group)))
                 t["atribuicao"] = "rateio" if t["atribuicao"] is None else "sessao_mae+rateio"
     # Claude points are observed for the day; unlinked sessions keep their share.
     claude_api_dia = defaultdict(float)
@@ -226,6 +235,7 @@ def relatorio(periodo="semana", por="classe", agora=None):
                 t["claude_cota_pts"] = points * t["orquestrador"] / total
                 t["cota_pts"] += t["claude_cota_pts"]
     for t in diretas:
+        t["tokens_orquestrador"] = tokens(r for r in por_id[t["id"]] if r["fonte"] == "claude" and r["orquestrador"])
         start = datetime.strptime(t["dia"], "%Y-%m-%d").timestamp()
         points = db.cota_consumo("claude-semanal", start, start + 86400)
         total = claude_api_dia[t["dia"]]

@@ -8,14 +8,16 @@ class TestBriefTemplates(unittest.TestCase):
         for tipo in ("codigo", "conserto", "bug"):
             with self.subTest(tipo=tipo):
                 texto = brief.novo("Tarefa", tipo=tipo)
-                for secao in ("## Casos que têm de funcionar", "## Não pode quebrar", "## Regras do dono que valem aqui"):
+                for secao in ("## Casos que têm de funcionar", "## Não pode quebrar", "## Retornos anteriores da revisão", "## Regras do dono que valem aqui"):
                     self.assertIn(secao, texto)
                 self.assertIn("Cada caso e cada contraexemplo vira teste; rode os testes novos SEM o conserto", texto)
+                self.assertIn("orq retrabalho --dias 7 --json", texto)
 
     def test_leitura_e_mecanico_nao_incluem_casos(self):
         for texto in (brief.novo("Leitura", tipo="leitura"), brief.novo("Código", tipo="codigo", mecanico=True)):
             self.assertNotIn("## Casos que têm de funcionar", texto)
             self.assertNotIn("## Não pode quebrar", texto)
+            self.assertNotIn("## Retornos anteriores da revisão", texto)
             self.assertNotIn("## Regras do dono que valem aqui", texto)
             self.assertNotIn("Cada caso e cada contraexemplo vira teste", texto)
 

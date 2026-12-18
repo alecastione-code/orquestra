@@ -18,6 +18,11 @@ def _gh():
     return shutil.which("gh", path=path), path
 
 
+def gh_exe():
+    """gh do PATH; sob o launchd (sem ~/.local/bin no PATH) cai nas pastas conhecidas."""
+    return shutil.which("gh") or _gh()[0] or "gh"
+
+
 def _rodar(args, timeout=25, texto=False):
     if os.environ.get("ORQUESTRA_SEM_GH"):
         raise RuntimeError("gh desligado (ORQUESTRA_SEM_GH)")

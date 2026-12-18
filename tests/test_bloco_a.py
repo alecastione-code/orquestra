@@ -69,6 +69,56 @@ class TestEsperar(Base):
         self.assertEqual(esperar.parse_timeout("2h"), 7200)
         self.assertEqual(esperar.parse_timeout("10"), 600)
 
+    def test_pr_ignora_ruido_e_outro_pr(self):
+        fila = self.escreve("logs/fila.out", "09:00 #865 FALHOU antigo\n")
+        def dormir(_):
+            with open(fila, "a") as f:
+                f.write("09:01 #865 gate falhou, rerun\n09:02 #865 refila\n"
+                        "From origin\nHEAD is now abc\n* branch main\n"
+                        "09:03 #865 failed to get runs\n09:04 #8650 MERGED\n"
+                        "09:05 #866 MERGED\n09:06 #865 FALHOU 2x\n")
+        self.assertEqual(esperar.esperar(prs=[865], dormir=dormir, timeout=5),
+                         (0, "PR #865: 09:06 #865 FALHOU 2x"))
+
+    def test_pr_eventos_decisivos(self):
+        fila = self.escreve("logs/fila.out", "")
+        for evento in ("MERGED", "BLOQUEADO", "REVISAR", "revisado por Ana", "fim rc=1"):
+            def dormir(_):
+                with open(fila, "a") as f:
+                    f.write("#865 " + evento + "\n")
+            self.assertEqual(esperar.esperar(prs=[865], dormir=dormir, timeout=5)[1],
+                             "PR #865: #865 " + evento)
+
+    def test_varias_feitas_primeira_concluida_e_cli(self):
+        a = db.tarefa_nova("a", nivel=0)
+        b = db.tarefa_nova("b", nivel=0)
+        db.tarefa_pegar(b, "agente")
+        db.tarefa_feita(b, "pronta")
+        for args in (("--feita", str(a), "--feita", str(b)),
+                     ("--feita", "%s,%s" % (a, b))):
+            cod, linha = orq("esperar", *args, "--timeout", "2h")
+            self.assertEqual(cod, 0)
+            self.assertIn("FEITA #%d" % b, linha)
+
+    def test_arquivo_ignora_vaga_e_combina_condicoes(self):
+        log = self.escreve("cruzada.out", "APROVADO antigo\n")
+        outro = self.escreve("outro.out", "")
+        fila = self.escreve("logs/fila.out", "")
+        def dormir(_):
+            with open(log, "a") as f:
+                f.write("SEM-VAGA APROVADO\nrc=3 APROVADO\nVAGA LIVRE APROVADO\n")
+            with open(outro, "a") as f:
+                f.write("APROVADO cruzada\n")
+            with open(fila, "a") as f:
+                f.write("#865 gate falhou, rerun\n")
+        cod, linha = esperar.esperar(prs=[865], arquivos=[(log, "APROVADO"), (outro, "APROVADO")],
+                                    dormir=dormir, timeout=5)
+        self.assertEqual((cod, linha), (0, "LOG outro.out: APROVADO cruzada"))
+        cod, linha = orq("esperar", "--arquivo", log, "--padrao", "APROVADO",
+                          "--arquivo", outro, "--padrao", "APROVADO", "--timeout", "0s")
+        self.assertEqual(cod, 2)
+        self.assertEqual(len(linha.splitlines()), 1)
+
 
 class TestLancar(Base):
     def setUp(self):
@@ -96,22 +146,25 @@ class TestLancar(Base):
         self.assertIn("# T900 — Fazer a coisa", log)
         self.assertIn("exit 3", log)  # rodapé que o ao-vivo lê como código de saída
 
-    def test_luna_e_nivel_1(self):
+    def test_luna_desligada_usa_nivel_2_e_peso_leve(self):
         r = lancar.lancar(self.brief, "gpt-6-luna", os.path.join(self.tmp, "wt"))
-        self.assertEqual(db.tarefa(r["tarefa"])["nivel"], 1)
+        self.assertEqual(db.tarefa(r["tarefa"])["nivel"], 2)
+        with db.conectar() as con:
+            self.assertEqual(con.execute("SELECT peso FROM fila_codex WHERE tarefa_id=?", (r["tarefa"],)).fetchone()["peso"], "leve")
 
     def test_sol_trocado_quando_cota_estoura(self):
-        cota = {"agente": "codex", "estoura": True, "ritmo_atual": 17.1,
-                "ritmo_permitido": 13.8, "previsao_fim_pct": 120}
-        with mock.patch("orquestra.lancar.db.cotas", return_value=[cota]):
+        cota = {"agente": "codex", "estoura": True, "ritmo_atual": 17.1, "usado_pct": 86.0,
+                "ritmo_permitido": 13.8, "previsao_fim_pct": 120, "restante": 14.0}
+        with mock.patch("orquestra.lancar.db.cotas", return_value=[cota]), \
+             mock.patch.object(lancar, "_limites_executor", return_value=dict(lancar._limites_executor(), luna_para_sol=False)):
             r = lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"))
         self.assertEqual(r["modelo"], "gpt-6-luna")
         self.assertEqual(db.tarefa(r["tarefa"])["modelo"], "gpt-6-luna")
-        self.assertEqual(r["aviso"], "cota do Codex acima do ritmo (prev. 120%): sol trocado por luna até renovar; use --urgente ou --forcar para manter sol")
+        self.assertEqual(r["aviso"], "Codex 86% usado agora (teto do sol 85): sol trocado por luna até renovar; use --urgente ou --forcar para manter sol")
 
     def test_sol_mantido_quando_urgente_ou_forcar(self):
-        cota = {"agente": "codex", "estoura": True, "ritmo_atual": 17.1,
-                "ritmo_permitido": 13.8, "previsao_fim_pct": 120}
+        cota = {"agente": "codex", "estoura": True, "ritmo_atual": 17.1, "usado_pct": 86.0,
+                "ritmo_permitido": 13.8, "previsao_fim_pct": 120, "restante": 14.0}
         with mock.patch("orquestra.lancar.db.cotas", return_value=[cota]):
             for flags in ({"urgente": True}, {"forcar": True}):
                 r = lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"), **flags)
@@ -119,22 +172,23 @@ class TestLancar(Base):
                 self.assertIsNone(r["aviso"])
 
     def test_sol_no_ritmo_e_luna_sem_cota_deixam_modelo(self):
-        em_dia = {"agente": "codex", "estoura": False, "ritmo_atual": 13.8,
-                  "ritmo_permitido": 13.8, "previsao_fim_pct": 95}
+        em_dia = {"agente": "codex", "estoura": True, "ritmo_atual": 40.0, "usado_pct": 14.0,
+                  "ritmo_permitido": 13.8, "previsao_fim_pct": 120, "restante": 86.0}
         with mock.patch("orquestra.lancar.db.cotas", return_value=[em_dia]):
             r = lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"))
         self.assertEqual((r["modelo"], r["aviso"]), ("gpt-6-sol", None))
-        with mock.patch("orquestra.lancar.db.cotas", return_value=[]):
+        with mock.patch("orquestra.lancar.db.cotas", return_value=[]), \
+             mock.patch.object(lancar, "_limites_executor", return_value=dict(lancar._limites_executor(), luna_para_sol=False)):
             r = lancar.lancar(self.brief, "gpt-6-luna", os.path.join(self.tmp, "wt"))
         self.assertEqual((r["modelo"], r["aviso"]), ("gpt-6-luna", None))
 
     def test_cli_avisa_troca_de_sol(self):
-        cota = {"agente": "codex", "estoura": True, "ritmo_atual": 17.1,
-                "ritmo_permitido": 13.8, "previsao_fim_pct": 120}
+        cota = {"agente": "codex", "estoura": True, "ritmo_atual": 17.1, "usado_pct": 86.0,
+                "ritmo_permitido": 13.8, "previsao_fim_pct": 120, "restante": 14.0}
         err = io.StringIO()
         with mock.patch("orquestra.lancar.db.cotas", return_value=[cota]), mock.patch("sys.stderr", err):
             cli.main(["lancar", "codex", "--brief", self.brief, "--dir", os.path.join(self.tmp, "wt")], io.StringIO())
-        self.assertIn("cota do Codex acima do ritmo (prev. 120%)", err.getvalue())
+        self.assertIn("Codex 86% usado agora (teto do sol 85)", err.getvalue())
 
     def test_tarefa_nova_aviso_somente_execucao_claude(self):
         err = io.StringIO()

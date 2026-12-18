@@ -19,7 +19,9 @@
       "qa": "qa",
       "prova_pr": {
         "comando": "npm test\\b",
-        "saida": "(#|ℹ) fail 0\\b"
+        "saida": "(#|ℹ) fail 0\\b",
+        "rodar": ["npm", "test"],
+        "timeout_s": 900
       },
       "causas": {
         "timeout-api": [
