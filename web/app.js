@@ -232,9 +232,10 @@ function telaExecutores() {
     as.length ? as.map(tarefaAuto) : h("div", { class: "vazio" }, "Nenhum executor registrado ainda."));
 }
 function telaConversa() {
+  const remetente = V?.projeto_acompanhado ? "dono" : "você";
   const para = h("input", { id: "msg-para", placeholder: "Para (orquestrador, codex, …)", value: "orquestrador", onfocus() { digitando = true; }, onblur() { digitando = false; } });
-  const enviar = async () => { const t = $("#msg-txt"); if (!t.value.trim()) return; await api("/api/mensagens", { de: "dono", para: $("#msg-para").value, texto: t.value }); t.value = ""; await carregar(); };
-  const txt = h("input", { id: "msg-txt", placeholder: "Mensagem do dono", onfocus() { digitando = true; }, onblur() { digitando = false; }, onkeydown(e) { if (e.key === "Enter") enviar(); } });
+  const enviar = async () => { const t = $("#msg-txt"); if (!t.value.trim()) return; await api("/api/mensagens", { de: remetente, para: $("#msg-para").value, texto: t.value }); t.value = ""; await carregar(); };
+  const txt = h("input", { id: "msg-txt", placeholder: "Mensagem de " + remetente, onfocus() { digitando = true; }, onblur() { digitando = false; }, onkeydown(e) { if (e.key === "Enter") enviar(); } });
   return h("section", { class: "card" }, h("h2", {}, "Conversa entre agentes"),
     h("div", { class: "form", style: "grid-template-columns:1fr 3fr auto" }, para, txt, h("button", { class: "btn", onclick: enviar }, "Enviar")),
     cacheMsg.some((m) => !m.lida) ? h("div", { class: "rec" }, h("button", { class: "btn sec", onclick: async () => { await api("/api/mensagens", { acao: "lidas" }); await carregar(); } }, "Marcar todas como lidas")) : null,
@@ -279,7 +280,7 @@ function spark(hist, cor) {
 const ESTADO = { ativa: ["Ativa", "#5fd39a"], quieta: ["Quieta", "#a9aaa5"], travada: ["Travada", "#ff5d5d"], pausada: ["Pausada", "#f5c542"],
   esperando_dono: ["Esperando o dono", "#7cb7ff"], terminou: ["Terminou", "#5fd39a"], falhou: ["Falhou", "#ff5d5d"] };
 function cartaoAV(i) {
-  const [rot, cor] = ESTADO[i.estado] || [i.estado, "#a9aaa5"];
+  const [rot, cor] = i.estado === "esperando_dono" && !V?.projeto_acompanhado ? ["Esperando você", "#7cb7ff"] : ESTADO[i.estado] || [i.estado, "#a9aaa5"];
   return h("div", { class: "av" + (i.estado === "travada" || i.estado === "falhou" ? " mal" : "") },
     h("div", { class: "av-topo" }, h("div", {}, h("b", {}, i.titulo || i.nome), tagN(i.nivel), h("span", { class: "tag n0" }, i.modelo), i.detalhe ? h("small", { style: "display:block;color:var(--mudo)" }, i.detalhe) : null),
       h("span", { class: "est", style: "color:" + cor + ";border-color:" + cor }, rot)),
@@ -306,7 +307,7 @@ function telaAoVivo() {
   const d = cacheAV; if (!d) return h("div", { class: "vazio" }, "Carregando…");
   const r = d.resumo;
   return h("div", {}, h("div", { class: "kpis", style: "margin-bottom:14px" },
-    [["ativa", "Ativas"], ["travada", "Travadas"], ["pausada", "Pausadas"], ["esperando_dono", "Esperando o dono"], ["falhou", "Falhas"]].map(([k, n]) =>
+    [["ativa", "Ativas"], ["travada", "Travadas"], ["pausada", "Pausadas"], ["esperando_dono", V?.projeto_acompanhado ? "Esperando o dono" : "Esperando você"], ["falhou", "Falhas"]].map(([k, n]) =>
       h("div", { class: "kpi" }, h("b", { style: (k === "travada" || k === "falhou") && r[k] ? "color:var(--mal)" : "" }, r[k]), h("span", {}, n)))),
     h("p", { class: "vazio" }, "Atualiza a cada 3 s · energia: " + d.energia),
     h("div", { class: "avgrade" }, d.itens.length ? d.itens.map(cartaoAV) : h("div", { class: "vazio" }, "Nenhum agente ou tarefa rodando.")));
@@ -325,6 +326,7 @@ function telaDia() {
 const GATE = { falhou: ["Gate falhou", "#ff5d5d"], pendente: ["Rodando", "#f5c542"], ok: ["Gate ok", "#5fd39a"], "sem checks": ["Sem checks", "#a9aaa5"], "fora da vez": ["Fora da vez", "#a9aaa5"] };
 function telaProjeto() {
   const d = cacheST; if (!d) return h("div", { class: "vazio" }, "Carregando…");
+  if (d.aviso) return h("div", { class: "alerta" }, d.aviso);
   return h("div", { class: "grade" },
     d.erro ? h("div", { class: "c12" }, h("div", { class: "alerta" }, "Não consegui ler o GitHub: " + d.erro)) : null,
     h("section", { class: "card c7" }, h("h2", {}, "Fila de PRs", h("em", {}, d.prs.length + " abertos")),
@@ -338,6 +340,7 @@ function telaProjeto() {
 }
 
 function telaMelhorias() {
+  if (!V?.projeto_acompanhado) return h("div", { class: "alerta" }, "não configurado: veja docs/ADVANCED.md");
   const l = cacheML || [];
   const agir = (m, ac) => h("button", { class: ac === "recusar" ? "sec" : "", onclick: async () => { try { await api("/api/melhorias/" + m.id, { acao: ac }); await carregar(); } catch (e) { alert(e.message); } } }, { aprovar: "Aprovar", recusar: "Recusar", feita: "Marcar feita" }[ac]);
   const campo = (rot, v) => v ? h("p", { class: "ef" }, h("strong", {}, rot + ": "), v) : null;
@@ -389,7 +392,7 @@ function telaCustos() {
         h("a", { class: "btn", href: "/api/custos.md" + q, download: "custos.md", style: "text-decoration:none" }, "Markdown")),
       h("div", { class: "kpis" },
         h("div", { class: "kpi" }, h("b", {}, brl(d.total_brl)), h("span", {}, "total equivalente a preço de API")),
-        h("div", { class: "kpi" }, h("b", {}, brl(d.partes.claude)), h("span", {}, "Claude: equivalente a preço de API (o plano do dono não é cobrado assim)")),
+        h("div", { class: "kpi" }, h("b", {}, brl(d.partes.claude)), h("span", {}, "Claude: " + d.rotulo_claude)),
         h("div", { class: "kpi" }, h("b", {}, brl(d.partes.codex)), h("span", {}, d.codex.cota_pct + "% da cota do ciclo atual · " + d.codex.pontos_periodo + " pts no período")),
         h("div", { class: "kpi" }, h("b", {}, brl(d.partes.maquina + d.partes.ci)), h("span", {}, d.maquina.kwh + " kWh (máquina + CI)")),
         h("div", { class: "kpi" }, h("b", { style: "color:var(--ok)" }, brl(d.economia_vs_orquestrador)), h("span", {}, "economia vs. tudo no orquestrador")),
@@ -416,6 +419,7 @@ function miniSerie(c) {
 }
 function telaMetricas() {
   const d = cacheMT; if (!d) return h("div", { class: "vazio" }, "Carregando…");
+  if (d.aviso) return h("div", { class: "alerta" }, d.aviso);
   return h("div", {}, h("p", { class: "vazio" }, "O que medir para melhorar sem fim — 4 semanas, a mais recente à direita. Metas da skill orquestrar (economia-e-qualidade.md)."),
     h("div", { class: "avgrade" }, d.cartoes.map((c) => h("div", { class: "av" + (c.estado === "ruim" ? " mal" : "") },
       h("div", { class: "av-topo" }, h("b", {}, c.titulo), h("span", { class: "est", style: "color:" + (c.estado === "ruim" ? "#ff5d5d" : c.estado === "ok" ? "#5fd39a" : "#a9aaa5") + ";border-color:currentColor" }, c.estado)),
@@ -488,6 +492,7 @@ function camada(n, i) {
 }
 function telaHierarquia() {
   const d = cacheHI; if (!d) return h("div", { class: "vazio" }, "Carregando…");
+  if (d.aviso) return h("div", { class: "alerta" }, d.aviso);
   if (d.erro) return h("div", { class: "alerta" }, d.erro);
   const l = d.lateral, r = d.resumo;
   const cartao = (v, t, cls) => h("div", { class: "pir-k " + (cls || "") }, h("b", {}, v), h("span", {}, t));

@@ -41,6 +41,9 @@ def _dur(s):
 def _ao_vivo():
     """Pede ao servidor (tem o histórico de CPU); sem servidor, tira uma fotografia local."""
     import urllib.request
+    if os.environ.get("ORQUESTRA_HOME") or os.environ.get("ORQUESTRA_DB"):
+        from . import aovivo
+        return aovivo.AMOSTRADOR.amostrar()
     try:
         with urllib.request.urlopen("http://127.0.0.1:4747/api/ao-vivo", timeout=3) as r:
             return json.loads(r.read())
@@ -52,7 +55,7 @@ def _ao_vivo():
 def _status_do_servidor(fixadas):
     """O servidor já tem as ~5.000 sessões do app em cache: responde em milissegundos o que a CLI leva 2–3 s para ler do zero.
     None (calcula local) com banco de teste/cópia (ORQUESTRA_DB) ou sem servidor."""
-    if os.environ.get("ORQUESTRA_DB"):
+    if os.environ.get("ORQUESTRA_DB") or os.environ.get("ORQUESTRA_HOME"):
         return None
     import urllib.parse
     import urllib.request
@@ -65,7 +68,7 @@ def _status_do_servidor(fixadas):
         return None
 
 
-def montar():
+def montar(tudo=False):
     p = argparse.ArgumentParser(prog="orq", description="Quadro comum de orquestração (Claude + Codex).")
     s = p.add_subparsers(dest="cmd", required=True)
 
@@ -82,7 +85,7 @@ def montar():
     ef = s.add_parser("encerrar-fundo", help="encaminha para o encerrar-fundo instalado")
     ef.add_argument("args", nargs=argparse.REMAINDER)
 
-    t = s.add_parser("tarefa").add_subparsers(dest="sub", required=True)
+    t = s.add_parser("tarefa", help="cria e acompanha tarefas").add_subparsers(dest="sub", required=True)
     n = t.add_parser("nova"); n.add_argument("titulo"); n.add_argument("--nivel", type=int, default=2)
     n.add_argument("--projeto", default=""); n.add_argument("--brief", default=""); n.add_argument("--executor", default="")
     n.add_argument("--tipo", default=""); n.add_argument("--quando-sobrar", "--nao-urgente", dest="quando_sobrar", action="store_true")
@@ -108,18 +111,18 @@ def montar():
     pm.add_argument("--pr", type=int); pm.add_argument("--pr-novo", action="store_true")
     tp.add_argument("--branch"); tp.add_argument("--resultado"); tp.add_argument("--urgente", action="store_true")
 
-    m = s.add_parser("msg"); m.add_argument("para"); m.add_argument("texto"); m.add_argument("--de", default=None)
-    ms = s.add_parser("msgs"); ms.add_argument("--agente", default=None); ms.add_argument("--todas", action="store_true")
+    m = s.add_parser("msg", help="envia uma mensagem"); m.add_argument("para"); m.add_argument("texto"); m.add_argument("--de", default=None)
+    ms = s.add_parser("msgs", help="lista mensagens"); ms.add_argument("--agente", default=None); ms.add_argument("--todas", action="store_true")
 
-    c = s.add_parser("cota"); c.add_argument("agente", nargs="?"); c.add_argument("--usado", type=float)
+    c = s.add_parser("cota", help="consulta ou informa a cota de um agente"); c.add_argument("agente", nargs="?"); c.add_argument("--usado", type=float)
     c.add_argument("--renova", default=None); c.add_argument("--janela-h", type=float, default=None); c.add_argument("--json", default=None, metavar="ARQUIVO")
     ci = s.add_parser("cotas-informar"); ci.add_argument("arquivo", help="arquivo JSON ou - para stdin: {plan:{windows:[{label,percentUsed,resetsAt}]}}")
-    s.add_parser("cotas")
-    ex = s.add_parser("executor"); ex.add_argument("--json", action="store_true"); ex.add_argument("--fila", type=int)
+    s.add_parser("cotas", help="mostra as cotas dos agentes")
+    ex = s.add_parser("executor", help="mostra o estado do executor"); ex.add_argument("--json", action="store_true"); ex.add_argument("--fila", type=int)
 
     pl = s.add_parser("pulso"); pl.add_argument("--agente", default=None); pl.add_argument("nota", nargs="?", default="")
 
-    pj = s.add_parser("projeto").add_subparsers(dest="sub", required=True)
+    pj = s.add_parser("projeto", help="lista e consulta projetos").add_subparsers(dest="sub", required=True)
     pn = pj.add_parser("novo"); pn.add_argument("nome"); pn.add_argument("--descricao", default="")
     pj.add_parser("lista")
     pv = pj.add_parser("ver"); pv.add_argument("nome", nargs="?", default=None); pv.add_argument("--json", action="store_true")
@@ -129,7 +132,7 @@ def montar():
     es = s.add_parser("esperar"); es.add_argument("--falha", action="store_true"); es.add_argument("--merge", action="store_true")
     es.add_argument("--feita", action="append"); es.add_argument("--pr", type=int, action="append"); es.add_argument("--arquivo", action="append"); es.add_argument("--padrao", action="append")
     es.add_argument("--travada", action="store_true"); es.add_argument("--timeout", default="55m")
-    lc = s.add_parser("lancar"); lc.add_argument("executor", choices=["codex"]); lc.add_argument("--brief", required=True)
+    lc = s.add_parser("lancar", help="lança uma tarefa no Codex"); lc.add_argument("executor", choices=["codex"]); lc.add_argument("--brief", required=True)
     lc.add_argument("--modelo", default="gpt-6-sol"); lc.add_argument("--dir", required=True); lc.add_argument("--titulo"); lc.add_argument("--projeto", default="")
     lc.add_argument("--forcar", action="store_true")
     lc.add_argument("--substitui", type=int, help="tarefa nova/bloqueada N que esta relançamento substitui")
@@ -139,7 +142,7 @@ def montar():
     lc.add_argument("--branch"); lc.add_argument("--resultado"); lc.add_argument("--avisar"); lc.add_argument("--esperar", action="store_true")
     lc.add_argument("--sandbox", choices=["read-only", "workspace-write", "danger-full-access"])
     lc.add_argument("--motivo-acesso")
-    vg = s.add_parser("vagas"); vg.add_argument("--json", action="store_true")
+    vg = s.add_parser("vagas", help="mostra as vagas e tarefas em espera"); vg.add_argument("--json", action="store_true")
     jb = s.add_parser("jobs"); jb.add_argument("--json", action="store_true"); jb.add_argument("--encerrar-vencidos", action="store_true"); jb.add_argument("--seco", action="store_true")
     ew = s.add_parser("_esperar-vaga"); ew.add_argument("id", type=int)
     fl = s.add_parser("_finalizar-lancamento"); fl.add_argument("id"); fl.add_argument("rc", type=int)
@@ -180,7 +183,7 @@ def montar():
     retr = s.add_parser("retrabalho"); retr.add_argument("--dias", type=int, default=7); retr.add_argument("--json", action="store_true")
     retr.add_argument("--reconstruir", action="store_true"); retr.add_argument("--aplicar", action="store_true")
     ex = s.add_parser("executores"); ex.add_argument("--json", action="store_true"); ex.add_argument("--limite", type=int, default=15)
-    st_ = s.add_parser("status"); st_.add_argument("--json", action="store_true"); st_.add_argument("--fixadas", default="", help="ids (local_… ou CLI) das sessões fixadas, separados por vírgula")
+    st_ = s.add_parser("status", help="mostra as sessões em andamento"); st_.add_argument("--json", action="store_true"); st_.add_argument("--fixadas", default="", help="ids (local_… ou CLI) das sessões fixadas, separados por vírgula")
     ar_ = s.add_parser("arquivada"); ar_.add_argument("sessao"); ar_.add_argument("--motivo", default="")
     s.add_parser("arquivador-erro", help="anota o erro de uma rodada do arquivador (aparece no cartão Arquivador)").add_argument("linha")
     s.add_parser("ponte").add_argument("--json", action="store_true")
@@ -192,7 +195,7 @@ def montar():
     zl.add_argument("--avisados", default=os.path.expanduser("~/.orquestra-zelador-avisados"))
     sc = s.add_parser("skills"); sc.add_argument("acao", nargs="?", choices=["custo"]); sc.add_argument("--semana", action="store_true")
     sc.add_argument("--mes", action="store_true"); sc.add_argument("--json", action="store_true")
-    cu = s.add_parser("custos"); cg = cu.add_mutually_exclusive_group(); cg.add_argument("--dia", action="store_true"); cg.add_argument("--semana", action="store_true"); cg.add_argument("--mes", action="store_true")
+    cu = s.add_parser("custos", help="resume os custos por período"); cg = cu.add_mutually_exclusive_group(); cg.add_argument("--dia", action="store_true"); cg.add_argument("--semana", action="store_true"); cg.add_argument("--mes", action="store_true")
     cu.add_argument("--por", default="modelo", choices=["projeto", "tarefa", "modelo", "agente"]); cu.add_argument("--json", action="store_true")
     cu.add_argument("--csv", action="store_true"); cu.add_argument("--md", action="store_true")
     pc = s.add_parser("precos", help="vigência e modelos sem preço vistos nos últimos 7 dias"); pc.add_argument("--json", action="store_true")
@@ -208,6 +211,11 @@ def montar():
     r = s.add_parser("recomendar"); r.add_argument("descricao"); r.add_argument("--json", action="store_true")
     cn = s.add_parser("calibrar-nivel"); cn.add_argument("--json", action="store_true")
     cn.add_argument("--csv", metavar="ARQ"); cn.add_argument("--reconstruir", action="store_true")
+    if not tudo:
+        essenciais = {"tarefa", "msg", "msgs", "status", "lancar", "executor", "vagas", "cotas", "cota", "custos", "precos", "projeto"}
+        s.metavar = "{" + ",".join(sorted(essenciais)) + "}"
+        s._choices_actions = [acao for acao in s._choices_actions if acao.dest in essenciais]
+        p.epilog = "Use orq --help-all para ver todos os comandos."
     return p
 
 
@@ -217,8 +225,17 @@ TIPOS_BLOQUEIO = ("acesso", "dono", "dependencia", "cota", "externo", "incomplet
 def main(argv=None, out=None):
     out = out or sys.stdout
     P = lambda *a, **k: print(*a, file=out, **k)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv == ["--help-all"]:
+        montar(tudo=True).print_help(file=out)
+        return 0
     a = montar().parse_args(argv)
     try:
+        if not config.projetos() and (a.cmd in ("pr-parados", "prs-mesclados-abertos", "metricas") or
+                                    (a.cmd == "projeto" and a.sub == "ver") or
+                                    (a.cmd == "melhorias" and a.sub == "lista")):
+            P("não configurado: veja docs/ADVANCED.md")
+            return 0
         if a.cmd == "encerrar-fundo":
             return subprocess.run(["encerrar-fundo", *a.args]).returncode
         elif a.cmd == "mcp":
@@ -370,7 +387,7 @@ def main(argv=None, out=None):
             if a.sub == "novo":
                 db.projeto_novo(a.nome, a.descricao); P("projeto %s" % a.nome)
             elif a.sub == "ver":
-                from . import config, projeto
+                from . import projeto
                 d = projeto.atualizar(a.nome)
                 if a.json:
                     P(json.dumps(d, ensure_ascii=False, indent=1))
@@ -739,6 +756,9 @@ def main(argv=None, out=None):
             P(json.dumps(painel.triagem_zelador(_ao_vivo()["itens"], [x for x in a.fixadas.split(",") if x], a.avisados), ensure_ascii=False, indent=1))
         elif a.cmd == "ao-vivo":
             snap = _ao_vivo()
+            if not config.projetos() and not snap["itens"] and not a.json:
+                P("sem sessões ativas")
+                return 0
             if a.json:
                 P(json.dumps(snap, ensure_ascii=False, indent=1))
             else:

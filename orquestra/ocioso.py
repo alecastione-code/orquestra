@@ -122,6 +122,13 @@ def _so_main_desde_revisao(pasta, pr):
     return bool(commits) and all(_MERGE_MAIN.match(c.get("messageHeadline") or "") for c in commits)
 
 
+def _aprovado_vale(pasta, pr, commit):
+    """Revisão aprovada vale até entrar commit próprio do PR (merge da main/trem depois dela não pede cruzada nova)."""
+    if _revisado_em(pasta, pr["number"]) is None:
+        return False
+    return _revisado_depois(pasta, pr["number"], commit) or _so_main_desde_revisao(pasta, pr)
+
+
 def _reservado(pasta, pr, branch, agora):
     for nome, validade in ((str(pr), 3600), ("branch-" + branch.replace("/", "_"), 86400)):
         quem = os.path.join(pasta, "revisao", nome, "quem")
@@ -263,7 +270,8 @@ def vigiar(agora=None):
                 return r
             atualizado = datetime.fromisoformat(pr["updatedAt"].replace("Z", "+00:00")).timestamp() if pr.get("updatedAt") else agora
             sem_vigia = veredito is None and agora - max(mtime, atualizado) > 3600
-            if ((commit > mtime and agora - commit > 600) or sem_vigia) and not _reservado(pasta, n, pr["headRefName"], agora) and not _rodando(n):
+            if ((commit > mtime and agora - commit > 600) or sem_vigia) and not _reservado(pasta, n, pr["headRefName"], agora) and not _rodando(n) and not _tarefa_viva(n) \
+                    and not _aprovado_vale(pasta, pr, commit):
                 pendentes.append("revisão #%d" % n)
                 if _zero_desde is not None and agora - _zero_desde >= 900 and _avisar("vaga ociosa", "0 Codex há 15 min; trabalho: " + ", ".join(pendentes), 3600):
                     return "aviso de ociosidade"

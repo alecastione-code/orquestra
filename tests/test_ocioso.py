@@ -140,6 +140,35 @@ class OciosoTest(unittest.TestCase):
             self.assertEqual(ocioso.vigiar(2000), "revisão #12")
             self.assertEqual(popen.call_count, 1)
 
+    def test_ajuste_ativo_segura_revisao(self):
+        with patch.object(ocioso, "_veredito", return_value=(None, "", 0, 0)), \
+             patch.object(ocioso, "_reservado", return_value=False), \
+             patch.object(ocioso, "_rodando", return_value=False), \
+             patch.object(ocioso, "_tarefa_viva", return_value=True), \
+             patch.object(ocioso.subprocess, "Popen") as popen:
+            self.assertNotEqual(ocioso.vigiar(2000), "revisão #12")
+            self.assertEqual(popen.call_count, 0)
+
+    def test_aprovado_com_so_merge_da_main_nao_revisa_de_novo(self):
+        with patch.object(ocioso, "_veredito", return_value=(None, "", 0, 0)), \
+             patch.object(ocioso, "_reservado", return_value=False), \
+             patch.object(ocioso, "_rodando", return_value=False), \
+             patch.object(ocioso, "_revisado_em", return_value=900), \
+             patch.object(ocioso, "_so_main_desde_revisao", return_value=True), \
+             patch.object(ocioso.subprocess, "Popen") as popen:
+            self.assertNotEqual(ocioso.vigiar(2000), "revisão #12")
+            self.assertEqual(popen.call_count, 0)
+
+    def test_aprovado_com_commit_proprio_revisa(self):
+        with patch.object(ocioso, "_veredito", return_value=(None, "", 0, 0)), \
+             patch.object(ocioso, "_reservado", return_value=False), \
+             patch.object(ocioso, "_rodando", return_value=False), \
+             patch.object(ocioso, "_revisado_em", return_value=900), \
+             patch.object(ocioso, "_so_main_desde_revisao", return_value=False), \
+             patch.object(ocioso.subprocess, "Popen") as popen:
+            self.assertEqual(ocioso.vigiar(2000), "revisão #12")
+            self.assertEqual(popen.call_count, 1)
+
     def test_trem_nao_dispara_revisao_mas_pr_comum_dispara(self):
         trem = dict(self.pr, number=904, headRefName="trem/fila-20261217-0253")
         with patch.object(ocioso, "_prs", return_value=[trem, self.pr]), \

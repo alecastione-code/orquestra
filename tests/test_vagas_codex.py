@@ -140,6 +140,13 @@ class TestVagasCodex(Base):
         self.assertEqual((v['rodando'][0]['pid'], v['rodando'][0]['chat']), (123, 'fora do orq'))
         self.assertEqual(servidor.api_get('/api/vagas', {}), v)
 
+    def test_codex_ocupa_vagas_sem_projetos(self):
+        os.environ['ORQUESTRA_PROJETOS'] = os.path.join(self.tmp, 'ausente.json')
+        with mock.patch('orquestra.lancar.coletores.codex_processos', return_value=self.processos(2)):
+            v = lancar.vagas()
+        self.assertEqual(len(v['rodando']), 2)
+        self.assertEqual(v['fora_do_codex'], [])
+
     def test_cancelar_fila_tira_espera_e_sinaliza_so_esperador(self):
         with mock.patch('orquestra.lancar.coletores.codex_processos', return_value=self.processos(3)):
             r = lancar.lancar(self.brief, 'gpt-6-luna', self.dir)

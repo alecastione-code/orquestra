@@ -139,9 +139,9 @@ def _cabe(item, ativos, pesado_liberado=False, fora=0):
 
 def vagas():
     carga = _carga()
-    fora = processos.pesados_fora()
+    fora = processos.pesados_fora() if config.projetos() else []
     ps_codex = coletores.codex_processos()
-    if os.environ.get("ORQUESTRA_DB"):
+    if os.environ.get("ORQUESTRA_DB") or not os.path.exists(config.caminho_db()):
         con = db.conectar()
     else:
         con = sqlite3.connect("file:%s?mode=ro" % quote(config.caminho_db()), uri=True)
@@ -591,10 +591,25 @@ def _despachar(tid):
                 for backup in limpos:
                     patch = os.path.join(backup, "mudancas.patch")
                     aviso = "#%d: worktree limpo antes de preparar; backup em %s; patch: %s; para reaplicar: git apply %s" % (tid, backup, patch, shlex.quote(patch))
+                    anterior = None
                     if backup.startswith("refs/"):
                         aviso = "#%d: branch tinha commit local sem push; voltou ao PR publicado; commits guardados em %s (git log %s)" % (tid, backup, backup)
+                    else:
+                        with db.conectar() as con:
+                            ant = con.execute("SELECT tarefa_id FROM lancamentos WHERE pasta=? AND tarefa_id!=? ORDER BY criado DESC LIMIT 1",
+                                              (primeiro["pasta"], tid)).fetchone()
+                        anterior = ant["tarefa_id"] if ant else None
+                        if anterior:
+                            aviso += " (mudanças da tarefa anterior #%d)" % anterior
+                        prompt += ("\nO worktree tinha mudanças não commitadas da tarefa %s, salvas em %s (status em %s). "
+                                   "A árvore foi limpa. Não reaplique, a não ser que o brief peça; se o brief continua aquele trabalho, rode `git apply %s` primeiro.\n"
+                                   % ("#%d" % anterior if anterior else "anterior", patch, os.path.join(backup, "status.txt"), shlex.quote(patch)))
                     with db.conectar() as con:
                         db.evento(con, "worktree-limpo", aviso)
+                        if anterior:
+                            con.execute("UPDATE tarefas SET resultado=COALESCE(resultado,'')||?, atualizado=? WHERE id=?",
+                                        ("\n[worktree limpo pelo #%d: diff salvo em %s; reaplicar: git apply %s]" % (tid, patch, shlex.quote(patch)),
+                                         time.time(), anterior))
                     projeto_aviso = config.projeto(t["projeto"]) if t.get("projeto") else {}
                     for destino in {projeto_aviso.get("tarefa_orquestrador"), t.get("sessao_mae"), primeiro["avisar"]} - {None, ""}:
                         db.msg("orq", destino, aviso)

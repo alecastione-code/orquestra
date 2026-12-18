@@ -90,3 +90,8 @@ echo "✓ app: $APP   ·   orq: $HOME/.local/bin/orq (garanta ~/.local/bin no PA
 echo "Hook de pulso (opcional): veja docs/HOOKS.md — script em $RUN/scripts/hook-pulso.sh"
 echo "Preços e webhook: edite em $CASA/config/ (sobrepõe o config/ do repositório)"
 echo "Abrir: open \"$APP\""
+echo "Quickstart:"
+echo '  orq tarefa nova "My first task"'
+echo '  orq tarefa lista'
+echo '  orq vagas'
+echo '  orq status'

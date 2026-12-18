@@ -65,6 +65,40 @@ class TestFilaPreparo(Base):
         with db.conectar() as con:
             self.assertEqual(con.execute("SELECT COUNT(*) FROM eventos WHERE tipo='fila-pulou'").fetchone()[0], 0)
 
+    def _despachar_com_limpeza(self, anterior):
+        if anterior:
+            with db.conectar() as con:
+                con.execute("INSERT INTO lancamentos(tarefa_id,criado,pasta) VALUES (?,?,?)", (anterior, time.time() - 50, self.repo))
+        a = self.enfileirar()
+        with db.conectar() as con:
+            con.execute("UPDATE fila_codex SET pr=1 WHERE tarefa_id=?", (a,))
+        def preparar(pasta, *args, **kw):
+            args[2].append("/bk/wt-1")
+            return ("head", "", [])
+        with mock.patch.object(lancar.commit, "preparar", side_effect=preparar), \
+             mock.patch.object(lancar.commit, "publicar_remoto", return_value=False), \
+             mock.patch.object(lancar, "codex_bin", return_value="codex"), \
+             mock.patch.object(lancar.subprocess, "Popen") as popen, \
+             mock.patch.object(lancar.coletores, "codex_processos", return_value=[]), \
+             mock.patch.object(lancar.processos, "pesados_fora", return_value=[]):
+            popen.return_value.pid = 123
+            lancar.esperar_vaga(a)
+        return a, popen.call_args.args[0][-1]
+
+    def test_limpeza_avisa_tarefa_anterior_e_prompt(self):
+        ant = db.tarefa_nova("Anterior", executor="codex", projeto="meu-app", brief="x")
+        a, prompt = self._despachar_com_limpeza(ant)
+        res = db.tarefa(ant)["resultado"]
+        self.assertIn("[worktree limpo pelo #%d: diff salvo em /bk/wt-1/mudancas.patch; reaplicar: git apply /bk/wt-1/mudancas.patch]" % a, res)
+        self.assertIn("mudanças não commitadas da tarefa #%d" % ant, prompt)
+        self.assertIn("/bk/wt-1/status.txt", prompt)
+        self.assertIn("mudanças da tarefa anterior #%d" % ant, db.msgs("mae")[0]["texto"])
+
+    def test_limpeza_sem_tarefa_anterior_nao_quebra(self):
+        a, prompt = self._despachar_com_limpeza(None)
+        self.assertIn("mudanças não commitadas da tarefa anterior,", prompt)
+        self.assertNotEqual(db.tarefa(a)["estado"], "bloqueada")
+
     def test_esperador_morto_pula_cabeca(self):
         a, b = self.enfileirar(), self.enfileirar()
         with db.conectar() as con:

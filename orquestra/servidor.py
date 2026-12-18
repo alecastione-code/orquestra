@@ -127,15 +127,21 @@ def api_get(caminho, q):
             t["espera"] = orcamento.em_espera(t, cs)
         return ts
     if caminho == "/api/hierarquia":
+        if not config.projetos():
+            return {"aviso": "não configurado: veja docs/ADVANCED.md"}
         try:
             return hierarquia.retrato(agentes())
         except hierarquia.RegraNaoEncontrada as e:
             raise Erro(404, str(e))
     if caminho == "/api/projeto" or caminho.startswith("/api/projeto/"):
+        if not config.projetos():
+            return {"aviso": "não configurado: veja docs/ADVANCED.md"}
         nome = unquote(caminho[len("/api/projeto/"):]) if caminho.startswith("/api/projeto/") else None
         if nome and nome not in [p["nome"] for p in config.projetos()]:
             return {"erro": "projeto desconhecido: " + nome}
         return projeto.retrato(nome or None)
+    if caminho == "/api/metricas" and not config.projetos():
+        return {"aviso": "não configurado: veja docs/ADVANCED.md"}
     if caminho == "/api/vigia":
         return vigia.rodadas()
     if caminho == "/api/linha-do-tempo":

@@ -6,7 +6,7 @@ import io
 import time
 from datetime import datetime, timedelta
 
-from . import custo, db, executores, rendimento, projeto, transcritos
+from . import config, custo, db, executores, rendimento, projeto, transcritos
 
 POR = ("modelo", "projeto", "tarefa", "agente")
 
@@ -168,7 +168,7 @@ def relatorio(periodo="dia", por="modelo", agora=None):
                        "cpu_s": round(sum(r.get("cpu_s", 0) for r in rows if r["fonte"] == "maquina"))},
            "codex": _codex_resumo(rows, partes["codex"]),
            "claude_equivalente_api": True,
-           "rotulo_claude": "equivalente a preço de API (o plano do dono não é cobrado assim)",
+           "rotulo_claude": "equivalente a preço de API (o plano do dono não é cobrado assim)" if config.projetos() else "equivalente a preço de API",
            "tokens": {k: sum(r[k] for r in rows if r["fonte"] in ("claude", "codex")) for k in ("tin", "tout", "cache_leitura", "cache_escrita")},
            "sem_preco": sorted({r["modelo"] for r in rows if r["sem_preco"]}),
            "precos_vigencia": tab.get("vigencia"), "precos_frescor": custo.frescor(tab), "planos_vigencia": planos.get("vigencia")}
