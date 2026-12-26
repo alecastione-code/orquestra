@@ -128,12 +128,23 @@ class TestBloqueadaEspera(Base):
         db.tarefa_cancelar([n2], "x")
         db.tarefa_pegar(n3, "ag", forcar=True)
         db.tarefa_bloqueada(n3, "preso")
-        self.assertEqual(sorted(db.varrer_bloqueadas()), sorted([a1, a2, a3]))
-        self.assertEqual((db.tarefa(a1)["estado"], db.tarefa(a1)["resultado"]), ("feita", "[feita via #%d]" % n1))
-        self.assertEqual([db.tarefa(a)["estado"] for a in (a2, a3)], ["nova", "nova"])
-        self.assertIsNone(db.tarefa(a2)["substituida_por"])
+        self.assertEqual(db.varrer_bloqueadas(), [])
+        self.assertEqual([db.tarefa(a)["estado"] for a in (a1, a2, a3)], ["cancelada"] * 3)
+        self.assertEqual(db.tarefa(a2)["resultado"], "[substituída por #%d]" % n2)
         with self.assertRaises(ValueError):
             db.tarefa_substituir(n1, n2)                            # feita não é substituível
+
+    def test_varredura_fecha_substituicao_antiga_pendente(self):
+        antiga = self.bloqueada()
+        nova = db.tarefa_nova("Substituta", 2)
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET substituida_por=? WHERE id=?", (nova, antiga))
+        self.assertEqual(db.varrer_bloqueadas(), [antiga])
+        self.assertEqual(db.tarefa(antiga)["estado"], "cancelada")
+        db.tarefa_pegar(nova, "ag", forcar=True)
+        db.tarefa_bloqueada(nova, "falhou")
+        self.assertEqual(db.varrer_bloqueadas(), [])
+        self.assertEqual(db.tarefa(antiga)["estado"], "cancelada")
 
     def test_lancar_substitui_aponta_a_antiga_para_a_nova(self):
         a = self.bloqueada()

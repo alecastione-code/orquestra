@@ -87,7 +87,7 @@ class TestNadaPesadoNoPedido(Base):
 
     def test_laco_do_ao_vivo_fica_lento_sem_ninguem_olhando(self):
         aovivo._visto["quando"] = 0
-        self.assertEqual(aovivo.intervalo_do_laco(), 20)
+        self.assertEqual(aovivo.intervalo_do_laco(), 30)
         aovivo.AMOSTRADOR.ultima = {"quando": time.time(), "itens": [], "resumo": {}}
         aovivo.fotografia()
         self.assertEqual(aovivo.intervalo_do_laco(), 3)

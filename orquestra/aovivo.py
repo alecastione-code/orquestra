@@ -8,7 +8,7 @@ import threading
 import time
 from collections import deque
 
-from . import config, coletores, db, trabalhos
+from . import config, coletores, db, lancar, trabalhos
 
 ATIVA_CPU = 1.0          # % acima disso = ativa
 LOG_ATIVO = 120          # log mudou há menos de 2 min = ativa
@@ -328,7 +328,7 @@ class Amostrador:
             gate.verificar(rows, agora)
         except Exception:
             pass
-        tarefas = db.tarefas()
+        tarefas = db.tarefas_em(("pega", "nova", "aguardando"))      # só o que a tela usa (era a tabela inteira, 3×/volta)
         pegas = [t for t in tarefas if t["estado"] in ("pega", "nova") and t["agente"] and not t.get("auto")]
         pulsos = {p["agente"]: p for p in db.pulsos_recentes(900)}
         itens, vivos = [], set()
@@ -448,15 +448,20 @@ class Amostrador:
                     and t["projeto"] != "vigia":
                 abandonadas.append({"tarefa_id": t["id"], "titulo": t["titulo"], "agente": t["agente"], "parada_ha_s": int(agora - (t.get("atualizado") or agora))})
                 continue
-            estado, motivo = classificar(True, None, idade, "S", t["pausa"])
-            if idade is None:
+            raiz = next((r for r in rows if r["pid"] == pid), {})
+            etapa = t["etapa"]
+            espera_prova = (etapa in (lancar.ESPERANDO_VAGA_PROVA, lancar.ESPERANDO_PASTA_PROVA)
+                            and lancar._comando_finalizador(raiz.get("cmd", ""), t["id"]))
+            estado, motivo = classificar(True, None, idade, raiz.get("stat", "S") if espera_prova else "S", t["pausa"])
+            if espera_prova and estado != "pausada":
+                estado, motivo = "quieta", etapa
+            elif idade is None and not espera_prova:
                 estado, motivo = "quieta", "sem pulso nem processo para conferir"
             if t["projeto"] == "vigia":
                 estado, motivo = "ativa", "rodada do vigia em execução (nível 0)"
             arv = arvore(rows, pid) if pid else []
             cpu = round(sum(r["cpu"] for r in arv), 1) if arv else None
             rss = sum(r["rss_kb"] for r in arv) // 1024 if arv else None
-            raiz = next((r for r in arv if r["pid"] == pid), {})
             it = self._item("tarefa:%d" % t["id"], "agente", t["agente"], t["modelo"] or "?", t["nivel"], t, "", pid,
                             [r["pid"] for r in arv], cpu, rss, raiz.get("etime"), (pl or {}).get("nota", ""), estado, motivo, idade, agora)
             if arv:
@@ -566,6 +571,8 @@ class Amostrador:
                 txt = "%s %s (%s): %s" % ("TRAVADA" if i["estado"] == "travada" else "FALHOU", i["nome"], i["id"], i["motivo"])
                 if i.get("titulo"):
                     txt += " — " + i["titulo"][:80]
+                if i["estado"] == "travada":
+                    txt += "; confira log e última etapa antes de relançar"
                 try:
                     with db.conectar() as con:
                         db.evento(con, "alerta", txt)
@@ -608,8 +615,8 @@ def fotografia(max_idade=6):
     return AMOSTRADOR.amostrar()
 
 
-def intervalo_do_laco(agora=None, ativo=3, ocioso=20, janela=60):
-    """3 s com a tela aberta (pedido no último minuto); 20 s sem ninguém olhando (os vigias seguem vivos, só mais lentos)."""
+def intervalo_do_laco(agora=None, ativo=3, ocioso=30, janela=60):
+    """3 s com a tela aberta (pedido no último minuto); 30 s sem ninguém olhando (os vigias seguem vivos, só mais lentos)."""
     return ativo if (agora or time.time()) - _visto["quando"] < janela else ocioso
 
 

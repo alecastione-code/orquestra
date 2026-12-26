@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 
 from . import config, coletores, db, passos as _passos
+from .modelos import SOL
 from .segredos import ocultar
 
 PERGUNTA = re.compile(r"\b(e a[ií]|eai|como t[aá]|como est[aá]|j[aá] terminou|cad[eê]|status|andamento)\b", re.I)
@@ -301,7 +302,7 @@ def analisar_codex(caminho):
     except ValueError:
         fim_ep = ini_ep = None
     return {"v": VERSAO_CODEX, "titulo": titulo, "originator": originator, "serie": serie, "janela": primeiro[1] if primeiro else None, "p_ini": primeiro[0] if primeiro else None, "p_fim": ultimo[0] if ultimo else None,
-            "sessao": os.path.basename(caminho)[:-6], "cwd": cwd or "", "projeto": os.path.basename((cwd or "").rstrip("/")), "modelo": modelo or "gpt-6-sol",
+            "sessao": os.path.basename(caminho)[:-6], "cwd": cwd or "", "projeto": os.path.basename((cwd or "").rstrip("/")), "modelo": modelo or SOL,
             "dia": _dia(inicio, base_dia), "inicio": inicio, "inicio_ep": ini_ep, "fim_ep": fim_ep, "resultado": resultado, "pct": delta, "tokens": tok, "passos": _passos.contar(classes)}
 
 
@@ -315,11 +316,25 @@ def _cache(con, caminho):
     return con.execute("SELECT mtime,tam,dados FROM analise_transcript WHERE arquivo=?", (caminho,)).fetchone()
 
 
-def atualizar(dias=35, maximo=None):
-    """Reanalisa só o que mudou. Devolve {'analisados': n, 'total': n}."""
-    corte, n, total = time.time() - dias * 86400, 0, 0
+_lista = {"chave": None, "quando": 0.0, "arquivos": []}      # última varredura completa (glob recursivo de ~10 mil arquivos)
+
+
+def _arquivos(intervalo_varredura):
+    """Lista (fonte, caminho). Com `intervalo_varredura` (s), o glob completo roda no máximo nessa cadência;
+    nas voltas entre varreduras reaproveita a lista (arquivo que cresce é visto pelo stat; arquivo novo entra na próxima varredura)."""
+    chave = (config.claude_home(), config.codex_home())
+    if intervalo_varredura and _lista["chave"] == chave and time.time() - _lista["quando"] < intervalo_varredura:
+        return _lista["arquivos"]
     arquivos = [("claude", p) for p in glob.glob(os.path.join(config.claude_home(), "projects", "**", "*.jsonl"), recursive=True)]
     arquivos += [("codex", p) for p in glob.glob(os.path.join(config.codex_home(), "sessions", "*", "*", "*", "rollout-*.jsonl"))]
+    _lista.update(chave=chave, quando=time.time(), arquivos=arquivos)
+    return arquivos
+
+
+def atualizar(dias=35, maximo=None, intervalo_varredura=0):
+    """Reanalisa só o que mudou. Devolve {'analisados': n, 'total': n}."""
+    corte, n, total = time.time() - dias * 86400, 0, 0
+    arquivos = _arquivos(intervalo_varredura)
     with db.conectar() as con:
         for fonte, p in arquivos:
             if coletores._proibido(p):
@@ -352,14 +367,17 @@ def carregar(fonte):
         return [json.loads(r[0]) for r in con.execute("SELECT dados FROM analise_transcript WHERE fonte=?", (fonte,))]
 
 
-def dados_arquivo(caminho, fonte="codex"):
-    """Análise de um arquivo (cacheada por mtime/tamanho; reanalisa se a versão da análise mudou)."""
+def dados_arquivo(caminho, fonte="codex", con=None):
+    """Análise de um arquivo (cacheada por mtime/tamanho; reanalisa se a versão da análise mudou).
+    `con`: conexão já aberta do chamador (uma por volta, não uma por arquivo); sem ela, abre e fecha a própria."""
+    if con is None:
+        with db.conectar() as con:
+            return dados_arquivo(caminho, fonte, con)
     st = os.stat(caminho)
-    with db.conectar() as con:
-        c = _cache(con, caminho)
-        if c and c[0] == st.st_mtime and c[1] == st.st_size and _versao_ok(fonte, c[2]):
-            return json.loads(c[2])
-        d = analisar_claude(caminho) if fonte == "claude" else analisar_codex(caminho)
-        con.execute("INSERT OR REPLACE INTO analise_transcript(arquivo,fonte,mtime,tam,dados) VALUES (?,?,?,?,?)",
-                    (caminho, fonte, st.st_mtime, st.st_size, json.dumps(d, ensure_ascii=False)))
-        return d
+    c = _cache(con, caminho)
+    if c and c[0] == st.st_mtime and c[1] == st.st_size and _versao_ok(fonte, c[2]):
+        return json.loads(c[2])
+    d = analisar_claude(caminho) if fonte == "claude" else analisar_codex(caminho)
+    con.execute("INSERT OR REPLACE INTO analise_transcript(arquivo,fonte,mtime,tam,dados) VALUES (?,?,?,?,?)",
+                (caminho, fonte, st.st_mtime, st.st_size, json.dumps(d, ensure_ascii=False)))
+    return d

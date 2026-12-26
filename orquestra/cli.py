@@ -8,6 +8,7 @@ import sys
 from datetime import datetime
 
 from . import config, db, skills, cerebro
+from .modelos import SOL
 
 
 def _quando(t):
@@ -105,7 +106,7 @@ def montar(tudo=False):
     tc = t.add_parser("cancelar"); tc.add_argument("ids", nargs="+", type=int); tc.add_argument("--motivo", required=True)
     l = t.add_parser("lista"); l.add_argument("--estado", choices=db.ESTADOS); l.add_argument("--projeto"); l.add_argument("--json", action="store_true")
     tp = t.add_parser("pronta"); tp.add_argument("id", type=int); tp.add_argument("--dir", required=True)
-    tp.add_argument("--peso", required=True, choices=["leve", "pesado"]); tp.add_argument("--modelo", default="gpt-6-sol")
+    tp.add_argument("--peso", required=True, choices=["leve", "pesado"]); tp.add_argument("--modelo", default=SOL)
     tp.add_argument("--projeto", default=""); tp.add_argument("--brief", help="arquivo com o brief atualizado (troca o texto da tarefa)")
     pm = tp.add_mutually_exclusive_group()
     pm.add_argument("--pr", type=int); pm.add_argument("--pr-novo", action="store_true")
@@ -133,7 +134,7 @@ def montar(tudo=False):
     es.add_argument("--feita", action="append"); es.add_argument("--pr", type=int, action="append"); es.add_argument("--arquivo", action="append"); es.add_argument("--padrao", action="append")
     es.add_argument("--travada", action="store_true"); es.add_argument("--timeout", default="55m")
     lc = s.add_parser("lancar", help="lança uma tarefa no Codex"); lc.add_argument("executor", choices=["codex"]); lc.add_argument("--brief", required=True)
-    lc.add_argument("--modelo", default="gpt-6-sol"); lc.add_argument("--dir", required=True); lc.add_argument("--titulo"); lc.add_argument("--projeto", default="")
+    lc.add_argument("--modelo", default=SOL); lc.add_argument("--dir", required=True); lc.add_argument("--titulo"); lc.add_argument("--projeto", default="")
     lc.add_argument("--forcar", action="store_true")
     lc.add_argument("--substitui", type=int, help="tarefa nova/bloqueada N que esta relançamento substitui")
     lc.add_argument("--peso", choices=["leve", "pesado"]); lc.add_argument("--urgente", action="store_true")
@@ -142,7 +143,9 @@ def montar(tudo=False):
     lc.add_argument("--branch"); lc.add_argument("--resultado"); lc.add_argument("--avisar"); lc.add_argument("--esperar", action="store_true")
     lc.add_argument("--sandbox", choices=["read-only", "workspace-write", "danger-full-access"])
     lc.add_argument("--motivo-acesso")
+    lc.add_argument("--descartar-local", action="store_true", help="guarda e limpa mudanças locais no worktree do PR")
     vg = s.add_parser("vagas", help="mostra as vagas e tarefas em espera"); vg.add_argument("--json", action="store_true")
+    ts = s.add_parser("teste", help="espera vaga de teste e roda o comando: orq teste -- node --test arquivo"); ts.add_argument("comando", nargs=argparse.REMAINDER)
     jb = s.add_parser("jobs"); jb.add_argument("--json", action="store_true"); jb.add_argument("--encerrar-vencidos", action="store_true"); jb.add_argument("--seco", action="store_true")
     ew = s.add_parser("_esperar-vaga"); ew.add_argument("id", type=int)
     fl = s.add_parser("_finalizar-lancamento"); fl.add_argument("id"); fl.add_argument("rc", type=int)
@@ -212,7 +215,7 @@ def montar(tudo=False):
     cn = s.add_parser("calibrar-nivel"); cn.add_argument("--json", action="store_true")
     cn.add_argument("--csv", metavar="ARQ"); cn.add_argument("--reconstruir", action="store_true")
     if not tudo:
-        essenciais = {"tarefa", "msg", "msgs", "status", "lancar", "executor", "vagas", "cotas", "cota", "custos", "precos", "projeto"}
+        essenciais = {"tarefa", "msg", "msgs", "status", "lancar", "teste", "executor", "vagas", "cotas", "cota", "custos", "precos", "projeto"}
         s.metavar = "{" + ",".join(sorted(essenciais)) + "}"
         s._choices_actions = [acao for acao in s._choices_actions if acao.dest in essenciais]
         p.epilog = "Use orq --help-all para ver todos os comandos."
@@ -236,7 +239,10 @@ def main(argv=None, out=None):
                                     (a.cmd == "melhorias" and a.sub == "lista")):
             P("não configurado: veja docs/ADVANCED.md")
             return 0
-        if a.cmd == "encerrar-fundo":
+        if a.cmd == "teste":
+            from . import teste
+            return teste.rodar(a.comando[1:] if a.comando[:1] == ["--"] else a.comando)
+        elif a.cmd == "encerrar-fundo":
             return subprocess.run(["encerrar-fundo", *a.args]).returncode
         elif a.cmd == "mcp":
             from . import mcp_servidor
@@ -294,8 +300,10 @@ def main(argv=None, out=None):
         elif a.cmd == "tarefa":
             if a.sub == "pronta":
                 from . import despacho
-                despacho.preparar(a.id, a.dir, a.peso, a.modelo, a.projeto, a.pr, a.pr_novo, a.branch, a.resultado, a.urgente,
-                                  brief=open(a.brief, encoding="utf-8").read() if a.brief else None)
+                r = despacho.preparar(a.id, a.dir, a.peso, a.modelo, a.projeto, a.pr, a.pr_novo, a.branch, a.resultado, a.urgente,
+                                     brief=open(a.brief, encoding="utf-8").read() if a.brief else None)
+                if r.get("aviso"):
+                    print(r["aviso"], file=sys.stderr)
                 P("tarefa %d pronta para Codex" % a.id)
             elif a.sub == "cancelar":
                 db.tarefa_cancelar(a.ids, a.motivo); P("%d tarefa(s) cancelada(s)" % len(a.ids))
@@ -424,7 +432,7 @@ def main(argv=None, out=None):
             r = lancar.lancar(a.brief, a.modelo, a.dir, a.titulo, a.projeto, a.forcar, a.peso, a.urgente,
                               a.pr_novo, a.branch, a.pr, a.leitura, a.resultado, a.avisar, a.sandbox,
                               lancador_pid=os.getpid() if a.esperar else None, substitui=a.substitui,
-                              motivo_acesso=a.motivo_acesso)
+                              motivo_acesso=a.motivo_acesso, descartar_local=a.descartar_local)
             if r.get("aviso"):
                 print(r["aviso"], file=sys.stderr)
             P("na fila: posição %d (%s; %d rodando)" % (r["posicao"], r["peso"], r["rodando"]) if r.get("fila") else
@@ -445,6 +453,10 @@ def main(argv=None, out=None):
                 P(json.dumps(v, ensure_ascii=False))
             else:
                 P(" ".join(v["vagas"]))
+                from . import despacho
+                quadro = despacho.contagem()
+                P("quadro: %d Codex com brief sem despacho (`orq tarefa pronta N --dir … --peso …` ou cancele); %d sem brief" %
+                  (quadro["quadro"], quadro["sem_brief"]))
                 c = v["carga"]
                 P("carga 1m %s · 5m %s · memória livre %s" %
                   ("indisponível" if c["1m"] is None else "%.1f" % c["1m"],
@@ -452,6 +464,8 @@ def main(argv=None, out=None):
                    "indisponível" if c["memoria_livre_pct"] is None else "%.1f%%" % c["memoria_livre_pct"]))
                 if v["fora_do_codex"]:
                     P("fora do Codex: " + ", ".join(v["fora_do_codex"]))
+                if v["freio"]:
+                    P("freio: " + v["freio"])
                 P("ocioso: última ação " + v["ocioso"])
                 for x in v["rodando"]:
                     P("pid %d · %s · %s · %s · %s · há %s%s" % (x["pid"], x["modelo"], x["peso"], "#%s %s" % (x["tarefa"], x["titulo"]) if x["tarefa"] else x["titulo"], x["chat"], _dur(x["ha_segundos"]), " [acesso total]" if x["acesso_total"] else ""))

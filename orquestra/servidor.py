@@ -464,17 +464,7 @@ def _limpar_de_6_em_6h():
 
 def rodar_vigias():
     """Cada vigia isolado: um transcrito apagado no meio da leitura (corrida rara) não pula os outros."""
-    from . import lancar, despacho, ocioso, esquecidos, familia_pos_deploy, pos_merge, teto, calibrar_nivel, custo
-    etapas = (("projeto", lambda: time.time() - projeto._cache["quando"] > 120 and projeto.atualizar()),
-              ("freio-gate", autopiloto.vigiar_gate),
-              ("desperdicio", desperdicio.verificar), ("teto-orquestrador", teto.verificar), ("precos", custo.verificar_frescor), ("orcamento", orcamento.verificar), ("melhorias", melhorias.rodada_diaria),
-              ("limpeza", _limpar_de_6_em_6h), ("esperas-orfas", lancar.limpar_esperas), ("despacho", despacho.vigiar), ("ocioso", ocioso.vigiar), ("esquecidos", esquecidos.vigiar),
-              ("familias-pos-deploy", familia_pos_deploy.vigiar),
-              ("pos-merge", pos_merge.vigiar),
-              ("triagem", triagem.vigiar),
-              ("calibrar-nivel", calibrar_nivel.vigiar),
-              ("custo-placar", lambda: time.time() - db._custos_placar["quando"] > 1800 and db.atualizar_custos_placar()))
-    for nome, f in etapas:
+    for nome, f in etapas_vigias():
         try:
             f()
         except FileNotFoundError:
@@ -483,24 +473,45 @@ def rodar_vigias():
             print("vigia %s falhou:" % nome, e, file=sys.stderr)
 
 
-def status_em_loop():
+def etapas_vigias():
+    from . import lancar, despacho, ocioso, esquecidos, familia_pos_deploy, pos_merge, teto, calibrar_nivel, custo
+    return (("projeto", lambda: time.time() - projeto._cache["quando"] > 120 and projeto.atualizar()),
+              ("freio-gate", autopiloto.vigiar_gate),
+              ("desperdicio", desperdicio.verificar), ("teto-orquestrador", lambda: teto.verificar(min_intervalo=300)), ("precos", custo.verificar_frescor), ("orcamento", lambda: orcamento.verificar(min_intervalo=300)), ("melhorias", melhorias.rodada_diaria),
+              ("limpeza", _limpar_de_6_em_6h), ("esperas-orfas", lancar.limpar_esperas), ("despacho", despacho.vigiar), ("ocioso", ocioso.vigiar), ("esquecidos", esquecidos.vigiar),
+              ("familias-pos-deploy", familia_pos_deploy.vigiar),
+              ("pos-merge", pos_merge.vigiar),
+              ("triagem", triagem.vigiar),
+              ("calibrar-nivel", calibrar_nivel.vigiar),
+              ("custo-placar", lambda: time.time() - db._custos_placar["quando"] > 1800 and db.atualizar_custos_placar()))
+
+
+def status_em_loop(primeiro_status=None):
     """Situação dos trabalhos a cada ≤ 60 s (arquivo status.json e Visão)."""
     while True:
         try:
             trabalhos.gravar_json()
         except Exception as e:
             print("status falhou:", e, file=sys.stderr)
+        finally:
+            if primeiro_status:
+                primeiro_status.set()
+                primeiro_status = None
         time.sleep(30)
 
 
-def coletar_em_loop():
+def coletar_em_loop(primeira_coleta=None):
     while True:
         try:
-            transcritos.atualizar()
+            transcritos.atualizar(intervalo_varredura=300)
             executores.sincronizar()
             coletores.coletar_tudo_uma_vez()
         except Exception as e:  # nunca morre
             print("coleta falhou:", e, file=sys.stderr)
+        finally:
+            if primeira_coleta:
+                primeira_coleta.set()
+                primeira_coleta = None
         time.sleep(config.INTERVALO_COLETA)
 
 
@@ -543,9 +554,11 @@ class Servidor(ThreadingHTTPServer):
 
 
 def aquecer(rotas=("/api/visao", "/api/tarefas", "/api/status", "/api/hierarquia", "/api/projeto", "/api/skills",
-                   "/api/custos?periodo=semana&por=modelo", "/api/metricas")):
+                   "/api/custos?periodo=semana&por=modelo", "/api/metricas"), pausa=0):
     """Na partida: calcula as rotas mais usadas em 2º plano, para nem o 1º pedido da tela esperar."""
     for r in rotas:
+        if pausa:
+            time.sleep(pausa)
         caminho, _, query = r.partition("?")
         try:
             api_get_cache(caminho, query)
@@ -577,17 +590,25 @@ def aparar_log(caminho=None, maximo=LOG_MAX, manter=512 * 1024):
         return False
 
 
+def _apos(eventos, alvo):
+    for evento in eventos:
+        evento.wait()
+    alvo()
+
+
 def main():
     aparar_log()
     srv = criar()
-    threading.Thread(target=coletar_em_loop, daemon=True).start()
+    primeira_coleta = threading.Event()
+    primeiro_status = threading.Event()
+    threading.Thread(target=coletar_em_loop, args=(primeira_coleta,), daemon=True).start()
     threading.Thread(target=aovivo.loop, daemon=True).start()
-    threading.Thread(target=vigias_em_loop, daemon=True).start()
-    threading.Thread(target=status_em_loop, daemon=True).start()
+    threading.Thread(target=_apos, args=((primeira_coleta,), vigias_em_loop), daemon=True).start()
+    threading.Thread(target=status_em_loop, args=(primeiro_status,), daemon=True).start()
     threading.Thread(target=autopiloto_em_loop, daemon=True).start()
     threading.Thread(target=limpeza_worktrees_em_loop, daemon=True).start()
     threading.Thread(target=processos.encerrar_em_loop, daemon=True).start()
-    threading.Thread(target=aquecer, daemon=True).start()
+    threading.Thread(target=_apos, args=((primeira_coleta, primeiro_status), lambda: aquecer(pausa=2)), daemon=True).start()
     print("Orquestra em http://%s:%d" % (config.HOST, config.PORTA), flush=True)
     try:
         srv.serve_forever()

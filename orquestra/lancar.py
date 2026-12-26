@@ -21,11 +21,18 @@ from . import projeto as projeto_mod
 from contextlib import contextmanager
 from urllib.parse import quote
 
-from . import coletores, commit, config, db, notificar, processos
+from . import app_codex, coletores, commit, config, db, notificar, processos
+from .modelos import SOL, SOL_LEGADO, atualizar_sol
 
-MODELOS = {"gpt-6-sol": 2, "gpt-6-luna": 1}
+MODELOS = {SOL: 2, SOL_LEGADO: 2, "gpt-6-luna": 1}
+_SCRIPT_CODEX = '"$@"; rc=$?; echo "$ORQ_ID exit $rc" >> "$ORQ_LOG"; exec "$ORQ_PYTHON" -m orquestra.cli _finalizar-lancamento "$ORQ_ID" "$rc"'
 PESOS = {"leve": 1, "pesado": 2}
-VAGAS_PADRAO = {"fator_carga_5m": 0.7, "fator_carga_1m": 0.8, "memoria_livre_min_pct": 25}
+VAGAS_PADRAO = {"fator_carga_5m": 0.7, "fator_carga_1m": 0.8, "memoria_livre_min_pct": 25, "provas_simultaneas": 1}
+
+ESPERANDO_VAGA_PROVA = "esperando vaga de prova"
+ESPERANDO_PASTA_PROVA = "esperando trava da pasta"
+RODANDO_PROVA = "rodando prova oficial"
+REPETINDO_PROVA = RODANDO_PROVA + " (2ª tentativa)"
 
 
 @contextmanager
@@ -40,36 +47,95 @@ def _lock():
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
-def _rodar_prova(pasta, prova):
-    chave = hashlib.sha256(os.path.realpath(pasta).encode()).hexdigest()
-    lock = os.path.join(os.path.dirname(os.path.abspath(config.caminho_db())), "prova-" + chave + ".lock")
-    with open(lock, "a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            p = subprocess.Popen(prova["rodar"], cwd=pasta, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                 text=True, errors="replace", start_new_session=True)
-            try:
-                saida, _ = p.communicate(timeout=prova.get("timeout_s", 900))
-                return p.returncode, saida, False
-            except subprocess.TimeoutExpired:
+def _provas_simultaneas():
+    vagas = custo.carregar_config("vagas.json", {})
+    padrao = VAGAS_PADRAO["provas_simultaneas"]
+    limite = vagas.get("provas_simultaneas", padrao) if isinstance(vagas, dict) else padrao
+    return limite if type(limite) is int and limite >= 1 else padrao
+
+
+@contextmanager
+def _vaga_prova(dados, etapa):
+    limite = _provas_simultaneas()
+    esperando = False
+    while True:
+        for n in range(limite):
+            with open(os.path.join(dados, "vaga-prova-%d.lock" % n), "a") as f:
                 try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                saida, _ = p.communicate()
-                return p.returncode, saida, True
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                yield
+                return
+        if not esperando:
+            etapa(ESPERANDO_VAGA_PROVA)
+            esperando = True
+        time.sleep(0.1)
 
 
-def _rodar_prova_com_diff(pasta, prova):
+def _rodar_prova(pasta, prova):
+    p = subprocess.Popen(prova["rodar"], cwd=pasta, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         text=True, errors="replace", start_new_session=True)
+    try:
+        saida, _ = p.communicate(timeout=prova.get("timeout_s", 900))
+        return p.returncode, saida, False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        saida, _ = p.communicate()
+        return p.returncode, saida, True
+
+
+class HeadMudouNaProva(ValueError):
+    pass
+
+
+def _rodar_prova_com_diff(pasta, prova, etapa=lambda texto: None):
+    dados = os.path.dirname(os.path.abspath(config.caminho_db()))
+    chave = hashlib.sha256(os.path.realpath(pasta).encode()).hexdigest()
+    lock = os.path.join(dados, "prova-" + chave + ".lock")
+    with _vaga_prova(dados, etapa), open(lock, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            etapa(ESPERANDO_PASTA_PROVA)
+            fcntl.flock(f, fcntl.LOCK_EX)
+        etapa(RODANDO_PROVA)
+        return _provar_diff(pasta, prova, etapa)
+
+
+def _head_prova(pasta):
+    return commit.git(pasta, "rev-parse", "--verify", "HEAD", aceitar=(128,)).stdout.strip()
+
+
+def _conferir_head_prova(pasta, esperado):
+    if _head_prova(pasta) != esperado:
+        raise HeadMudouNaProva("HEAD mudou durante a prova; commit e push barrados")
+
+
+def _provar_diff(pasta, prova, etapa):
+    def executar(head=None):
+        resultado = _rodar_prova(pasta, prova)
+        if resultado[2]:
+            if head is not None:
+                _conferir_head_prova(pasta, head)
+            etapa(REPETINDO_PROVA)
+            resultado = _rodar_prova(pasta, prova)
+        return resultado
+
     try:
         status = commit.git(pasta, "status", "--porcelain", "--untracked-files=all").stdout
     except (ValueError, OSError):
-        return _rodar_prova(pasta, prova), True
+        return executar(), True
     if not status:
-        return _rodar_prova(pasta, prova), False
+        head = _head_prova(pasta)
+        try:
+            return executar(head), False
+        finally:
+            _conferir_head_prova(pasta, head)
     indice = commit.git(pasta, "rev-parse", "--git-path", "index").stdout.strip()
     if not os.path.isabs(indice):
         indice = os.path.join(pasta, indice)
@@ -77,31 +143,47 @@ def _rodar_prova_com_diff(pasta, prova):
     if os.path.exists(indice):
         with open(indice, "rb") as f:
             original = f.read()
-    temporario = False
+    merge_files = {}
+    for nome in ("MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"):
+        caminho = commit.git(pasta, "rev-parse", "--git-path", nome).stdout.strip()
+        if not os.path.isabs(caminho):
+            caminho = os.path.join(pasta, caminho)
+        if os.path.exists(caminho):
+            with open(caminho, "rb") as f:
+                merge_files[caminho] = f.read()
+    head_inicial = commit.git(pasta, "rev-parse", "HEAD").stdout.strip()
+    temporario = None
     try:
         try:
             commit.git(pasta, "add", "-A")
             commit.git(pasta, "-c", "user.name=Orquestra", "-c", "user.email=orquestra@localhost",
                        "commit", "--no-verify", "-m", "orq: prova temporária")
-            temporario = True
         except (ValueError, OSError):
             pass
-        return _rodar_prova(pasta, prova), not temporario
+        else:
+            temporario = commit.git(pasta, "rev-parse", "HEAD").stdout.strip()
+        return executar(temporario or head_inicial), not temporario
     finally:
+        _conferir_head_prova(pasta, temporario or head_inicial)
         try:
             if temporario:
-                commit.git(pasta, "reset", "--mixed", "HEAD~1")
+                commit.git(pasta, "reset", "--mixed", head_inicial)
         finally:
-            if original is None:
-                if os.path.exists(indice):
-                    os.unlink(indice)
-            else:
-                with open(indice, "wb") as f:
-                    f.write(original)
+            try:
+                if original is None:
+                    if os.path.exists(indice):
+                        os.unlink(indice)
+                else:
+                    with open(indice, "wb") as f:
+                        f.write(original)
+            finally:
+                for caminho, conteudo in merge_files.items():
+                    with open(caminho, "wb") as f:
+                        f.write(conteudo)
 
 
 def _fila(con):
-    return [dict(r) for r in con.execute("SELECT f.* FROM fila_codex f JOIN tarefas t ON t.id=f.tarefa_id "
+    return [dict(r) for r in con.execute("SELECT f.*,t.modelo FROM fila_codex f JOIN tarefas t ON t.id=f.tarefa_id "
                                         "WHERE f.estado='esperando' AND t.estado IN ('nova','pega') "
                                         "ORDER BY f.urgente DESC, CASE f.peso WHEN 'leve' THEN 0 ELSE 1 END, f.criado, f.tarefa_id")]
 
@@ -190,7 +272,7 @@ def vagas():
     else:
         status = "só leve/urgente: carga indisponível"
     return {"vagas": ["%d/3%s" % (i, " (%s)" % status if i == 3 else "") for i in range(1, 4)],
-            "carga": carga, "fora_do_codex": fora, "rodando": rodando, "fila": espera,
+            "carga": carga, "freio": freio_ritmo(), "fora_do_codex": fora, "rodando": rodando, "fila": espera,
             "ocioso": "%s %s" % (time.strftime("%d/%m %H:%M", time.localtime(ultima["quando"])), ultima["texto"]) if ultima else "sem ação"}
 
 
@@ -212,6 +294,37 @@ def _cota_codex():
     return next((c for c in db.cotas() if c["agente"] == "codex"), None)
 
 
+def freio_ritmo():
+    """Motivo (str) se a cota do Codex corre acima do ritmo do ciclo; None se está no ritmo ou sem leitura."""
+    from . import executor
+    folga = _limites_executor()["ritmo_folga"]
+    # do banco, sem rede: roda dentro da trava do despacho
+    cota = next((c for c in db.cotas() if c["agente"] == "codex"), None) if folga else None
+    if not cota or not executor.ritmo_estourado(cota["usado_pct"], cota.get("horas_ate_renovar"), folga=folga):
+        return None
+    return "cota do Codex acima do ritmo (%.0f%% usado, renova em %.0f h): sol só urgente; luna segue" % (
+        cota["usado_pct"], cota["horas_ate_renovar"])
+
+
+def _segura_ritmo(item, freio):
+    return bool(freio and not item["urgente"] and "luna" not in (item["modelo"] or ""))
+
+
+def _checar_rodadas(titulo, texto):
+    """Do 3º ajuste do mesmo caso em diante, exige que o orquestrador escreva o rumo no brief."""
+    limite = _limites_executor()["max_ajustes"]
+    m = re.search(r"\bajuste\s+(\d+)\b", titulo, re.I)
+    if limite and m and int(m.group(1)) > limite and not re.search(r"^\W*Rumo decidido:\s*\S", texto, re.I | re.M):
+        raise ValueError("recusado: %s passa de %d ajustes no mesmo caso. Decida o rumo (refazer, dividir, reduzir o escopo ou desistir) "
+                         "e escreva no brief uma linha 'Rumo decidido: …'" % (titulo, limite))
+
+
+class CotaRecusada(ValueError):
+    def __init__(self, motivo, mensagem):
+        super().__init__(mensagem)
+        self.motivo = motivo
+
+
 def checar_cota(forcar=False):
     """Recusa se já há 1 Codex ativo e a cota dele está abaixo de 40% de sobra (regra da skill)."""
     if forcar:
@@ -219,10 +332,10 @@ def checar_cota(forcar=False):
     ativos = len(coletores.codex_processos())
     cota = _cota_codex()
     if cota and (cota["usado_pct"] >= _limites_executor()["codex_usado_teto"] or cota.get("bloqueado")):
-        raise ValueError("recusado: Codex %.0f%% usado agora (teto %s)%s. Use --forcar se for urgente." % (
+        raise CotaRecusada("teto ou bloqueio", "recusado: Codex %.0f%% usado agora (teto %s)%s. Use --forcar se for urgente." % (
             cota["usado_pct"], _limites_executor()["codex_usado_teto"], ", uso bloqueado pela conta" if cota.get("bloqueado") else ""))
     if ativos >= 1 and cota and cota["restante"] < 40:
-        raise ValueError("recusado: já há %d Codex ativo(s) e a cota está em %.0f%% de sobra (< 40%%). Use --forcar se for urgente." % (ativos, cota["restante"]))
+        raise CotaRecusada("sobra baixa", "recusado: já há %d Codex ativo(s) e a cota está em %.0f%% de sobra (< 40%%). Use --forcar se for urgente." % (ativos, cota["restante"]))
 
 
 def _git(pasta, *args):
@@ -255,10 +368,11 @@ def _linkar_node_modules(destino):
 
 def _pasta_trabalho(pasta, branch=None, pr=None, projeto="", atualizar=False):
     destino, ramo = _pasta_trabalho_git(pasta, branch, pr, projeto, atualizar)
-    try:
-        _linkar_node_modules(destino)
-    except (OSError, ValueError):
-        pass
+    if not (pr and atualizar):
+        try:
+            _linkar_node_modules(destino)
+        except (OSError, ValueError):
+            pass
     return destino, ramo
 
 
@@ -302,14 +416,21 @@ def _relancar_incompleto(tid, t, r, linha):
     pasta_brief = os.path.join(dados, "resultados", "O%d" % tid)
     os.makedirs(pasta_brief, exist_ok=True)
     arquivo = os.path.join(pasta_brief, "continuacao.md")
+    anterior = r["resultado_arquivo"]
     with open(arquivo, "w", encoding="utf-8") as f:
         f.write(cabecalho + "\n".join(corpo))
+        if anterior and os.path.isfile(anterior):
+            with open(anterior, encoding="utf-8", errors="replace") as previo:
+                f.write("\n\n## RESULTADO anterior\n\n" + previo.read())
     with db.conectar() as con:
         fila = con.execute("SELECT peso,urgente FROM fila_codex WHERE tarefa_id=?", (tid,)).fetchone()
     resultado = r["resultado_arquivo"]
     if resultado and os.path.realpath(resultado).startswith(os.path.realpath(os.path.join(dados, "resultados")) + os.sep):
         resultado = None
     leitura = r["sandbox"] == "read-only"
+    if not _cabe({"peso": fila["peso"] if fila else "leve", "urgente": bool(fila and fila["urgente"])},
+                 len(coletores.codex_processos())):
+        return None
     try:
         novo = lancar(arquivo, t["modelo"], r["pasta"], titulo=t["titulo"], projeto=t.get("projeto") or "",
                       peso=fila["peso"] if fila else None, urgente=bool(fila and fila["urgente"]),
@@ -332,7 +453,7 @@ def _pasta_trabalho_git(pasta, branch=None, pr=None, projeto="", atualizar=False
         if branch and not pr:
             raise ValueError("--dir precisa ser <clone do projeto> (git); use --branch com nome novo") from erro
         raise
-    if atualizar and remoto:
+    if atualizar and remoto and not pr:
         commit.git(repo, "fetch", "origin")
     if pr:
         if not remoto:
@@ -354,7 +475,7 @@ def _pasta_trabalho_git(pasta, branch=None, pr=None, projeto="", atualizar=False
     if os.path.exists(destino):
         raise ValueError("pasta já existe: %s; use --dir <clone do projeto> e --branch com nome novo" % destino)
     if pr:
-        if remoto and not base_local and not atualizar:
+        if remoto and not base_local:
             _git(repo, "fetch", "origin", branch)
         if _git(repo, "branch", "--list", branch):
             _git(repo, "worktree", "add", destino, branch)
@@ -375,7 +496,10 @@ def _pasta_trabalho_git(pasta, branch=None, pr=None, projeto="", atualizar=False
 
 def lancar(brief, modelo, pasta, titulo=None, projeto="", forcar=False, peso=None, urgente=False,
            pr_novo=False, branch=None, pr=None, leitura=False, resultado=None, avisar=None,
-           sandbox=None, lancador_pid=None, substitui=None, motivo_acesso=None, reusar_pasta=False):
+           sandbox=None, lancador_pid=None, substitui=None, motivo_acesso=None, reusar_pasta=False,
+           descartar_local=False, ajuste_ocioso=False):
+    if descartar_local and (not pr or ajuste_ocioso):
+        raise ValueError("--descartar-local exige --pr e lançamento manual")
     if (pr or pr_novo) and not projeto:
         projeto = config.projeto().get("nome", "")   # mesmo projeto que _pasta_trabalho usa; antes a tarefa ficava sem projeto e sem prova (O5704)
     projeto_config = config.projeto(projeto) if projeto else {}
@@ -402,35 +526,29 @@ def lancar(brief, modelo, pasta, titulo=None, projeto="", forcar=False, peso=Non
         raise ValueError("--pr-novo exige --branch")
     if branch and not pr_novo:
         raise ValueError("--branch exige --pr-novo")
-    if reusar_pasta:
-        pasta = os.path.abspath(os.path.expanduser(pasta))   # continuação: a árvore suja da tentativa anterior fica como está
-    elif pr_novo or pr:
-        pasta, branch = _pasta_trabalho(os.path.abspath(os.path.expanduser(pasta)), branch, pr, projeto,
-                                        atualizar=sandbox == "workspace-write")
-    else:
-        pasta = os.path.abspath(os.path.expanduser(pasta))
     limites = _limites_executor()
     modelo_pedido = modelo
-    aviso = None
+    modelo, aviso = atualizar_sol(modelo)
     if modelo == "gpt-6-luna" and limites["luna_para_sol"]:
-        modelo = "gpt-6-sol"
-        aviso = "luna desligado (Codex v0.178 desiste cedo): usando sol"
-    if modelo == "gpt-6-sol" and not (urgente or forcar):
+        modelo = SOL
+        aviso = "luna desligado (luna_para_sol em config/executor.json): usando sol"
+    if modelo == SOL and not (urgente or forcar):
         cota = _cota_codex()
         if cota and cota["usado_pct"] >= limites["codex_sol_teto"]:
-            if limites["luna_para_sol"]:
-                aviso = (aviso + "; " if aviso else "") + "Codex %.0f%% usado agora (teto do sol %s)" % (cota["usado_pct"], limites["codex_sol_teto"])
-            else:
-                aviso = "Codex %.0f%% usado agora (teto do sol %s): sol trocado por luna até renovar; use --urgente ou --forcar para manter sol" % (
-                    cota["usado_pct"], limites["codex_sol_teto"])
-                modelo = "gpt-6-luna"
+            # nunca troca sol por luna sozinho: revisão de risco fica no sol (dono, 26/12)
+            aviso = (aviso + "; " if aviso else "") + "Codex %.0f%% usado agora (teto do sol %s)" % (cota["usado_pct"], limites["codex_sol_teto"])
     peso = peso or ("leve" if leitura or modelo == "gpt-6-luna" or modelo_pedido == "gpt-6-luna" else "pesado")
     if peso not in PESOS:
         raise ValueError("peso deve ser leve ou pesado")
-    checar_cota(forcar)
     with open(brief, encoding="utf-8", errors="replace") as f:
         texto = f.read()
     primeira = texto.strip().splitlines()[0] if texto.strip() else ""
+    if not reusar_pasta:      # continuação da mesma rodada não conta como ajuste novo
+        _checar_rodadas(titulo or primeira, texto)
+    checar_cota(forcar)
+    pasta = os.path.abspath(os.path.expanduser(pasta))
+    if (pr_novo or pr) and not reusar_pasta:
+        pasta, branch = _pasta_trabalho(pasta, branch, pr, projeto, atualizar=sandbox == "workspace-write")
     titulo = titulo or (primeira.lstrip("# ").strip() or os.path.basename(brief))[:120]
     if pr and not reusar_pasta:
         titulo = "Ajuste do PR #%s: %s" % (pr, titulo)
@@ -481,9 +599,12 @@ def lancar(brief, modelo, pasta, titulo=None, projeto="", forcar=False, peso=Non
     if substitui:
         db.tarefa_substituir(substitui, tid)
     with db.conectar() as con:
-        con.execute("INSERT INTO fila_codex(tarefa_id,peso,urgente,pasta,criado,resultado_arquivo,avisar,sandbox,dirs_extra,branch,pr,pr_novo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        con.execute("BEGIN IMMEDIATE")
+        if con.execute("SELECT estado FROM tarefas WHERE id=?", (tid,)).fetchone()[0] != "nova":
+            raise ValueError("tarefa #%d cancelada antes de entrar na fila" % tid)
+        con.execute("INSERT INTO fila_codex(tarefa_id,peso,urgente,pasta,criado,resultado_arquivo,avisar,sandbox,dirs_extra,branch,pr,pr_novo,descartar_local,ajuste_ocioso) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (tid, peso, int(urgente), pasta, time.time(), resultado, avisar or "", sandbox,
-                     json.dumps(dirs_extra), branch or "", pr, int(pr_novo)))
+                     json.dumps(dirs_extra), branch or "", pr, int(pr_novo), int(descartar_local), int(ajuste_ocioso)))
         if sandbox == "danger-full-access":
             db.evento(con, "acesso-total", "tarefa #%d: %s" % (tid, motivo_acesso.strip()))
         # dados do lançamento ficam fora da reserva de vaga: só `finalizar` (ou 7 dias) os apaga
@@ -498,66 +619,148 @@ def lancar(brief, modelo, pasta, titulo=None, projeto="", forcar=False, peso=Non
     if iniciado:
         return dict(iniciado, resultado=resultado, aviso=aviso)
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [os.path.dirname(os.path.dirname(__file__)), os.environ.get("PYTHONPATH", "")])))
-    p = subprocess.Popen([sys.executable, "-m", "orquestra.cli", "_esperar-vaga", str(tid)],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, env=env)
     with db.conectar() as con:
-        con.execute("UPDATE fila_codex SET esperador_pid=? WHERE tarefa_id=? AND estado='esperando'", (p.pid, tid))
+        con.execute("BEGIN IMMEDIATE")
+        if not _na_fila(tid, "esperando", con):
+            raise ValueError("tarefa #%d saiu da fila antes do lançamento" % tid)
+        p = subprocess.Popen([sys.executable, "-m", "orquestra.cli", "_esperar-vaga", str(tid)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True, env=env)
+        con.execute("UPDATE fila_codex SET esperador_pid=? WHERE tarefa_id=?", (p.pid, tid))
     v = vagas()
     posicao = next((x["posicao"] for x in v["fila"] if x["tarefa"] == tid), None)
     if posicao is None:
         t = db.tarefa(tid)
+        if t["estado"] == "cancelada" or not t["pid"]:
+            raise ValueError(t["resultado"] or "tarefa #%d saiu da fila antes do lançamento" % tid)
         return {"tarefa": tid, "pid": t["pid"], "log": t["log"], "modelo": modelo, "resultado": resultado, "aviso": aviso}
     return {"tarefa": tid, "fila": True, "posicao": posicao,
             "peso": peso, "rodando": len(v["rodando"]), "resultado": resultado, "aviso": aviso}
 
 
+def lancamento_em_curso(con, *, pr=None, pasta=None, ignorar=None):
+    """Uma tarefa na fila ainda não tomou posse da pasta."""
+    real = os.path.realpath(pasta) if pasta else None
+    linhas = con.execute(
+        "SELECT l.tarefa_id,l.pasta,t.estado,t.pid,f.estado AS fila_estado FROM lancamentos l "
+        "JOIN tarefas t ON t.id=l.tarefa_id LEFT JOIN fila_codex f ON f.tarefa_id=l.tarefa_id "
+        "WHERE l.finalizado_em IS NULL AND (? IS NULL OR l.pr=?) AND l.tarefa_id!=?",
+        (pr, pr, ignorar or 0))
+    for r in linhas:
+        if real and (not r["pasta"] or os.path.realpath(r["pasta"]) != real):
+            continue
+        if r["estado"] == "pega" or (r["estado"] == "nova" and (not real or r["fila_estado"] != "esperando")):
+            return True
+        if _pid_do_lancamento(r["pid"], r["tarefa_id"]):
+            return True
+    return False
+
+
+def _comando_finalizador(linha, tid):
+    return bool(re.match(r"(?:[^\n]*/)?[Pp]ython[\d.]* -m orquestra\.cli _finalizar-lancamento O%d(?=\s|$)" % tid,
+                         linha.lstrip()))
+
+
+def _pid_do_lancamento(pid, tid):
+    if not _pid_ativo(pid):
+        return False
+    try:
+        p = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "command="],
+                           capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if p.returncode:
+        return False
+    linha = p.stdout.lstrip()
+    if _comando_finalizador(linha, tid):
+        return True
+    prefixo = "/bin/sh -c " + _SCRIPT_CODEX + " "
+    if linha.startswith(prefixo + "O%d " % tid):
+        return True
+    # Lançamentos anteriores usavam "sh" como $0 e trazem o ID no prompt.
+    return linha.startswith(prefixo + "sh ") and " # O%d — " % tid in linha
+
+
+def _evento_pasta_ocupada(con, tid):
+    texto = "#%d esperando lançamento em curso na worktree" % tid
+    if not con.execute("SELECT 1 FROM eventos WHERE tipo='fila-worktree-ocupada' AND texto=?", (texto,)).fetchone():
+        db.evento(con, "fila-worktree-ocupada", texto)
+
+
+def _na_fila(tid, estado, con=None):
+    if con is None:
+        with db.conectar() as con:
+            return _na_fila(tid, estado, con)
+    return con.execute("SELECT 1 FROM fila_codex f JOIN tarefas t ON t.id=f.tarefa_id "
+                       "WHERE f.tarefa_id=? AND f.estado=? AND t.estado='nova'",
+                       (tid, estado)).fetchone() is not None
+
+
+def _recusar_trabalho_alheio(tid, item, tarefa, erro):
+    with db.conectar() as con:
+        con.execute("BEGIN IMMEDIATE")
+        if not _na_fila(tid, "iniciando", con):
+            return
+        db._mudar(tid, "cancelada", resultado=str(erro), conexao=con)
+        con.execute("DELETE FROM lancamentos WHERE tarefa_id=?", (tid,))
+        projeto = config.projeto(tarefa["projeto"]) if tarefa["projeto"] else {}
+        destino = projeto.get("tarefa_orquestrador") or "orquestrador"
+        if item["ajuste_ocioso"]:
+            chave = json.dumps([projeto.get("repo"), item["pr"], erro.head, erro.motivo], ensure_ascii=False)
+            if con.execute("SELECT 1 FROM eventos WHERE tipo='ocioso-trabalho-local' AND texto=?", (chave,)).fetchone():
+                return
+            db.evento(con, "ocioso-trabalho-local", chave)
+        else:
+            destino = item["avisar"] or tarefa["sessao_mae"] or destino
+        texto = "PR #%s: %s" % (item["pr"], erro)
+        con.execute("INSERT INTO mensagens(de,para,texto,criado) VALUES (?,?,?,?)",
+                    ("orquestra", destino, texto, time.time()))
+
+
 def _despachar(tid):
     ativos = len(coletores.codex_processos())
+    freio = freio_ritmo()
     with db.conectar() as con:
         # shortcut: reserva dura 5 s até o novo processo aparecer no ps; aumentar se o arranque ficar mais lento.
         con.execute("DELETE FROM fila_codex WHERE estado='iniciando' AND criado<?", (time.time() - 5,))
+        con.commit()
         fila = _fila(con)
-        for r in fila[:]:
-            pid = r["esperador_pid"]
-            if not pid or time.time() - r["criado"] <= 60:
-                continue
-            try:
-                p = subprocess.run(["ps", "-p", str(pid), "-o", "stat=,command="], capture_output=True, text=True, timeout=2)
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if "not permitted" in p.stderr.lower():
-                continue
-            if p.returncode == 0 and p.stdout.strip() and not p.stdout.lstrip().startswith("Z") and "orquestra.cli _esperar-vaga %s" % r["tarefa_id"] in p.stdout:
-                continue
-            if p.returncode not in (0, 1):
-                continue
-            aviso = "#%d saiu da fila: esperador morreu; relance" % r["tarefa_id"]
-            con.execute("DELETE FROM fila_codex WHERE tarefa_id=?", (r["tarefa_id"],))
-            con.execute("UPDATE tarefas SET estado='bloqueada', resultado=?, atualizado=? WHERE id=?", ("esperador morreu; relance", time.time(), r["tarefa_id"]))
-            db.evento(con, "fila-pulou", aviso)
-            item = con.execute("SELECT projeto,sessao_mae FROM tarefas WHERE id=?", (r["tarefa_id"],)).fetchone()
-            projeto = config.projeto(item["projeto"]) if item["projeto"] else {}
-            for destino in {projeto.get("tarefa_orquestrador"), item["sessao_mae"], r["avisar"]} - {None, ""}:
-                con.execute("INSERT INTO mensagens(de,para,texto,criado) VALUES (?,?,?,?)", ("orq", destino, aviso, time.time()))
-            fila.remove(r)
         reservas = con.execute("SELECT COUNT(*) FROM fila_codex WHERE estado='iniciando'").fetchone()[0]
         fora = sum(int(m.group(1)) if (m := re.search(r"×(\d+)$", item)) else 1
                    for item in processos.pesados_fora())
         pesado_na_fila = any(r["peso"] == "pesado" and not r["urgente"] for r in fila)
         precisa_carga = (ativos + reservas == 2 and not fora) or (fora and ativos + reservas < 2)
         carga = _carga() if precisa_carga and pesado_na_fila else None
-        primeiro = next((r for r in fila if _cabe(r, ativos + reservas, bool(carga and carga["pesado_liberado"]), fora)), None)
+        primeiro = None
+        for r in fila:
+            if _segura_ritmo(r, freio):
+                continue
+            if not _cabe(r, ativos + reservas, bool(carga and carga["pesado_liberado"]), fora):
+                continue
+            if r["pr"] and lancamento_em_curso(con, pasta=r["pasta"], ignorar=r["tarefa_id"]):
+                _evento_pasta_ocupada(con, r["tarefa_id"])
+                continue
+            primeiro = r
+            break
         libera_pesado = bool(primeiro and primeiro["peso"] == "pesado" and not primeiro["urgente"] and carga and carga["pesado_liberado"])
         pesado_com_fora = libera_pesado and fora > 0
         if not primeiro or primeiro["tarefa_id"] != tid:
             return None
-        t = dict(con.execute("SELECT * FROM tarefas WHERE id=?", (tid,)).fetchone())
-        if t["estado"] != "nova":
+        con.commit()
+        con.execute("BEGIN IMMEDIATE")
+        if not _na_fila(tid, "esperando", con):
             return None
+        t = dict(con.execute("SELECT * FROM tarefas WHERE id=?", (tid,)).fetchone())
         con.execute("UPDATE fila_codex SET estado='iniciando', criado=? WHERE tarefa_id=?", (time.time(), tid))
-    texto, modelo, titulo = t["brief"], t["modelo"], t["titulo"]
+    texto, titulo = t["brief"], t["titulo"]
+    # A fila já guarda o resultado da regra de cota aplicada na entrada.
+    modelo, aviso_modelo = atualizar_sol(t["modelo"])
     prompt = "# O%d — %s\n\n%s" % (tid, titulo, texto)
+    prompt += ("\n\nAo iniciar e ao mudar de fase, registre `orq tarefa etapa %d \"descrição\"`; "
+               "em trabalho demorado, envie `orq pulso \"progresso\"`.\n" % tid)
+    prompt += ("\nTestes: rode sempre por `orq teste -- <comando>` (ex.: `orq teste -- node --test tests/x.test.js`). Ele espera a vez sozinho e devolve a saída e o código do teste. "
+               "Isto substitui qualquer instrução acima de contar testes com ps ou pgrep: o sandbox os bloqueia; não peça permissão para isso nem faça laço com sleep. "
+               "Para acompanhar comando demorado, espere com o maior yield_time_ms permitido (até 300000), não de poucos em poucos segundos.\n")
     log_dir = config.pasta_logs_codex()
     os.makedirs(log_dir, exist_ok=True)
     log = os.path.join(log_dir, "O%d.log" % tid)
@@ -579,6 +782,7 @@ def _despachar(tid):
         prompt += ("\n\nNão rode git add/commit/push/merge/rebase nem gh pr create; o Orquestra commita ao final. "
                    "Para provar antes do commit, rode os testes dos arquivos afetados diretamente na árvore de trabalho; o Orquestra roda a prova oficial sobre o diff com um commit temporário. "
                    "Teste vermelho, diff incompleto ou erro seu NÃO é bloqueio: continue iterando até o critério de pronto. "
+                   "Entregue o máximo que der; bloqueie só o passo que de fato depende do que falta, faça o resto e liste no RESULTADO o que ficou e por quê. "
                    "`orq tarefa bloqueada <id> --tipo acesso|dono|dependencia|cota|externo --motivo …` só quando algo fora do seu alcance impede seguir. "
                    "A 1ª linha `BLOQUEADO:` do RESULTADO também exige `[tipo]` externo (`BLOQUEADO: [dono] …`); sem ele a Orquestra relança com \"continue\". "
                    "Escreva a mensagem do commit (1ª linha = título, ≤ 72 car.; depois corpo) em $ORQ_COMMIT_MSG.\n")
@@ -587,13 +791,27 @@ def _despachar(tid):
                 projeto = config.projeto(t["projeto"]) if t.get("projeto") else {}
                 remoto = commit.publicar_remoto(pasta, projeto)
                 limpos = []
-                head, base, conflitos = commit.preparar(pasta, not primeiro["pr_novo"], remoto, limpos, limpar=bool(primeiro["pr"]))
+                sem_push = {}
+                # Fora de transação: preparar usa a rede e não pode segurar a escrita do banco.
+                if not _na_fila(tid, "iniciando"):
+                    return None
+                head, base, conflitos = commit.preparar(
+                    pasta, not primeiro["pr_novo"], remoto, limpos, limpar=bool(primeiro["pr"]),
+                    ignorar=tid, sem_push=sem_push, descartar_local=bool(primeiro["descartar_local"]))
+                if primeiro["pr"]:
+                    try:
+                        _linkar_node_modules(pasta)
+                    except (OSError, ValueError):
+                        pass
                 for backup in limpos:
                     patch = os.path.join(backup, "mudancas.patch")
                     aviso = "#%d: worktree limpo antes de preparar; backup em %s; patch: %s; para reaplicar: git apply %s" % (tid, backup, patch, shlex.quote(patch))
                     anterior = None
                     if backup.startswith("refs/"):
-                        aviso = "#%d: branch tinha commit local sem push; voltou ao PR publicado; commits guardados em %s (git log %s)" % (tid, backup, backup)
+                        titulos = "; ".join(sem_push[backup])
+                        aviso = "#%d: PR #%s voltou ao publicado. Commits guardados em %s: %s" % (
+                            tid, primeiro["pr"], backup, titulos)
+                        prompt += "\nCommits locais guardados em %s: %s. Avalie se vale aproveitar algum deles.\n" % (backup, titulos)
                     else:
                         with db.conectar() as con:
                             ant = con.execute("SELECT tarefa_id FROM lancamentos WHERE pasta=? AND tarefa_id!=? ORDER BY criado DESC LIMIT 1",
@@ -611,7 +829,10 @@ def _despachar(tid):
                                         ("\n[worktree limpo pelo #%d: diff salvo em %s; reaplicar: git apply %s]" % (tid, patch, shlex.quote(patch)),
                                          time.time(), anterior))
                     projeto_aviso = config.projeto(t["projeto"]) if t.get("projeto") else {}
-                    for destino in {projeto_aviso.get("tarefa_orquestrador"), t.get("sessao_mae"), primeiro["avisar"]} - {None, ""}:
+                    destino_projeto = projeto_aviso.get("tarefa_orquestrador")
+                    if backup.startswith("refs/") and not destino_projeto:
+                        destino_projeto = "orquestrador"
+                    for destino in {destino_projeto, t.get("sessao_mae"), primeiro["avisar"]} - {None, ""}:
                         db.msg("orq", destino, aviso)
                 if conflitos:
                     prompt += "\nHá conflito de merge com %s nestes arquivos: %s; resolva editando os arquivos; não rode git add/commit.\n" % (base, ", ".join(conflitos))
@@ -621,6 +842,15 @@ def _despachar(tid):
                     for tabela in ("fila_codex", "lancamentos"):
                         con.execute("UPDATE %s SET head_inicial=?, retrato_extra=? WHERE tarefa_id=?" % tabela,
                                     (head, json.dumps(retrato), tid))
+            except commit.TrabalhoAlheio as erro:
+                _recusar_trabalho_alheio(tid, primeiro, t, erro)
+                raise
+            except commit.WorktreeOcupada:
+                with db.conectar() as con:
+                    con.execute("UPDATE fila_codex SET estado='esperando', criado=? WHERE tarefa_id=?",
+                                (primeiro["criado"], tid))
+                    _evento_pasta_ocupada(con, tid)
+                return None
             except Exception:
                 with db.conectar() as con:
                     con.execute("UPDATE fila_codex SET estado='esperando' WHERE tarefa_id=?", (tid,))
@@ -651,31 +881,80 @@ def _despachar(tid):
         # o brief manda o executor rodar `orq tarefa etapa/feita`, que grava no banco do Orquestra
         if sandbox != "read-only":
             comando += ["--add-dir", dados]
+    compactar = _limites_executor()["codex_compactar_tokens"]
+    if compactar:
+        comando += ["-c", "model_auto_compact_token_limit=%d" % compactar]
     comando += ["--skip-git-repo-check", "-C", pasta, prompt]
+    if custo.carregar_config("vagas.json", {}).get("abrir_app_chatgpt", True):
+        falha_app = app_codex.garantir_aberto()
+        if falha_app:
+            with db.conectar() as con:
+                db.evento(con, "app-chatgpt", "#%d: %s" % (tid, falha_app))
     saida = open(log, "ab")
     try:
         if resultado:
             os.makedirs(os.path.dirname(resultado), exist_ok=True)
-        p = subprocess.Popen(
-            ["/bin/sh", "-c", '"$@"; rc=$?; echo "$ORQ_ID exit $rc" >> "$ORQ_LOG"; exec "$ORQ_PYTHON" -m orquestra.cli _finalizar-lancamento "$ORQ_ID" "$rc"', "sh", *comando],
-            stdout=saida, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+        with db.conectar() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if not _na_fila(tid, "iniciando", con):
+                return None
+            p = subprocess.Popen(
+                ["/bin/sh", "-c", _SCRIPT_CODEX, "O%d" % tid, *comando],
+                stdout=saida, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+            db._mudar(tid, "pega", agente="codex-O%d" % tid, conexao=con)
+            con.execute("UPDATE tarefas SET pid=?, log=?, modelo=?, etapa='' WHERE id=?", (p.pid, log, modelo, tid))
+            if primeiro["ajuste_ocioso"]:
+                db.evento(con, "ocioso", "ajuste #%d lançado como #%d" % (primeiro["pr"], tid))
     except Exception:
         with db.conectar() as con:
             con.execute("UPDATE fila_codex SET estado='esperando' WHERE tarefa_id=?", (tid,))
         raise
     finally:
         saida.close()
-    db.tarefa_pegar(tid, "codex-O%d" % tid, forcar=True)
-    db.tarefa_vincular(tid, pid=p.pid, log=log, modelo=modelo)
-    with db.conectar() as con:
-        con.execute("UPDATE tarefas SET etapa='' WHERE id=?", (tid,))
     with db.conectar() as con:
         contexto_carga = "pesado com CI rodando" if pesado_com_fora else "3ª vaga pesada"
         detalhe_carga = ("; %s, carga 5m %.1f/%.1f, 1m %.1f/%.1f, memória %s%%" %
                          (contexto_carga, carga["5m"], carga["limite_5m"], carga["1m"], carga["limite_1m"],
                           "indisponível" if carga["memoria_livre_pct"] is None else "%.1f" % carga["memoria_livre_pct"])) if libera_pesado else ""
+        if aviso_modelo:
+            con.execute("UPDATE tarefas SET executor=? WHERE id=? AND executor=?",
+                        ("Codex " + modelo, tid, "Codex " + SOL_LEGADO))
+            db.evento(con, "lancar", "#%d: %s" % (tid, aviso_modelo))
         db.evento(con, "lancar", "Codex %s lançado para #%d (pid sh %d), log %s%s" % (modelo, tid, p.pid, log, detalhe_carga))
     return {"tarefa": tid, "pid": p.pid, "log": log, "modelo": modelo}
+
+
+def recriar_esperadores(agora=None):
+    """Recupera esperas antigas cujo processo desapareceu antes de lançar."""
+    agora = time.time() if agora is None else agora
+    with _lock():
+        with db.conectar() as con:
+            filas = con.execute("SELECT f.tarefa_id,f.esperador_pid FROM fila_codex f JOIN tarefas t ON t.id=f.tarefa_id "
+                                "WHERE f.estado='esperando' AND t.estado='nova' AND f.criado<?",
+                                (agora - 60,)).fetchall()
+            for r in filas:
+                pid = r["esperador_pid"]
+                if pid:
+                    try:
+                        p = subprocess.run(["ps", "-p", str(pid), "-o", "stat=,command="],
+                                           capture_output=True, text=True, timeout=2)
+                    except (OSError, subprocess.TimeoutExpired):
+                        continue
+                    if "not permitted" in p.stderr.lower() or p.returncode not in (0, 1):
+                        continue
+                    if (p.returncode == 0 and p.stdout.strip() and not p.stdout.lstrip().startswith("Z")
+                            and "orquestra.cli _esperar-vaga %s" % r["tarefa_id"] in p.stdout):
+                        continue
+                env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [os.path.dirname(os.path.dirname(__file__)), os.environ.get("PYTHONPATH", "")])))
+                try:
+                    p = subprocess.Popen([sys.executable, "-m", "orquestra.cli", "_esperar-vaga", str(r["tarefa_id"])],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         start_new_session=True, env=env)
+                except OSError as erro:
+                    db.evento(con, "alerta", "fila: esperador #%d não pôde ser recriado: %s" % (r["tarefa_id"], erro))
+                    continue
+                con.execute("UPDATE fila_codex SET esperador_pid=? WHERE tarefa_id=? AND estado='esperando'", (p.pid, r["tarefa_id"]))
+                db.evento(con, "fila-esperador-recriado", "#%d esperador pid %d" % (r["tarefa_id"], p.pid))
 
 
 def esperar_vaga(tid, dormir=time.sleep):
@@ -693,12 +972,15 @@ def esperar_vaga(tid, dormir=time.sleep):
                     if _despachar(atual):
                         return
                     continue
+                except commit.TrabalhoAlheio:
+                    with db.conectar() as con:
+                        pendentes = [r["tarefa_id"] for r in _fila(con)]
                 except Exception as erro:
                     with db.conectar() as con:
                         item = con.execute("SELECT f.pasta,f.avisar,t.projeto,t.sessao_mae FROM fila_codex f "
                                            "JOIN tarefas t ON t.id=f.tarefa_id WHERE f.tarefa_id=?", (atual,)).fetchone()
                     if not item:
-                        raise
+                        continue
                     primeira = str(erro).splitlines()[0] if str(erro).splitlines() else type(erro).__name__
                     motivo = "preparar falhou: " + primeira
                     pasta = item["pasta"]
@@ -708,8 +990,11 @@ def esperar_vaga(tid, dormir=time.sleep):
                              caminho.returncode == 0 and os.path.exists(os.path.join(pasta, caminho.stdout.strip())))
                     conserto = ("git -C %s merge --abort" % shlex.quote(pasta) if merge else "conserte a pasta")
                     aviso = "#%d saiu da fila: preparar falhou (%s) em %s; %s e relance" % (atual, primeira, pasta, conserto)
-                    db.tarefa_bloqueada(atual, motivo)
                     with db.conectar() as con:
+                        con.execute("BEGIN IMMEDIATE")
+                        if not _na_fila(atual, "esperando", con):
+                            continue
+                        db._mudar(atual, "bloqueada", motivo=motivo, conexao=con)
                         db.evento(con, "fila-pulou", aviso)
                         proximos = _fila(con)
                     projeto = config.projeto(item["projeto"]) if item["projeto"] else {}
@@ -717,7 +1002,7 @@ def esperar_vaga(tid, dormir=time.sleep):
                     for destino in destinos - {None, ""}:
                         db.msg("orq", destino, aviso)
                     pendentes = [r["tarefa_id"] for r in proximos]
-            if db.tarefa(tid)["estado"] == "bloqueada":
+            if not _na_fila(tid, "esperando"):
                 return
         dormir(20)
 
@@ -758,6 +1043,7 @@ def finalizar(tid, rc):
     achado = False
     prova_ok = False
     houve_commit = False
+    head_mudou = False
     def avisar_sem_commit(motivo):
         if not (r["pr"] or r["pr_novo"]) or not r["pasta"]:
             return
@@ -817,37 +1103,53 @@ def finalizar(tid, rc):
             os.makedirs(os.path.dirname(caminho) or ".", exist_ok=True)
             with open(caminho, "w", encoding="utf-8") as f:
                 f.write("RESULTADO DO LOG (arquivo não gravado pelo Codex)\n" + "\n".join(texto_log) + "\n")
+    brief = t.get("brief", "")
+    eh_pr = bool(re.search(r"^Pasta: .*; branch: .*; PR: (?:novo|\d+)\s*$", brief, re.M))
+    if rc != 0:
+        eh_pr = eh_pr or bool(r["pr"] or r["pr_novo"])
+    projeto = t.get("projeto") or (config.projeto().get("nome") if eh_pr else "")
+    prova = (config.projeto(projeto) if projeto else {}).get("prova_pr") or {}
+    sem_prova = "Codex terminou com rc %d; prova oficial não rodou" % rc if rc != 0 and eh_pr and prova.get("rodar") else None
     if caminho and valido(caminho):
         with open(caminho, encoding="utf-8", errors="replace") as f:
             linhas = f.read().splitlines()
-        tarefa = t
-        brief = tarefa.get("brief", "")
-        eh_pr = bool(re.search(r"^Pasta: .*; branch: .*; PR: (?:novo|\d+)\s*$", brief, re.M))
-        projeto = tarefa.get("projeto") or (config.projeto().get("nome") if eh_pr else "")  # tarefa de PR antiga sem projeto: o padrão, como em _pasta_trabalho
-        prova = (config.projeto(projeto) if projeto else {}).get("prova_pr") or {}
-        resultado_prova = None
         executor_bloqueou = bool(linhas and _tipo_bloqueio(linhas[0]))   # só motivo externo vale
+        resultado_prova = None if executor_bloqueou else sem_prova
         admissao = None
         if linhas and linhas[0] == "RESULTADO DO LOG (arquivo não gravado pelo Codex)":
             admissao = next((frase.strip() for frase in re.split(r"(?<=[.!?])\s+|\n", "\n".join(linhas[1:]))
-                             if re.search(r"n[aã]o conclu|incomplet|n[aã]o implementei|n[aã]o fiz (a|o) |aguardarei|preciso (localizar|de instru)", frase, re.I)), None)
+                             if re.search(r"n[aã]o conclu|incomplet|n[aã]o implementei|n[aã]o fiz (a|o) |aguardarei|preciso (localizar|de instru)"
+                                          r"|\bn[aã]o consegui\s+(concluir|terminar|gravar|implementar)\b", frase, re.I)), None)
         incompleto = bool(linhas and ((re.match(r"\s*BLOQUEADO", linhas[0], re.I) and not executor_bloqueou) or admissao))
         linha_incompleta = admissao or (linhas[0] if linhas else "")
         falha_executor = None if executor_bloqueou or incompleto else _falha_declarada(linhas)
-        if eh_pr and prova.get("rodar") and not executor_bloqueou and not incompleto:  # a prova real decide; BLOQUEADO do executor sempre vale
-            (codigo, saida, estourou), sem_diff = _rodar_prova_com_diff(r["pasta"], prova)
-            comando = shlex.join(prova["rodar"])
-            with open(caminho, "a", encoding="utf-8") as f:
-                f.write("\n## Prova rodada pela Orquestra\n\nComando: %s\nExit code: %s\n%s\n%s\n" %
-                        (comando, codigo, "Commit temporário indisponível; prova rodou sem o diff.\n" if sem_diff else "", "\n".join(saida.splitlines()[-60:])))
-            if estourou:
-                resultado_prova = "BLOQUEADO: prova do projeto estourou %ss" % prova.get("timeout_s", 900)
-            elif codigo:
-                falhas = [l for l in saida.splitlines() if re.search(r"fail", l, re.I)]
-                ultima = (falhas or saida.splitlines() or ["sem saída"])[-1]
-                resultado_prova = "BLOQUEADO: prova do projeto falhou (exit %d): %s" % (codigo, ultima)
+        if rc == 0 and eh_pr and prova.get("rodar") and not executor_bloqueou and not incompleto:
+            def etapa_prova(texto):
+                db.tarefa_etapa(tid, texto)
+                if texto == REPETINDO_PROVA:
+                    with open(caminho, "a", encoding="utf-8") as f:
+                        f.write("\nA primeira tentativa da prova estourou o tempo. A Orquestra iniciou a 2ª tentativa.\n")
+
+            try:
+                (codigo, saida, estourou), sem_diff = _rodar_prova_com_diff(r["pasta"], prova, etapa_prova)
+            except HeadMudouNaProva as erro:
+                head_mudou = True
+                resultado_prova = "BLOQUEADO: " + str(erro)
+                with db.conectar() as con:
+                    db.evento(con, "commit-barrado", "tarefa #%d: %s" % (tid, erro))
             else:
-                prova_ok = True
+                comando = shlex.join(prova["rodar"])
+                with open(caminho, "a", encoding="utf-8") as f:
+                    f.write("\n## Prova rodada pela Orquestra\n\nComando: %s\nExit code: %s\n%s\n%s\n" %
+                            (comando, codigo, "Commit temporário indisponível; prova rodou sem o diff.\n" if sem_diff else "", "\n".join(saida.splitlines()[-60:])))
+                if estourou:
+                    resultado_prova = "BLOQUEADO: prova do projeto estourou %ss em cada uma das 2 tentativas" % prova.get("timeout_s", 900)
+                elif codigo:
+                    falhas = [l for l in saida.splitlines() if re.search(r"fail", l, re.I)]
+                    ultima = (falhas or saida.splitlines() or ["sem saída"])[-1]
+                    resultado_prova = "BLOQUEADO: prova do projeto falhou (exit %d): %s" % (codigo, ultima)
+                else:
+                    prova_ok = True
         if falha_executor and eh_pr and not prova.get("rodar") and not resultado_prova:   # sem prova executável: vale o que o executor declarou
             resultado_prova = "BLOQUEADO: executor declarou falha no RESULTADO: " + falha_executor
         if resultado_prova:
@@ -856,6 +1158,10 @@ def finalizar(tid, rc):
         elif executor_bloqueou:
             db.tarefa_bloqueada(tid, linhas[0], "codex-O%d" % tid)
             linha = linhas[0]
+            if _tipo_bloqueio(linhas[0]) == "acesso" and not re.search(r"^CONTINUAÇÃO da O\d+", t.get("brief") or "", re.M):
+                novo = _relancar_incompleto(tid, t, r, linha)
+                if novo:
+                    linha += " (relançada como O%d)" % novo
         elif incompleto:
             base = "[incompleto] executor parou sem motivo externo: %s" % linha_incompleta
             novo = None
@@ -871,7 +1177,7 @@ def finalizar(tid, rc):
         else:
             exits = [re.match(r"^\s*exit(?: code)?\s*[:=]?\s*(-?\d+)\b", l, re.I) for l in linhas]
             codigos_exit = [int(m.group(1)) for m in exits if m]
-            teste_verde = (bool(eh_pr and prova.get("rodar")) or not prova.get("comando")
+            teste_verde = (prova_ok or not prova.get("comando")
                            or (any(re.search(prova["comando"], l) for l in linhas)
                                and any(re.search(prova.get("saida") or r"^", l) or
                                        re.search(r"\b\d+ pass(?:ed)?,\s*0 fail\b", l, re.I) for l in linhas)
@@ -889,6 +1195,9 @@ def finalizar(tid, rc):
                 resumo = "\n".join(linhas[:3])
                 db.tarefa_feita(tid, resumo, "codex-O%d" % tid)
                 linha = linhas[0] if linhas else "resultado vazio"
+    elif sem_prova:
+        linha = sem_prova
+        db.tarefa_bloqueada(tid, linha, "codex-O%d" % tid)
     elif caminho is None:
         linha = "terminou (rc %d)" % rc
         db.tarefa_etapa(tid, linha)
@@ -922,23 +1231,24 @@ def finalizar(tid, rc):
                 db.evento(con, "commit-barrado", "tarefa #%d: %s" % (tid, motivo))
                 con.execute("UPDATE lancamentos SET finalizado_em=? WHERE tarefa_id=?", (time.time(), tid))
             notificar.enviar("Commit barrado O%d" % tid, motivo)
-            db.msg("orq", t.get("sessao_mae") or r["avisar"] or "orq", "tarefa #%d: commit barrado: %s" % (tid, motivo))
+            db.msg("orq", config.projeto(t.get("projeto") or None).get("tarefa_orquestrador") or t.get("sessao_mae") or r["avisar"] or "orquestrador", "tarefa #%d: commit barrado: %s" % (tid, motivo))
             avisar_sem_commit(motivo)
             return "BLOQUEADO: " + motivo
-    if not houve_commit:
+    if not houve_commit and not head_mudou:
         avisar_sem_commit(linha if not detalhe else detalhe)
     if achado and not detalhe:
         db.tarefa_etapa(tid, "resultado achado em %s" % caminho)
     with db.conectar() as con:
         # aviso uma vez só por tarefa, mesmo com finalizar chamado pelo sh e pela limpeza
-        if r["avisar"] and not con.execute("SELECT avisado FROM lancamentos WHERE tarefa_id=?", (tid,)).fetchone()[0]:
+        if not con.execute("SELECT avisado FROM lancamentos WHERE tarefa_id=?", (tid,)).fetchone()[0]:
             con.execute("UPDATE lancamentos SET avisado=1 WHERE tarefa_id=?", (tid,))
             enviar = True
         else:
             enviar = False
         con.execute("UPDATE lancamentos SET finalizado_em=? WHERE tarefa_id=?", (time.time(), tid))
     if enviar:
-        db.msg("orq", r["avisar"], "tarefa #%d terminou: %s" % (tid, linha))
+        destino = config.projeto(t.get("projeto") or None).get("tarefa_orquestrador") or t.get("sessao_mae") or r["avisar"] or "orquestrador"
+        db.msg("orq", destino, "tarefa #%d terminou (%s): %s" % (tid, db.tarefa(tid)["estado"], linha))
     return linha
 
 
@@ -1064,7 +1374,7 @@ def _finalizar_orfaos(agora):
     n = 0
     with db.conectar() as con:
         con.execute("DELETE FROM lancamentos WHERE criado<?", (agora - 7 * 86400,))
-        orfaos = con.execute("SELECT l.tarefa_id,l.pid_morto_desde,t.pid FROM lancamentos l JOIN tarefas t ON t.id=l.tarefa_id "
+        orfaos = con.execute("SELECT l.tarefa_id,l.pid_morto_desde,l.pasta,t.pid FROM lancamentos l JOIN tarefas t ON t.id=l.tarefa_id "
                              "WHERE l.finalizado_em IS NULL AND t.estado IN ('pega','aguardando') AND t.pid IS NOT NULL "
                              "AND NOT EXISTS (SELECT 1 FROM fila_codex f WHERE f.tarefa_id=l.tarefa_id)").fetchall()
     for r in orfaos:
@@ -1078,12 +1388,27 @@ def _finalizar_orfaos(agora):
             continue
         if agora - r["pid_morto_desde"] < 600:
             continue
+        tid = r["tarefa_id"]
         try:
-            finalizar(r["tarefa_id"], 1)
+            if r["pasta"] and not os.path.isdir(r["pasta"]):
+                raise FileNotFoundError("pasta de trabalho indisponível: %s" % r["pasta"])
+            finalizar(tid, 1)
             n += 1
         except Exception as e:
             with db.conectar() as con:
-                db.evento(con, "alerta", "Codex morto #%d: finalizar falhou: %s" % (r["tarefa_id"], e))
+                atualizou = con.execute("UPDATE lancamentos SET falhas_orfao=falhas_orfao+1 "
+                                        "WHERE tarefa_id=? AND finalizado_em IS NULL", (tid,))
+                if not atualizou.rowcount:
+                    continue
+                falhas = con.execute("SELECT falhas_orfao FROM lancamentos WHERE tarefa_id=?", (tid,)).fetchone()[0]
+                if falhas == 3:
+                    motivo = "Codex morto #%d: finalizar falhou: %s" % (tid, e)
+                    con.execute("UPDATE lancamentos SET finalizado_em=? WHERE tarefa_id=?", (agora, tid))
+                    con.execute("UPDATE tarefas SET estado='bloqueada', resultado=?, espera='', atualizado=?, concluido=? "
+                                "WHERE id=? AND estado IN ('pega','aguardando')",
+                                ("BLOQUEADA: " + motivo, agora, agora, tid))
+                    db.evento(con, "alerta", motivo)
+                    n += 1
     return n
 
 
@@ -1099,14 +1424,19 @@ def _pid_ativo(pid):
 
 
 def cancelar_fila(tid):
-    with _lock():
-        with db.conectar() as con:
-            r = con.execute("SELECT esperador_pid FROM fila_codex WHERE tarefa_id=? AND estado='esperando'", (tid,)).fetchone()
-            if not r:
-                raise ValueError("tarefa %s não está na fila" % tid)
-            con.execute("DELETE FROM fila_codex WHERE tarefa_id=?", (tid,))
-            con.execute("UPDATE tarefas SET etapa='fila cancelada' WHERE id=?", (tid,))
-        if r[0]:
-            cmd = subprocess.run(["ps", "-p", str(r[0]), "-o", "command="], capture_output=True, text=True).stdout
-            if "orquestra.cli _esperar-vaga %s" % tid in cmd:
-                os.kill(r[0], 15)
+    with db.conectar() as con:
+        con.execute("BEGIN IMMEDIATE")
+        r = con.execute("SELECT f.esperador_pid,f.estado FROM fila_codex f JOIN tarefas t ON t.id=f.tarefa_id "
+                        "WHERE f.tarefa_id=? AND t.estado='nova'", (tid,)).fetchone()
+        if not r:
+            raise ValueError("tarefa %s não está na fila" % tid)
+        con.execute("DELETE FROM fila_codex WHERE tarefa_id=?", (tid,))
+        con.execute("DELETE FROM lancamentos WHERE tarefa_id=?", (tid,))
+        con.execute("UPDATE tarefas SET etapa='fila cancelada' WHERE id=?", (tid,))
+    if r["esperador_pid"] and r["estado"] == "esperando":
+        cmd = subprocess.run(["ps", "-p", str(r["esperador_pid"]), "-o", "command="], capture_output=True, text=True).stdout
+        if "orquestra.cli _esperar-vaga %s" % tid in cmd:
+            try:
+                os.kill(r["esperador_pid"], 15)
+            except ProcessLookupError:
+                pass

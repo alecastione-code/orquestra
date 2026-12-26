@@ -101,6 +101,7 @@ class TestAmostrador(Base):
         am.amostrar(PS % "0.0", sessoes=[], buscar_energia=False)
         alertas = [m for m in db.msgs("orquestrador") if "TRAVADA" in m["texto"]]
         self.assertEqual(len(alertas), 1)
+        self.assertIn('confira log e última etapa antes de relançar', alertas[0]['texto'])
         self.assertTrue([e for e in db.eventos() if e["tipo"] == "alerta"])
         self.assertEqual(am.ultima["resumo"]["travada"], 1)
 

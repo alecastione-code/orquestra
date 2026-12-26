@@ -27,9 +27,8 @@ class TestFinalizarSemFila(Base):
         if pr_novo:
             kw.update(pr_novo=True, branch='fix/x', projeto='meu-app')
         with mock.patch.object(lancar, '_pasta_trabalho', return_value=(self.tmp, 'fix/x')), \
-             mock.patch.object(lancar, '_despachar', return_value={'tarefa': 0}):
-            lancar.lancar(self.brief, 'gpt-6-luna', self.tmp, **kw)
-        tid = db.tarefas()[-1]['id']
+             mock.patch.object(lancar, '_despachar', side_effect=lambda tid: {'tarefa': tid}):
+            tid = lancar.lancar(self.brief, 'gpt-6-luna', self.tmp, **kw)['tarefa']
         db.tarefa_pegar(tid, 'codex-O%d' % tid, forcar=True)
         db.tarefa_vincular(tid, pid=99999999, log='')
         return tid
@@ -99,6 +98,49 @@ class TestFinalizarSemFila(Base):
     def test_rc_um_sem_resultado_mantem_mensagem_atual(self):
         tid = self.lanca(avisar='')
         self.assertEqual(lancar.finalizar(tid, 1), 'sem resultado (rc 1)')
+        with db.conectar() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM mensagens WHERE texto LIKE ?", ("tarefa #%d terminou%%" % tid,)).fetchone()[0], 1)
+        lancar.finalizar(tid, 1)
+        with db.conectar() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM mensagens WHERE texto LIKE ?", ("tarefa #%d terminou%%" % tid,)).fetchone()[0], 1)
+
+    def test_rc_um_pr_bloqueia_sem_entrar_na_vaga_ocupada(self):
+        tid = self.lanca(pr_novo=True)
+        db.tarefa_feita(tid, 'resumo do codex', 'codex-O%d' % tid)
+        texto = 'Pronto\n'
+        self.escreve_res(texto)
+        projeto = {'prova_pr': {'rodar': ['node', 'prova.js']}}
+        dados = os.path.dirname(self.env['ORQUESTRA_DB'])
+        with mock.patch.object(lancar, '_provas_simultaneas', return_value=1), lancar._vaga_prova(dados, mock.Mock()):
+            with mock.patch.object(lancar.config, 'projeto', return_value=projeto), \
+                 mock.patch.object(lancar, '_vaga_prova', side_effect=AssertionError('tentou ocupar a vaga')) as vaga, \
+                 mock.patch.object(lancar, '_rodar_prova') as prova, \
+                 mock.patch.object(lancar.commit, 'git', return_value=mock.Mock(stdout=' M ajuste.py\n')):
+                lancar.finalizar(tid, 1)
+            vaga.assert_not_called()
+            prova.assert_not_called()
+        tarefa = db.tarefa(tid)
+        self.assertEqual(tarefa['estado'], 'bloqueada')
+        self.assertIn('Codex terminou com rc 1; prova oficial não rodou', tarefa['resultado'])
+        with open(self.res, encoding='utf-8') as f:
+            self.assertEqual(f.read(), texto)
+        self.assertTrue(any('terminou (bloqueada)' in m['texto'] for m in db.msgs()))
+        self.assertTrue(any(e['tipo'] == 'sem-commit' for e in db.eventos()))
+
+    def test_rc_um_pr_sem_resultado_informa_prova_nao_rodada(self):
+        tid = self.lanca(pr_novo=True)
+        with mock.patch.object(lancar.config, 'projeto', return_value={'prova_pr': {'rodar': ['true']}}):
+            lancar.finalizar(tid, 1)
+        self.assertEqual(db.tarefa(tid)['estado'], 'bloqueada')
+        self.assertIn('Codex terminou com rc 1; prova oficial não rodou', db.tarefa(tid)['resultado'])
+
+    def test_rc_um_pr_preserva_bloqueio_externo(self):
+        tid = self.lanca(pr_novo=True)
+        self.escreve_res('BLOQUEADO: [dono] falta decisão\n')
+        with mock.patch.object(lancar.config, 'projeto', return_value={'prova_pr': {'rodar': ['true']}}):
+            lancar.finalizar(tid, 1)
+        self.assertEqual(db.tarefa(tid)['estado'], 'bloqueada')
+        self.assertIn('[dono] falta decisão', db.tarefa(tid)['resultado'])
 
     def test_resultado_antigo_e_ignorado(self):
         tid = self.lanca(avisar='')
@@ -125,7 +167,7 @@ class TestFinalizarSemFila(Base):
         self.assertIn(db.tarefa(tid)['estado'], ('feita', 'aguardando'))
         self.assertIn('Pronto', db.tarefa(tid)['resultado'])
         msg.assert_called_once()
-        self.assertEqual(msg.call_args.args[1], 'chat')
+        self.assertEqual(msg.call_args.args[1], 'orquestrador-meu-app')
 
     def test_2_codex_ja_marcou_aguardando(self):
         tid = self.lanca()
@@ -145,7 +187,7 @@ class TestFinalizarSemFila(Base):
         self.apaga_fila()
         self.escreve_res('BLOQUEADO: faltou acesso\n')
         lancar.finalizar(tid, 0)
-        self.assertEqual(db.tarefa(tid)['estado'], 'bloqueada')
+        self.assertEqual(db.tarefa(tid)['estado'], 'cancelada')
 
     def test_2_marcada_mas_pr_sem_prova_verde(self):
         tid = self.lanca(pr_novo=True)
@@ -168,6 +210,55 @@ class TestFinalizarSemFila(Base):
         t = db.tarefa(tid)
         self.assertEqual(t['estado'], 'bloqueada')
         self.assertIn('sem resultado', t['resultado'])
+
+    def _orfao_sem_pasta(self):
+        tid = self.lanca()
+        pasta = os.path.join(self.tmp, 'worktree-ausente')
+        with db.conectar() as con:
+            con.execute("UPDATE lancamentos SET pasta=?, pid_morto_desde=1 WHERE tarefa_id=?", (pasta, tid))
+        return tid, pasta
+
+    def test_orfao_sem_pasta_para_na_terceira_falha(self):
+        tid, pasta = self._orfao_sem_pasta()
+        self.apaga_fila()
+        with mock.patch.object(lancar, '_pid_ativo', return_value=False) as pid_ativo:
+            for agora in (602, 632):
+                self.assertEqual(lancar._finalizar_orfaos(agora), 0)
+                self.assertEqual(db.tarefa(tid)['estado'], 'pega')
+                self.assertFalse(any(e['tipo'] == 'alerta' for e in db.eventos()))
+            self.assertEqual(lancar._finalizar_orfaos(662), 1)
+            self.assertEqual(lancar._finalizar_orfaos(692), 0)
+            self.assertEqual(pid_ativo.call_count, 3)
+        self.assertEqual(db.tarefa(tid)['estado'], 'bloqueada')
+        self.assertIn(pasta, db.tarefa(tid)['resultado'])
+        alertas = [e['texto'] for e in db.eventos() if e['tipo'] == 'alerta']
+        self.assertEqual(len(alertas), 1)
+        self.assertIn(pasta, alertas[0])
+        with db.conectar() as con:
+            self.assertEqual(con.execute("SELECT finalizado_em FROM lancamentos WHERE tarefa_id=?", (tid,)).fetchone()[0], 662)
+
+    def test_falhas_do_orfao_persistem_em_nova_conexao(self):
+        tid, _ = self._orfao_sem_pasta()
+        self.apaga_fila()
+        with mock.patch.object(lancar, '_pid_ativo', return_value=False):
+            lancar._finalizar_orfaos(602)
+            with db.conectar() as con:
+                self.assertEqual(con.execute("SELECT falhas_orfao FROM lancamentos WHERE tarefa_id=?", (tid,)).fetchone()[0], 1)
+            lancar._finalizar_orfaos(632)
+            with db.conectar() as con:
+                self.assertEqual(con.execute("SELECT falhas_orfao FROM lancamentos WHERE tarefa_id=?", (tid,)).fetchone()[0], 2)
+
+    def test_falha_do_primeiro_orfao_nao_impede_o_segundo(self):
+        primeiro, _ = self._orfao_sem_pasta()
+        segundo = self.lanca()
+        self.apaga_fila()
+        with db.conectar() as con:
+            con.execute("UPDATE lancamentos SET pid_morto_desde=1 WHERE tarefa_id=?", (segundo,))
+        with mock.patch.object(lancar, '_pid_ativo', return_value=False):
+            self.assertEqual(lancar._finalizar_orfaos(602), 1)
+        self.assertEqual(db.tarefa(primeiro)['estado'], 'pega')
+        self.assertEqual(db.tarefa(segundo)['estado'], 'bloqueada')
+        self.assertIn('sem resultado (rc 1)', db.tarefa(segundo)['resultado'])
 
     def test_4_finalizar_duas_vezes_um_aviso(self):
         tid = self.lanca()

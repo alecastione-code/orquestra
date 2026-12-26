@@ -2,6 +2,8 @@
   "fator_carga_5m": 0.7,
   "fator_carga_1m": 0.8,
   "memoria_livre_min_pct": 25,
+  "provas_simultaneas": 1,
+  "abrir_app_chatgpt": true,
   "processos_pesados": ["release-local.sh", "Runner.Worker"],
   "jobs_padroes": ["cadeia-.*\\.sh", "vigia-rev-.*\\.sh", "release-local\\.sh", "fila\\.sh"],
   "job_vencido_s": 7200,

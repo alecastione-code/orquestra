@@ -3,9 +3,9 @@ import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from orquestra import db, ocioso
+from orquestra import commit, db, ocioso
 
 
 class OciosoTest(unittest.TestCase):
@@ -35,18 +35,56 @@ class OciosoTest(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def test_bloqueio_lanca_ajuste_e_limita_por_dia(self):
+        def iniciar(*args, **kwargs):
+            self.assertTrue(kwargs["ajuste_ocioso"])
+            ocioso._evento("ajuste #12 lançado como #42")  # o despacho real registra ao iniciar
+            return {"tarefa": 42}
+
         agora = __import__("time").time()
         with patch.object(ocioso, "_commit", return_value=agora - 2000), \
              patch.object(ocioso, "_veredito", return_value=("BLOQUEAR", "erro x", agora - 1000, agora - 1000)), \
              patch.object(ocioso, "_fora_diff", return_value=False), \
              patch.object(ocioso, "_rodando", return_value=False), \
-             patch.object(ocioso.lancar, "lancar", return_value={"tarefa": 42}) as lancar:
+             patch.object(ocioso.lancar, "lancar", side_effect=iniciar) as lancar:
             self.assertEqual(ocioso.vigiar(agora), {"tarefa": 42})
             ocioso._ultimo = 0
             self.assertEqual(ocioso.vigiar(agora + 100), {"tarefa": 42})
             ocioso._ultimo = 0
             self.assertEqual(ocioso.vigiar(agora + 200), "limite")
             self.assertEqual(lancar.call_count, 2)
+
+    def test_recusa_avisa_uma_vez_sem_gastar_limite_e_tenta_proximo(self):
+        outro = dict(self.pr, number=13)
+        caminho = self.tmp.name
+        os.mkdir(os.path.join(caminho, ".git"))
+
+        def lancar_teste(*args, pr, ajuste_ocioso, **kwargs):
+            tid = db.tarefa_nova("Ajuste", projeto="app", brief="Faça")
+            with db.conectar() as con:
+                con.execute("INSERT INTO fila_codex(tarefa_id,peso,criado,pasta,pr,ajuste_ocioso) VALUES (?,?,?,?,?,?)",
+                            (tid, "leve", time.time(), caminho, pr, int(ajuste_ocioso)))
+            return ocioso.lancar._despachar(tid)
+
+        erro = commit.TrabalhoAlheio(caminho, "abc", ["abc trabalho local"], [])
+        with patch.object(ocioso, "_prs", return_value=[self.pr, outro]), \
+             patch.object(ocioso, "_veredito", return_value=("BLOQUEAR", "erro x", 1500, 1500)), \
+             patch.object(ocioso, "_fora_diff", return_value=False), \
+             patch.object(ocioso, "_rodando", return_value=False), \
+             patch.object(commit, "publicar_remoto", return_value=False), \
+             patch.object(commit, "preparar", side_effect=[erro, ("head", "", []), erro, ("head", "", [])]), \
+             patch.object(ocioso.lancar.app_codex, "garantir_aberto", return_value=None), \
+             patch.object(ocioso.lancar, "_linkar_node_modules"), \
+             patch.object(ocioso.lancar, "lancar", side_effect=lancar_teste) as lancar, \
+             patch.object(ocioso.lancar.subprocess, "Popen", return_value=Mock(pid=123)):
+            self.assertEqual(ocioso.vigiar(2000)["pid"], 123)
+            self.assertEqual(ocioso.vigiar(2100)["pid"], 123)
+        self.assertEqual([c.kwargs["pr"] for c in lancar.call_args_list], [12, 13, 12, 13])
+        msgs = db.msgs("orquestrador")
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("PR #12", msgs[0]["texto"])
+        self.assertIn("abc trabalho local", msgs[0]["texto"])
+        self.assertEqual(ocioso._ajustes_hoje(12, time.time()), 0)
+        self.assertEqual(ocioso._ajustes_hoje(13, time.time()), 2)
 
     def test_vigiar_respeita_lancamento_pendente_e_recente(self):
         self.patches[-1].stop()
@@ -75,6 +113,34 @@ class OciosoTest(unittest.TestCase):
                 con.execute("DELETE FROM eventos WHERE tipo='ocioso'")
             ocioso._ultimo = 0
             self.assertEqual(ocioso.vigiar(agora), {"tarefa": 42})
+
+    def _vigiar_prova_antiga(self, estado_ps, comando_ps, estado="aguardando"):
+        self.patches[-1].stop()
+        agora = 10000
+        tid = db.tarefa_nova("ajuste", executor="codex")
+        with db.conectar() as con:
+            con.execute("INSERT INTO lancamentos(tarefa_id,criado,pr) VALUES (?,?,?)", (tid, agora - 1200, 12))
+            con.execute("UPDATE tarefas SET estado=?,pid=123,atualizado=? WHERE id=?", (estado, agora - 900, tid))
+        def ps(args, **kwargs):
+            texto = estado_ps if args[-1] == "stat=" else comando_ps % tid
+            return Mock(returncode=0 if texto else 1, stdout=texto)
+        with patch.object(ocioso.time, "time", return_value=agora), \
+             patch.object(ocioso, "_veredito", return_value=("BLOQUEAR", "erro", agora - 1000, agora - 1000)), \
+             patch.object(ocioso, "_rodando", return_value=False), \
+             patch.object(ocioso, "_fora_diff", return_value=False), \
+             patch.object(ocioso.lancar.subprocess, "run", side_effect=ps), \
+             patch.object(ocioso.lancar, "lancar", return_value={"tarefa": 42}) as lancar:
+            ocioso.vigiar(agora)
+            return lancar.call_count
+
+    def test_prova_viva_antiga_impede_relancamento(self):
+        self.assertEqual(self._vigiar_prova_antiga("S", "/usr/bin/python3 -m orquestra.cli _finalizar-lancamento O%d 0"), 0)
+
+    def test_prova_com_pid_morto_ha_mais_de_10_min_permite_relancamento(self):
+        self.assertEqual(self._vigiar_prova_antiga("", ""), 1)
+
+    def test_pid_reaproveitado_permite_relancamento(self):
+        self.assertEqual(self._vigiar_prova_antiga("S", "echo O%d -m orquestra.cli _finalizar-lancamento"), 1)
 
     def test_revisado_depois_do_bloqueio_nao_lanca_ajuste(self):
         base = datetime(2026, 12, 17, 3, 20).timestamp()

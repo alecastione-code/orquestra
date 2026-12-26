@@ -144,7 +144,7 @@ def relatorio(periodo="semana", por="classe", agora=None):
     # Reuse the same PR-to-original rule used by retrabalho/db._original_pr.
     prs_ajuste = {_pr_ajuste(t) for t in tarefas if re.match(r"(?i)^ajuste\b", t["titulo"])}
     with db.conectar() as con:
-        originais = {p: db._original_pr(con, p) for p in prs_ajuste if p}
+        originais = db._originais_prs(con, (p for p in prs_ajuste if p))
     ajustes = defaultdict(list)
     for t in tarefas:
         if re.match(r"(?i)^ajuste\b", t["titulo"]):

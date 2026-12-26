@@ -56,11 +56,11 @@ def _passos(d):
     return {"passos": p.get("t", 0), "passos_explorar": p.get("e", 0), "passos_agir": p.get("a", 0)}
 
 
-def tarefa_de_subagente(caminho, tab=None, agora=None):
+def tarefa_de_subagente(caminho, tab=None, agora=None, con=None):
     """Campos da tarefa de um subagente a partir do transcript (cacheado) e do .meta.json."""
     agora = agora or time.time()
     tab = tab or custo.carregar()
-    d = transcritos.dados_arquivo(caminho, "claude")
+    d = transcritos.dados_arquivo(caminho, "claude", con)
     meta = _meta(caminho)
     tot = {}
     for ms in d["dias"].values():
@@ -93,9 +93,9 @@ def tarefa_de_subagente(caminho, tab=None, agora=None):
             "sessao_mae": os.path.basename(os.path.dirname(os.path.dirname(caminho))), "agente": "subagente:" + d["sessao"][-8:], **_passos(d)}
 
 
-def tarefa_de_codex(caminho, fatias, valor_semanal, agora=None):
+def tarefa_de_codex(caminho, fatias, valor_semanal, agora=None, con=None):
     agora = agora or time.time()
-    d = transcritos.dados_arquivo(caminho, "codex")
+    d = transcritos.dados_arquivo(caminho, "codex", con)
     ini = d.get("inicio_ep") or os.path.getmtime(caminho)
     fim = d.get("fim_ep") or os.path.getmtime(caminho)
     parado = agora - os.path.getmtime(caminho) > ATIVO_S
@@ -122,21 +122,38 @@ def _respeita_estado(a, t):
     return {**t, "estado": a["estado"], "resultado": a.get("resultado"), "concluido": a.get("concluido")}
 
 
+_VISTOS = {}      # caminho -> (mtime, tamanho, parado): arquivo igual ao da volta anterior não é relido
+
+
+def _mudou(p, agora, extra=None):
+    """True se o arquivo (ou o `extra`, ex.: .meta.json do subagente) mudou desde a volta anterior, ou virou 'parado' só pelo tempo."""
+    try:
+        st = os.stat(p)
+    except OSError:
+        return False
+    try:
+        ex = os.stat(extra) if extra else None
+        ex = (ex.st_mtime, ex.st_size) if ex else None
+    except OSError:
+        ex = None
+    chave = (st.st_mtime, st.st_size, agora - st.st_mtime > ATIVO_S, ex)
+    if _VISTOS.get(p) == chave:
+        return False
+    _VISTOS[p] = chave
+    return True
+
+
 def sincronizar(dias=35, agora=None):
-    """Cria/atualiza as tarefas automáticas. Devolve {'novas': n, 'atualizadas': n, 'subagentes': n, 'codex': n}."""
+    """Cria/atualiza as tarefas automáticas. Devolve {'novas': n, 'atualizadas': n, 'subagentes': n, 'codex': n}.
+    Uma conexão sqlite por volta; arquivo sem mudança desde a volta anterior (mtime, tamanho) é pulado."""
     from . import custos
     agora = agora or time.time()
     tab = custo.carregar()
     planos = custo.carregar_config("planos.json", {})
     semanal = (planos.get("codex") or {}).get("valor_semanal_brl", 0.0)
     itens = []
-    for p in _sub_arquivos(dias):
-        try:
-            itens.append(tarefa_de_subagente(p, tab, agora))
-        except (OSError, KeyError, ValueError):
-            continue
-    cdx = []
     corte = agora - dias * 86400
+    cdx = []
     for p in coletores._rollouts():
         try:
             if os.path.getmtime(p) >= corte:
@@ -145,24 +162,35 @@ def sincronizar(dias=35, agora=None):
             pass
     fatias = custos.fatia_por_sessao() if cdx else {}
     with db.conectar() as con:
+        for p in _sub_arquivos(dias):
+            if not _mudou(p, agora, p[:-6] + ".meta.json"):
+                continue
+            try:
+                itens.append(tarefa_de_subagente(p, tab, agora, con))
+            except (OSError, KeyError, ValueError):
+                _VISTOS.pop(p, None)
+                continue
+        con.commit()
         lancadas = [(r["iniciado"], r["id"], r["tokens_in"] + r["tokens_out"]) for r in con.execute(
             "SELECT id,iniciado,tokens_in,tokens_out FROM tarefas WHERE auto=0 AND (agente LIKE 'codex-O%' OR executor LIKE 'Codex%') AND iniciado IS NOT NULL")]
-    for p in cdx:
-        try:
-            t = tarefa_de_codex(p, fatias, semanal, agora)
-        except (OSError, KeyError, ValueError):
-            continue
-        dono = next((x for x in lancadas if abs(x[0] - t["_inicio"]) <= 180), None)
-        if dono:                      # já é uma tarefa do `orq lancar`: só completa os tokens/custo dela
-            with db.conectar() as con:
+        for p in cdx:
+            if not _mudou(p, agora):
+                continue
+            try:
+                t = tarefa_de_codex(p, fatias, semanal, agora, con)
+            except (OSError, KeyError, ValueError):
+                _VISTOS.pop(p, None)
+                continue
+            dono = next((x for x in lancadas if abs(x[0] - t["_inicio"]) <= 180), None)
+            if dono:                      # já é uma tarefa do `orq lancar`: só completa os tokens/custo dela
                 con.execute("UPDATE tarefas SET tokens_in=?, tokens_out=?, tokens_cache=?, custo_brl=? WHERE id=? AND tokens_in+tokens_out=0",
                             (t["tokens_in"], t["tokens_out"], t["tokens_cache"], t["custo_brl"], dono[1]))
                 con.execute("UPDATE tarefas SET passos=?, passos_explorar=?, passos_agir=? WHERE id=?",
                             (t["passos"], t["passos_explorar"], t["passos_agir"], dono[1]))
-            continue
-        itens.append(t)
-    novas = atualizadas = 0
-    with db.conectar() as con:
+                continue
+            itens.append(t)
+        con.commit()
+        novas = atualizadas = 0
         atuais = {r["ref"]: dict(r) for r in con.execute("SELECT * FROM tarefas WHERE auto=1")}
         for t in itens:
             a = atuais.get(t["ref"])

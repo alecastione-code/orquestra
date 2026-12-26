@@ -3,6 +3,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 
 PROJETO_TESTE = {"nome": "meu-app", "repo": "dono/meu-app", "fila": "fila.out", "runner": "fila.sh", "diario": "DIARIO.md", "chat_orquestrador": "ferramentas",
@@ -19,6 +20,11 @@ class Base(unittest.TestCase):
     projeto_extra = {}
 
     def setUp(self):
+        from orquestra import db as _db
+        self._app_patcher = mock.patch('orquestra.app_codex.garantir_aberto', return_value=None)
+        self._app_patcher.start()
+        self.addCleanup(self._app_patcher.stop)
+        _db._DURACAO_CACHE.clear()      # cache de 10 min da duração média não atravessa testes
         self.tmp = tempfile.mkdtemp(prefix="orq-test-")
         self.env = {
             "ORQUESTRA_DB": os.path.join(self.tmp, "db", "o.db"),

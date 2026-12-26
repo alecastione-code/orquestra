@@ -4,7 +4,14 @@ from . import cotas as cotas_mod, custo, db
 
 PADRAO = {"horas_sobra": 48, "sobra_min": 15, "claude_5h_disp_min": 30,
           "claude_usado_teto": 90, "claude_idade_real_min": 30, "claude_5h_usado_teto": 70,
-          "codex_usado_teto": 95, "codex_sol_teto": 85, "luna_para_sol": True, "idade_max_h": 6, "fila_muita": 4}
+          "codex_usado_teto": 95, "codex_sol_teto": 85, "luna_para_sol": False, "idade_max_h": 6, "fila_muita": 4,
+          "ritmo_folga": 1.5, "max_ajustes": 2, "codex_compactar_tokens": 150000}
+
+
+def ritmo_estourado(usado_pct, horas_ate_renovar, horas_ciclo=168, folga=1.5):
+    if usado_pct is None or horas_ate_renovar is None:
+        return False
+    return usado_pct >= 20 and usado_pct > folga * 100 * (horas_ciclo - horas_ate_renovar) / horas_ciclo
 
 
 def _numero(n):
@@ -21,8 +28,8 @@ def decidir(fila=None):
     from . import despacho
     contagem = despacho.contagem()
     fila = contagem["fila"] if fila is None else fila
-    detalhe = "fila %d (Codex esperando %d · prontas %d); quadro: %d novas sem despacho" % (
-        fila, contagem["esperando"], contagem["prontas"], contagem["quadro"])
+    detalhe = "fila %d (Codex esperando %d · prontas %d); quadro: %d Codex com brief sem despacho (`orq tarefa pronta N --dir … --peso …` ou cancele); %d sem brief" % (
+        fila, contagem["esperando"], contagem["prontas"], contagem["quadro"], contagem["sem_brief"])
     cotas = {c["agente"]: c for c in db.cotas()}
     claude = cotas.get("claude-semanal")
     cinco = cotas.get("claude-5h")
@@ -87,6 +94,16 @@ def decidir(fila=None):
             motivo = "Codex renova em %s h e sobram %s pts (Claude: %s h, sobra %s); executa e assume revisões/levantamentos até %s%% usado" % (
                 _numero(dados_codex["horas"]), _numero(dados_codex["sobra"]),
                 _numero(dados_claude["horas"]), _numero(dados_claude["sobra"]), limites["codex_usado_teto"])
+        elif ((codex["usado_pct"] >= limites["codex_usado_teto"] or codex.get("bloqueado"))
+              and claude["usado_pct"] < limites["claude_usado_teto"]
+              and cinco["usado_pct"] <= limites["claude_5h_usado_teto"]
+              and cinco["disponivel_pct"] >= limites["claude_5h_disp_min"]):
+            # dono 24/12: Codex parado e Claude com cota → Claude executa, sem perguntar, mesmo longe de renovar
+            decisao = "claude"
+            curto = "Codex no teto; Claude %.0f%% usado" % claude["usado_pct"]
+            motivo = "Codex sem cota (%.0f%% usado, teto %s, renova em %s h); Claude executa até %s%% usado (agora %.0f%%, 5 h %.0f%%), sem pedir ok" % (
+                codex["usado_pct"], limites["codex_usado_teto"], _numero(dados_codex["horas"]),
+                limites["claude_usado_teto"], claude["usado_pct"], cinco["usado_pct"])
         else:
             decisao = "codex"
             curto = "sem sobra utilizável"
@@ -96,4 +113,4 @@ def decidir(fila=None):
     motivo = detalhe + "; " + motivo
     curto = detalhe + "; " + curto
     return {"decisao": decisao, "motivo": motivo, "claude": dados_claude, "codex": dados_codex, "fila": fila,
-            "esperando": contagem["esperando"], "prontas": contagem["prontas"], "quadro": contagem["quadro"]}, curto
+            "esperando": contagem["esperando"], "prontas": contagem["prontas"], "quadro": contagem["quadro"], "sem_brief": contagem["sem_brief"]}, curto

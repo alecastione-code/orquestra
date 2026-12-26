@@ -4,6 +4,8 @@ Fontes (todas só leitura): metadados do app (`local_*.json`), transcript (PR ci
 (o Railway publica o SUCCESS do commit lá; o CLI do Railway não está ligado a um projeto nesta máquina), o arquivo da fila e o diário.
 O Orquestra NÃO arquiva sessão: só diz quais podem ser arquivadas (`arquivar`) e registra o que foi arquivado (`orq arquivada`)."""
 import glob
+import fcntl
+import hashlib
 import json
 import os
 import re
@@ -96,21 +98,44 @@ def conferencias(agora=None):
 
 
 def pr_info(numero, agora=None, repo=None):
-    """{estado, mesclado_em, commit, url, rascunho} via `gh pr view`; mesclado/fechado fica em cache; None sem gh."""
+    """Dados do PR com cache compartilhado entre o servidor e as CLIs."""
     agora = agora or time.time()
     repo = repo or config.repo_projeto()
     c = _cache["pr"].get((repo, numero))
-    if c and (c[1]["estado"] != "OPEN" or agora - c[0] < 60):
+    if c and (c[1] and c[1]["estado"] != "OPEN" or agora - c[0] < 120):
         return c[1]
-    try:
-        d = projeto._rodar(["pr", "view", str(numero), "--repo", repo, "--json", "state,mergedAt,createdAt,mergeCommit,isDraft,url,title"])
-    except Exception:
-        return c[1] if c else None
-    info = {"repo": repo, "criado_em": db.parse_instante(d["createdAt"]) if d.get("createdAt") else None, "estado": d.get("state"), "rascunho": d.get("isDraft"), "url": d.get("url"), "titulo": d.get("title"),
-            "commit": ((d.get("mergeCommit") or {}).get("oid") or "")[:40],
-            "mesclado_em": db.parse_instante(d["mergedAt"]) if d.get("mergedAt") else None}
-    _cache["pr"][(repo, numero)] = (agora, info)
-    return info
+    pasta = os.path.join(config.casa_orquestra(), "pr-cache")
+    os.makedirs(pasta, exist_ok=True)
+    chave = hashlib.sha256((repo + "/" + str(numero)).encode()).hexdigest()
+    path = os.path.join(pasta, chave + ".json")
+    with open(path + ".lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path, encoding="utf-8") as f:
+                guardado = json.load(f)
+            c = (guardado["quando"], guardado["info"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if c and (c[1] and c[1]["estado"] != "OPEN" or agora - c[0] < 120):
+            _cache["pr"][(repo, numero)] = c
+            return c[1]
+        try:
+            d = projeto._rodar(["pr", "view", str(numero), "--repo", repo, "--json", "state,mergedAt,createdAt,mergeCommit,isDraft,url,title"])
+        except Exception:
+            info = c[1] if c else None
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"quando": agora, "info": info}, f)
+            _cache["pr"][(repo, numero)] = (agora, info)
+            return info
+        info = {"repo": repo, "criado_em": db.parse_instante(d["createdAt"]) if d.get("createdAt") else None, "estado": d.get("state"), "rascunho": d.get("isDraft"), "url": d.get("url"), "titulo": d.get("title"),
+                "commit": ((d.get("mergeCommit") or {}).get("oid") or "")[:40],
+                "mesclado_em": db.parse_instante(d["mergedAt"]) if d.get("mergedAt") else None}
+        tmp = path + "." + str(os.getpid()) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"quando": agora, "info": info}, f)
+        os.replace(tmp, path)
+        _cache["pr"][(repo, numero)] = (agora, info)
+        return info
 
 
 def deploys(agora=None):

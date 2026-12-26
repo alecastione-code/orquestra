@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -70,25 +71,102 @@ def publicar_remoto(pasta, projeto):
     return False
 
 
-def preparar(pasta, branch_existente=False, remoto=True, limpo=None, limpar=False):
+class WorktreeOcupada(ValueError):
+    pass
+
+
+class TrabalhoAlheio(WorktreeOcupada):
+    def __init__(self, pasta, head, commits, arquivos):
+        self.head = head
+        self.motivo = (tuple(commits), tuple(arquivos))
+        detalhes = []
+        if commits:
+            detalhes.append("commits: " + ", ".join(commits))
+        if arquivos:
+            detalhes.append("arquivos: " + ", ".join(arquivos[:5]))
+        super().__init__("trabalho local em %s (%s). Para descartar, use --descartar-local" %
+                         (pasta, "; ".join(detalhes)))
+
+
+def _status_relevante(status):
+    entradas = iter(status.rstrip("\0").split("\0")) if status else iter(())
+    for item in entradas:
+        estado, caminho = item[:2], item[3:]
+        caminhos = [caminho]
+        if "R" in estado or "C" in estado:
+            caminhos.append(next(entradas))
+        for nome in caminhos:
+            if not any(fnmatch.fnmatch(os.path.basename(nome), p) for p in ("*RESULTADO*", "brief-*.md")):
+                yield estado, nome
+
+
+def _arquivos_alheios(pasta, relevantes, finalizado):
+    for estado, nome in relevantes:
+        if finalizado is None or "D" in estado or estado[1] == " ":
+            yield nome
+            continue
+        try:
+            mtime = os.lstat(os.path.join(pasta, nome)).st_mtime
+        except OSError:
+            yield nome
+            continue
+        if mtime > finalizado:
+            yield nome
+
+
+def preparar(pasta, branch_existente=False, remoto=True, limpo=None, limpar=False, *,
+             ignorar=None, sem_push=None, descartar_local=False):
+    alvos = None
+    head_conferido = None
     # limpeza só em worktree de ajuste de PR (--pr); nunca em checkout comum
     if branch_existente and limpar:
+        from . import db, lancar
+        real = os.path.realpath(pasta)
+        with db.conectar() as con:
+            if lancar.lancamento_em_curso(con, pasta=pasta, ignorar=ignorar):
+                raise WorktreeOcupada("worktree em uso por lançamento em curso: " + pasta)
+            anteriores = [r for r in con.execute(
+                "SELECT pasta,finalizado_em,commit_final FROM lancamentos WHERE tarefa_id!=?",
+                (ignorar or 0,)) if r["pasta"] and os.path.realpath(r["pasta"]) == real]
+        if remoto and not descartar_local:
+            base = base_remota(pasta)
+            atual = git(pasta, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+            ramos = ["refs/heads/" + nome for nome in dict.fromkeys([atual, base[len("origin/"):]])]
+            # Baixa os objetos sem escrever refs (nem FETCH_HEAD) antes de decidir.
+            publicados = {ref: sha for sha, ref in
+                          (linha.split() for linha in git(pasta, "ls-remote", "--refs", "origin", *ramos).stdout.splitlines())}
+            if ramos[-1] not in publicados:
+                raise ValueError("base remota não encontrada: " + base)
+            alvos = [publicados[ref] for ref in ramos if ref in publicados]
+            git(pasta, "fetch", "--no-tags", "--no-prune", "--no-write-fetch-head", "--no-recurse-submodules",
+                "--no-auto-maintenance", "--refmap=", "origin", *dict.fromkeys(alvos))
         merge = git(pasta, "rev-parse", "-q", "--verify", "MERGE_HEAD", aceitar=(1, 128)).returncode == 0
-        status = git(pasta, "status", "--porcelain", "-z", "--untracked-files=all").stdout
-        entradas = [s for s in status.split("\0") if s]
-        relevantes = [s for s in entradas if not (fnmatch.fnmatch(os.path.basename(s[3:]), "*RESULTADO*") or
-                                                    fnmatch.fnmatch(os.path.basename(s[3:]), "brief-*.md"))]
+        status = git(pasta, "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all").stdout
+        relevantes = list(_status_relevante(status))
+        if not descartar_local:
+            finalizado = max((r["finalizado_em"] for r in anteriores if r["finalizado_em"] is not None),
+                             default=None)
+            da_orquestra = {sha for r in anteriores for sha in (r["commit_final"] or "").split()}
+            head = git(pasta, "rev-parse", "HEAD").stdout.strip()
+            exclusoes = alvos or ["--remotes=origin"]
+            commits = []
+            for linha in git(pasta, "log", "--format=%H %ct %s", head, "--not", *exclusoes).stdout.splitlines():
+                sha, data, titulo = linha.split(" ", 2)
+                # O Git só dá precisão de segundos para a data do commit.
+                if sha not in da_orquestra and (finalizado is None or int(data) >= int(finalizado)):
+                    commits.append(sha + " " + titulo)
+            arquivos = list(_arquivos_alheios(pasta, relevantes, finalizado))
+            if merge:
+                caminho = git(pasta, "rev-parse", "--git-path", "MERGE_HEAD").stdout.strip()
+                if finalizado is None or os.stat(os.path.join(pasta, caminho)).st_mtime > finalizado:
+                    arquivos.append("MERGE_HEAD")
+            if arquivos or commits:
+                raise TrabalhoAlheio(pasta, head, commits, arquivos)
+            head_conferido = head
         if merge or relevantes:
-            if any(any(fnmatch.fnmatch(os.path.basename(s[3:]).lower(), p.lower()) for p in NOMES)
-                   for s in relevantes):
+            if any(any(fnmatch.fnmatch(os.path.basename(nome).lower(), p.lower()) for p in NOMES)
+                   for _, nome in relevantes):
                 raise ValueError("worktree contém arquivo sensível alterado")
-            from . import db
-            real = os.path.realpath(pasta)
-            with db.conectar() as con:
-                ativos = con.execute("SELECT t.pid FROM tarefas t JOIN lancamentos l ON l.tarefa_id=t.id "
-                                     "WHERE t.estado='pega' AND l.pasta=?", (pasta,)).fetchall()
-            if ativos:
-                raise ValueError("worktree em uso por Codex")
             if "ORQUESTRA_PS" in os.environ:
                 processos = os.environ["ORQUESTRA_PS"]
             else:
@@ -108,38 +186,73 @@ def preparar(pasta, branch_existente=False, remoto=True, limpo=None, limpar=Fals
             os.makedirs(backup)
             with open(os.path.join(backup, "status.txt"), "w", encoding="utf-8") as f:
                 f.write(status.replace("\0", "\n"))
+                f.write("HEAD " + git(pasta, "rev-parse", "HEAD").stdout.strip() + "\n")
+                if merge:
+                    f.write("MERGE_HEAD " + git(pasta, "rev-parse", "MERGE_HEAD").stdout.strip() + "\n")
             with open(os.path.join(backup, "mudancas.patch"), "w", encoding="utf-8") as f:
                 f.write(git(pasta, "diff", "HEAD", "--no-ext-diff").stdout)
+            with open(os.path.join(backup, "indice.patch"), "w", encoding="utf-8") as f:
+                f.write(git(pasta, "diff", "--cached", "--no-ext-diff").stdout)
+            if merge:
+                for caminho in git(pasta, "diff", "--name-only", "-z").stdout.split("\0"):
+                    origem = os.path.join(pasta, caminho)
+                    if caminho and os.path.isfile(origem):
+                        destino = os.path.join(backup, "rastreados", caminho)
+                        os.makedirs(os.path.dirname(destino), exist_ok=True)
+                        shutil.copy2(origem, destino)
             for caminho in git(pasta, "ls-files", "--others", "--exclude-standard", "-z").stdout.split("\0"):
-                if caminho and any(s[3:] == caminho for s in relevantes):
+                if caminho and ("??", caminho) in relevantes:
                     destino = os.path.join(backup, "nao-rastreados", caminho)
                     os.makedirs(os.path.dirname(destino), exist_ok=True)
                     shutil.copy2(os.path.join(pasta, caminho), destino)
+            if head_conferido:
+                novos = git(pasta, "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all").stdout
+                arquivos = list(_arquivos_alheios(pasta, list(_status_relevante(novos)), finalizado))
+                head_agora = git(pasta, "rev-parse", "HEAD").stdout.strip()
+                if arquivos or head_agora != head_conferido:
+                    commits = [] if head_agora == head_conferido else git(pasta, "log", "-1", "--format=%H %s", head_agora).stdout.splitlines()
+                    raise TrabalhoAlheio(pasta, head_agora, commits, arquivos)
             if merge:
-                git(pasta, "merge", "--abort")
+                git(pasta, "merge", "--abort", aceitar=(1, 128))
             git(pasta, "reset", "--hard", "HEAD")
+            if git(pasta, "rev-parse", "-q", "--verify", "MERGE_HEAD", aceitar=(1, 128)).returncode == 0:
+                raise ValueError("MERGE_HEAD persiste após reset --hard HEAD")
             git(pasta, "clean", "-fd", "-e", "*RESULTADO*", "-e", "brief-*.md")
             if limpo is not None:
                 limpo.append(backup)
     if not remoto:
         return git(pasta, "rev-parse", "HEAD").stdout.strip(), "", []
-    git(pasta, "fetch", "origin")
-    base = base_remota(pasta)
+    if alvos is None:
+        git(pasta, "fetch", "origin")
+        base = base_remota(pasta)
     conflito = []
     if branch_existente:
         atual = git(pasta, "rev-parse", "--abbrev-ref", "HEAD", aceitar=(128,)).stdout.strip()
-        alvos = []
-        if atual and atual != "HEAD" and git(pasta, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + atual, aceitar=(1, 128)).returncode == 0:
-            alvos.append("origin/" + atual)
-        alvos.append(base)
+        if alvos is None:
+            alvos = []
+            if atual and atual != "HEAD" and git(pasta, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + atual, aceitar=(1, 128)).returncode == 0:
+                alvos.append("origin/" + atual)
+            alvos.append(base)
         if limpar and alvos:
             # ajuste de PR parte do PR publicado: commit local sem push (ajuste bloqueado) não vai junto
-            if git(pasta, "rev-list", "--count", alvos[0] + "..HEAD").stdout.strip() != "0":
+            head_agora = git(pasta, "rev-parse", "HEAD").stdout.strip()
+            if head_conferido and head_agora != head_conferido:
+                commits = git(pasta, "log", "-1", "--format=%H %s", head_agora).stdout.splitlines()
+                raise TrabalhoAlheio(pasta, head_agora, commits, [])
+            locais = git(pasta, "log", "--format=%s", alvos[0] + ".." + head_agora).stdout.splitlines()
+            if locais:
+                if head_conferido:
+                    novos = git(pasta, "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all").stdout
+                    arquivos = [nome for _, nome in _status_relevante(novos)]
+                    if arquivos:
+                        raise TrabalhoAlheio(pasta, head_agora, [], arquivos)
                 ref = "refs/orquestra/sem-push/%s-%s" % (atual.replace("/", "-"), datetime.now().strftime("%Y%m%d-%H%M%S"))
-                git(pasta, "update-ref", ref, "HEAD")
+                git(pasta, "update-ref", ref, head_agora)
                 git(pasta, "reset", "--hard", alvos[0])
                 if limpo is not None:
                     limpo.append(ref)
+                if sem_push is not None:
+                    sem_push[ref] = locais
         for alvo in alvos:
             p = git(pasta, "merge", "--no-edit", alvo, aceitar=(1,))
             if p.returncode:
@@ -147,6 +260,8 @@ def preparar(pasta, branch_existente=False, remoto=True, limpo=None, limpar=Fals
                 if not conflito:
                     raise ValueError((p.stderr or p.stdout).strip() or "merge falhou")
                 break
+    if head_conferido:
+        git(pasta, "fetch", "origin")
     return git(pasta, "rev-parse", "HEAD").stdout.strip(), base, conflito
 
 
@@ -282,6 +397,11 @@ def finalizar(tid, pasta, head_inicial, branch, pr, pr_novo, mensagem, resultado
         raise ValueError("título do commit excede 72 caracteres")
     git(pasta, "commit", "-F", mensagem)
     sha = git(pasta, "rev-parse", "HEAD").stdout.strip()
+    from . import db
+    with db.conectar() as con:
+        con.execute("UPDATE lancamentos SET commit_final=? WHERE tarefa_id=?", (sha, tid))
+    if merge and git(pasta, "rev-parse", "-q", "--verify", "HEAD^2", aceitar=(1, 128)).returncode:
+        raise ValueError("merge perdeu o 2º pai")
     sufixo = "; fora do commit: %s" % ", ".join(fora_commit) if fora_commit else ""
     if not remoto:
         return "commit %s; commit local; push desligado (sem repo configurado)%s" % (sha, sufixo)
@@ -303,8 +423,22 @@ def finalizar(tid, pasta, head_inicial, branch, pr, pr_novo, mensagem, resultado
             if git(pasta, "merge", "--no-edit", "origin/" + branch, aceitar=(1,)).returncode:
                 git(pasta, "merge", "--abort", aceitar=(1, 128))
                 raise
-            git(pasta, "push", "origin", "HEAD:" + branch)
             sha = git(pasta, "rev-parse", "HEAD").stdout.strip()
+            with db.conectar() as con:
+                con.execute("UPDATE lancamentos SET commit_final=commit_final||' '||? WHERE tarefa_id=?", (sha, tid))
+            git(pasta, "push", "origin", "HEAD:" + branch)
+        for tentativa in range(3):
+            try:
+                estado = json.loads(comando([projeto_mod.gh_exe(), "pr", "view", str(pr),
+                                             "--json", "mergeable"], pasta).stdout)["mergeable"]
+            except (ValueError, KeyError, json.JSONDecodeError):
+                break
+            if estado != "UNKNOWN":
+                if estado == "CONFLICTING":
+                    sufixo += "; PR ainda CONFLICTING"
+                break
+            if tentativa < 2:
+                time.sleep(1)
     else:
         git(pasta, "push", "origin", "HEAD")
     return "commit %s; push concluído%s%s" % (sha, "; PR %s" % pr if pr else "", sufixo)

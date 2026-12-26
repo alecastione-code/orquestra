@@ -94,6 +94,26 @@ class TestBloqueioResultado(Base):
         with open(l.call_args.args[0], encoding="utf-8") as f:
             self.assertTrue(f.read().startswith("CONTINUAÇÃO da O%d" % tid))
 
+    def test_acesso_relanca_uma_vez_e_avisa(self):
+        tid, l = self._finalizar("BLOQUEADO: [acesso] falta permissão\n")
+        self.assertEqual(l.call_args.kwargs["substitui"], tid)
+        with db.conectar() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM mensagens WHERE texto LIKE ?", ("tarefa #%d terminou%%" % tid,)).fetchone()[0], 1)
+        tid, l = self._finalizar("BLOQUEADO: [acesso] falta permissão\n", brief="CONTINUAÇÃO da O1: x\n")
+        l.assert_not_called()
+
+    def test_sem_vaga_nao_relanca(self):
+        from orquestra import lancar
+        with mock.patch.object(lancar, '_cabe', return_value=False):
+            tid, l = self._finalizar("BLOQUEADO: [acesso] falta permissão\n")
+        self.assertEqual(db.tarefa(tid)['estado'], 'bloqueada')
+        l.assert_not_called()
+
+    def test_prompt_pede_entrega_parcial(self):
+        from orquestra import lancar
+        with open(lancar.__file__, encoding='utf-8') as f:
+            self.assertIn('Entregue o máximo que der; bloqueie só o passo', f.read())
+
     def test_continuacao_nao_relanca_de_novo(self):
         tid, l = self._finalizar("BLOQUEADO: 15 de 28 testes falham\n",
                                  brief="Pasta: %s; branch: atual; PR: nenhum\n\nCONTINUAÇÃO da O1: x\n")

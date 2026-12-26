@@ -7,7 +7,8 @@ import tempfile
 import time
 from datetime import datetime, timedelta
 
-from . import coletores, config, db, lancar, processos, projeto
+from . import coletores, commit as commit_mod, config, db, lancar, processos, projeto
+from .modelos import SOL
 
 _ultimo = 0
 _cache = (0, [])
@@ -159,11 +160,13 @@ def _tarefa_viva(pr):
     with db.conectar() as con:
         if con.execute("SELECT 1 FROM fila_codex WHERE pr=? AND estado IN ('esperando','iniciando') LIMIT 1", (pr,)).fetchone():
             return True
-        # finalizador rodando (sem finalizado_em, tarefa ainda mexendo) ou recém-acabado: o cache do gh ainda não mostra o commit
+        if lancar.lancamento_em_curso(con, pr=pr):
+            return True
+        # O cache do gh ainda pode não mostrar o commit de um lançamento recém-acabado.
         # (lançamento órfão sem finalizado_em e tarefa parada há mais de 10 min não segura o PR para sempre)
         limite = time.time() - 600
         if con.execute("SELECT 1 FROM lancamentos l JOIN tarefas t ON t.id=l.tarefa_id WHERE l.pr=? AND "
-                       "((l.finalizado_em IS NULL AND (t.estado IN ('nova','pega') OR t.atualizado>?)) OR l.finalizado_em>?) LIMIT 1",
+                       "((l.finalizado_em IS NULL AND t.atualizado>?) OR l.finalizado_em>?) LIMIT 1",
                        (pr, limite, limite)).fetchone():
             return True
         linhas = con.execute("SELECT titulo, brief FROM tarefas WHERE estado IN ('nova','pega') AND (titulo LIKE ? OR brief LIKE ?)",
@@ -262,11 +265,12 @@ def vigiar(agora=None):
                 try:
                     clone = os.path.expanduser(cfg.get("clone_pr") or os.path.join(os.path.dirname(pasta), cfg["nome"] + "-github"))
                     resultado = os.path.join(os.path.dirname(config.caminho_db()), "resultados", "O{tid}", "RESULTADO.md")
-                    r = lancar.lancar(caminho, "gpt-6-sol", clone, projeto=cfg["nome"], pr=n,
-                                      peso="pesado", resultado=resultado)
+                    r = lancar.lancar(caminho, SOL, clone, projeto=cfg["nome"], pr=n,
+                                      peso="pesado", resultado=resultado, ajuste_ocioso=True)
+                except commit_mod.TrabalhoAlheio:
+                    continue
                 finally:
                     os.unlink(caminho)
-                _evento("ajuste #%d lançado como #%d" % (n, r["tarefa"]))
                 return r
             atualizado = datetime.fromisoformat(pr["updatedAt"].replace("Z", "+00:00")).timestamp() if pr.get("updatedAt") else agora
             sem_vigia = veredito is None and agora - max(mtime, atualizado) > 3600

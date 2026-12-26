@@ -19,7 +19,8 @@ class ZeroConfig(unittest.TestCase):
             home = pathlib.Path(tmp)
             env = dict(os.environ, HOME=tmp, ORQUESTRA_HOME=str(home / "orq"),
                        ORQUESTRA_SEM_GH="1", ORQUESTRA_CODEX_HOME=str(home / "codex"),
-                       ORQUESTRA_CLAUDE_HOME=str(home / "claude"), PATH="/usr/bin:/bin")
+                       ORQUESTRA_CLAUDE_HOME=str(home / "claude"), PATH="/usr/bin:/bin",
+                       ORQUESTRA_PS="", ORQUESTRA_PS_PP="")
             for key in ("ORQUESTRA_DB", "ORQ_TAREFA", "ORQ_AGENTE", "ORQUESTRA_PROJETOS"):
                 env.pop(key, None)
             commands = [

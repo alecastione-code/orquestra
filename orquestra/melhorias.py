@@ -10,6 +10,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from . import aovivo, coletores, config, custo, db, efeito, projeto, skills
+from .modelos import SOL
 
 PERGUNTA_ESTADO = re.compile(r"\b(status|estado|como (est[aá]|anda)|j[aá] terminou|cad[eê]|andamento|em que p[eé]|deu certo)\b", re.I)
 TRIVIAL = re.compile(r"^(ls|cd|pwd|cat|echo|git (status|log|diff|add|commit)|head|tail|sleep|true|which|open)\b")
@@ -498,7 +499,7 @@ def _lancar_melhoria(m, brief, nivel, substitui=None):
     arq = os.path.join(pasta, "melhoria-%d.md" % m["id"])
     with open(arq, "w", encoding="utf-8") as f:
         f.write(brief)
-    r = lancar.lancar(arq, "gpt-6-luna" if nivel <= 1 else "gpt-6-sol", fonte, pr_novo=True, branch="executor/melhoria-%d" % m["id"],
+    r = lancar.lancar(arq, "gpt-6-luna" if nivel <= 1 else SOL, fonte, pr_novo=True, branch="executor/melhoria-%d" % m["id"],
                       titulo="Melhoria #%d: %s" % (m["id"], m["problema"][:90]), projeto="orquestra", resultado=os.path.join(pasta, "melhoria-%d-RESULTADO.md" % m["id"]),
                       **({"substitui": substitui} if substitui else {}))
     return r["tarefa"]
@@ -533,8 +534,15 @@ def _criar_tarefa(m):
             db.msg("orquestra", para, "Melhoria #%d encaminhada a %s: %s → tarefa #%d." % (m["id"], destino, m["problema"][:90], tid))
         return tid
     if _lancavel(m):
+        from . import lancar
         try:
             return _lancar_melhoria(m, brief, nivel)
+        except lancar.CotaRecusada as e:
+            # Codex sem cota: o Claude executa (`orq executor`), sem pedir ok ao dono (memória codex-sem-cota-claude-executa).
+            tid = db.tarefa_nova("Melhoria #%d: %s" % (m["id"], m["problema"][:90]), nivel, "orquestra", m["executor"], brief, "melhoria")
+            with db.conectar() as con:
+                db.evento(con, "melhoria", "melhoria #%d não lançada, tarefa #%d nova: %s" % (m["id"], tid, str(e)[:150]))
+            return tid
         except Exception as e:
             motivo = "lançamento automático falhou (%s)" % str(e)[:150]
     else:
@@ -560,14 +568,14 @@ def recusar(mid, motivo=""):
     if m["estado"] not in ("sugerida", "aprovada", "aplicada"):
         raise ValueError("melhoria %s já está %s" % (mid, m["estado"]))
     with db.conectar() as con:
-        con.execute("UPDATE melhorias SET estado='recusada', atualizado=? WHERE id=?", (db.agora(), m["id"]))
+        con.execute("UPDATE melhorias SET estado='recusada', decisao_dono='', atualizado=? WHERE id=?", (db.agora(), m["id"]))
         db.evento(con, "melhoria", "recusada #%d %s" % (m["id"], motivo))
 
 
 def feita(mid):
     m = _get(mid)
     with db.conectar() as con:
-        con.execute("UPDATE melhorias SET estado='feita', atualizado=? WHERE id=?", (db.agora(), int(mid)))
+        con.execute("UPDATE melhorias SET estado='feita', decisao_dono='', atualizado=? WHERE id=?", (db.agora(), int(mid)))
         db.evento(con, "melhoria", "feita #%s" % mid)
 
 
@@ -702,7 +710,6 @@ def relancar(limite=3):
         antiga = m["tid"]
         try:
             nova = _lancar_melhoria(m, _brief_melhoria(m), _nivel_lancamento(m), substitui=antiga)
-            db.tarefa_cancelar([antiga], "relançada como #%d" % nova)
             with db.conectar() as con:
                 con.execute("UPDATE melhorias SET tarefa_id=?, atualizado=? WHERE id=?", (nova, db.agora(), m["id"]))
                 db.evento(con, "melhoria", "melhoria #%d relançada: tarefa #%d → #%d" % (m["id"], antiga, nova))

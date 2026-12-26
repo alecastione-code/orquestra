@@ -3,6 +3,7 @@ import os
 import time
 import unittest
 from datetime import datetime
+from unittest import mock
 
 from orquestra import cli, db, painel, trabalhos
 from tests.base import Base
@@ -48,6 +49,27 @@ class TestRegraDeArquivar(unittest.TestCase):
     def test_so_a_sessao_terminada_entra(self):
         for e in ("pr_aberto", "na_fila", "mesclado", "no_ar"):
             self.assertFalse(trabalhos.arquivavel(terminado(estado=e))[0], e)
+
+
+class TestCachePr(Base):
+    def test_cache_compartilhado_por_pr_por_120_segundos(self):
+        dados = {"state": "OPEN", "createdAt": None, "mergedAt": None, "mergeCommit": None}
+        with mock.patch.dict(os.environ, ORQUESTRA_HOME=os.path.join(self.tmp, "home")), mock.patch.object(trabalhos.projeto, "_rodar", return_value=dados) as gh:
+            trabalhos._cache["pr"].clear()
+            self.assertEqual(trabalhos.pr_info(345, 1000, "dono/repo")["estado"], "OPEN")
+            trabalhos._cache["pr"].clear()  # outro processo
+            self.assertEqual(trabalhos.pr_info(345, 1119, "dono/repo")["estado"], "OPEN")
+            self.assertEqual(gh.call_count, 1)
+            trabalhos.pr_info(345, 1121, "dono/repo")
+            self.assertEqual(gh.call_count, 2)
+
+    def test_falha_tambem_respeita_intervalo_compartilhado(self):
+        with mock.patch.dict(os.environ, ORQUESTRA_HOME=os.path.join(self.tmp, "home")), mock.patch.object(trabalhos.projeto, "_rodar", side_effect=RuntimeError("gh falhou")) as gh:
+            trabalhos._cache["pr"].clear()
+            self.assertIsNone(trabalhos.pr_info(346, 1000, "dono/repo"))
+            trabalhos._cache["pr"].clear()
+            self.assertIsNone(trabalhos.pr_info(346, 1119, "dono/repo"))
+            self.assertEqual(gh.call_count, 1)
 
 
 class TestEstados(unittest.TestCase):

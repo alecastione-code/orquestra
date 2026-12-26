@@ -12,6 +12,7 @@ from . import config, db, projeto
 CADA_MERGED_S = 600
 CADA_PARADOS_S = 900
 REAVISO_S = 6 * 3600
+TAREFA_SEM_ATUALIZACAO_S = 2 * 3600
 
 
 # ------------------------------------------------------------------ estado (arquivo ao lado do banco, como o zelador guarda seus avisos)
@@ -57,14 +58,17 @@ def _depois_do_merge(t, pr):
 
 
 def tarefas_de_pr_mesclado(mesclados):
-    """[(tarefa, pr)] das tarefas nova/pega/aguardando ligadas a algum PR mesclado (pega com Codex vivo fica de fora)."""
-    from .lancar import _pid_ativo
+    """Tarefas ligadas a PR mesclado, exceto as que ainda executam ou esperam a prova."""
+    from .lancar import ESPERANDO_PASTA_PROVA, ESPERANDO_VAGA_PROVA, _pid_ativo, _pid_do_lancamento
     with db.conectar() as con:
-        ts = [dict(r) for r in con.execute("SELECT id,titulo,brief,resultado,ref,estado,pid,criado FROM tarefas WHERE estado IN ('nova','pega','aguardando') "
+        ts = [dict(r) for r in con.execute("SELECT id,titulo,brief,resultado,ref,estado,pid,criado,etapa FROM tarefas WHERE estado IN ('nova','pega','aguardando') "
                                            "AND id NOT IN (SELECT tarefa_id FROM fila_codex WHERE estado IN ('esperando','iniciando'))")]
     out = []
     for t in ts:
         if t["estado"] == "pega" and t["pid"] and _pid_ativo(t["pid"]):
+            continue
+        if (t["estado"] == "aguardando" and t["etapa"] in (ESPERANDO_VAGA_PROVA, ESPERANDO_PASTA_PROVA)
+                and _pid_do_lancamento(t["pid"], t["id"])):
             continue
         for pr in sorted(mesclados, key=lambda p: p.get("mergedAt") or "", reverse=True):
             if _depois_do_merge(t, pr):      # reconserto criado depois do merge cita o PR velho, mas não foi feito por ele
@@ -204,6 +208,35 @@ def avisar_prs_parados(agora=None):
     return novos
 
 
+def avisar_tarefas_sem_atualizacao(agora=None):
+    """Avisa o orquestrador uma vez por período sem atualização de uma tarefa em execução."""
+    from .triagem import _destino
+    agora = time.time() if agora is None else agora
+    est = _ler_estado()
+    vistos = est.get("tarefas_sem_atualizacao", {})
+    with db.conectar() as con:
+        tarefas = [dict(r) for r in con.execute(
+            "SELECT id,projeto,atualizado,etapa FROM tarefas WHERE estado='pega' AND atualizado<? AND etapa!='esperando vaga'",
+            (agora - TAREFA_SEM_ATUALIZACAO_S,))]
+    novos = []
+    for t in tarefas:
+        chave = str(t["id"])
+        if vistos.get(chave) == t["atualizado"]:
+            continue
+        destino = _destino(t["projeto"] or "")
+        if not destino:
+            continue
+        txt = "Tarefa #%d em execução sem atualização há %dh%s; conferir estado e avisar o dono se houver espera." % (
+            t["id"], int((agora - t["atualizado"]) / 3600),
+            " (etapa: %s)" % t["etapa"][:100] if t["etapa"] else "")
+        db.msg("orquestra", destino, txt)
+        vistos[chave] = t["atualizado"]
+        novos.append(t["id"])
+    est["tarefas_sem_atualizacao"] = {str(t["id"]): vistos[str(t["id"])] for t in tarefas if str(t["id"]) in vistos}
+    _gravar_estado(est)
+    return novos
+
+
 # ------------------------------------------------------------------ laço do servidor
 def vigiar(agora=None):
     """Chamada a cada 30 s: cada medida respeita o seu intervalo."""
@@ -217,6 +250,7 @@ def vigiar(agora=None):
     if agora - est.get("parados_em", 0) >= CADA_PARADOS_S:
         est["parados_em"] = agora
         _gravar_estado(est)
+        avisar_tarefas_sem_atualizacao(agora)
         avisar_prs_parados(agora)
 
 

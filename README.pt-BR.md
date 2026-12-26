@@ -32,6 +32,12 @@ open http://127.0.0.1:4747
 
 Testes: `python3 -m unittest discover -s tests`.
 
+## Como usar
+
+Leia o [guia de uso](docs/COMO-USAR.md): como trabalhamos no dia a dia e o que você pode ligar ou desligar. Ou peça ao seu Claude ou Codex, na pasta clonada:
+
+> Leia docs/COMO-USAR.md, me explique as opções e pergunte quais quero deixar ligadas.
+
 ## Custos e CI
 
 Os custos são estimativas baseadas em `config/precos.json`. Mantenha `vigencia` atualizada e, se necessário, defina `validade_dias` (padrão: 60); o Orquestra avisa uma vez quando a tabela envelhece (`ORQUESTRA_PRECOS_AVISO=0` desliga o aviso). `orq precos` mostra a vigência, idade, fonte e modelos sem preço vistos nos últimos 7 dias. A suíte roda no GitHub Actions em cada push e pull request para `main`.

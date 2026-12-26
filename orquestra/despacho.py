@@ -6,6 +6,7 @@ import tempfile
 import time
 
 from . import config, db, executor, lancar, processos, coletores
+from .modelos import SOL, atualizar_sol
 
 _ultimo = 0
 
@@ -26,10 +27,11 @@ def contagem():
         novas = [dict(r) for r in con.execute("SELECT * FROM tarefas WHERE estado='nova'")]
     prontas = sum(bool(_pronta(t)) for t in novas)
     return {"fila": esperando + prontas, "esperando": esperando, "prontas": prontas,
-            "quadro": sum(not t["despacho"] and not t["substituida_por"] for t in novas)}
+            "quadro": sum(bool(not t["despacho"] and not t["substituida_por"] and t["brief"].strip() and _codex(t)) for t in novas),
+            "sem_brief": sum(not t["brief"].strip() and not t["substituida_por"] for t in novas)}
 
 
-def preparar(tid, pasta, peso, modelo="gpt-6-sol", projeto="", pr=None, pr_novo=False,
+def preparar(tid, pasta, peso, modelo=SOL, projeto="", pr=None, pr_novo=False,
              branch=None, resultado=None, urgente=False, brief=None):
     if brief is not None:
         if not brief.strip():
@@ -48,12 +50,13 @@ def preparar(tid, pasta, peso, modelo="gpt-6-sol", projeto="", pr=None, pr_novo=
         raise ValueError("--branch exige --pr-novo; --pr e --pr-novo são exclusivos")
     if pr is not None and pr <= 0:
         raise ValueError("--pr precisa ser positivo")
+    modelo, aviso = atualizar_sol(modelo)
     dados = dict(pasta=pasta, peso=peso, modelo=modelo, projeto=projeto or t["projeto"], pr=pr,
                  pr_novo=pr_novo, branch=branch, resultado=resultado, urgente=urgente)
     with db.conectar() as con:
         con.execute("UPDATE tarefas SET despacho=?, atualizado=? WHERE id=?", (json.dumps(dados), time.time(), tid))
         db.evento(con, "despacho", "#%d pronta para Codex" % tid)
-    return dados
+    return dict(dados, aviso=aviso) if aviso else dados
 
 
 def _avisar(tarefas, agora):
@@ -75,8 +78,11 @@ def vigiar(agora=None):
     if agora - _ultimo < 60:
         return None
     _ultimo = agora
+    lancar.recriar_esperadores(agora)
+    freio = lancar.freio_ritmo()
     with db.conectar() as con:
-        if con.execute("SELECT 1 FROM fila_codex WHERE estado='esperando' LIMIT 1").fetchone():
+        # o que o freio segura não conta como fila: senão travaria o urgente do quadro
+        if any(not lancar._segura_ritmo(r, freio) for r in lancar._fila(con)):
             return None
         tarefas = [dict(r) for r in con.execute("SELECT * FROM tarefas WHERE estado='nova' ORDER BY criado,id")]
         reservas = con.execute("SELECT COUNT(*) FROM fila_codex WHERE estado='iniciando' AND criado>?", (agora - 5,)).fetchone()[0]
@@ -90,6 +96,8 @@ def vigiar(agora=None):
     decisao = executor.decidir()[0]
     for t in prontas:
         d = json.loads(t["despacho"])
+        if lancar._segura_ritmo(d, freio):
+            continue
         if decisao["decisao"] not in ("codex", "codex+", "os-dois") and not d["urgente"]:
             continue
         if "só urgente" in decisao["motivo"] and not d["urgente"]:
@@ -105,6 +113,17 @@ def vigiar(agora=None):
             r = lancar.lancar(caminho, d["modelo"], d["pasta"], titulo=t["titulo"], projeto=d["projeto"],
                              peso=d["peso"], urgente=d["urgente"], pr_novo=d["pr_novo"], branch=d["branch"],
                              pr=d["pr"], resultado=resultado, substitui=t["id"])
+        except lancar.CotaRecusada as erro:
+            prefixo = "#%d " % t["id"]
+            marcador = prefixo + "aguardando cota (%s): " % erro.motivo
+            with db.conectar() as con:
+                con.execute("BEGIN IMMEDIATE")
+                ultimo = con.execute(
+                    "SELECT texto FROM eventos WHERE tipo='despacho' AND texto LIKE ? ORDER BY id DESC LIMIT 1",
+                    (prefixo + "%",)).fetchone()
+                if not ultimo or not ultimo["texto"].startswith(marcador):
+                    db.evento(con, "despacho", marcador + str(erro))
+            return None
         except Exception as erro:     # não repete o mesmo erro a cada minuto: tira o despacho e avisa quem marcou
             with db.conectar() as con:
                 con.execute("UPDATE tarefas SET despacho='' WHERE id=?", (t["id"],))
@@ -115,6 +134,8 @@ def vigiar(agora=None):
         finally:
             os.unlink(caminho)
         with db.conectar() as con:
+            if r.get("aviso"):
+                db.evento(con, "despacho", "#%d: %s" % (t["id"], r["aviso"]))
             db.evento(con, "despacho", "#%d lançada como #%d" % (t["id"], r["tarefa"]))
         return r
     return None

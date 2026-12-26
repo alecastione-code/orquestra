@@ -6,6 +6,7 @@ rateadas entre tarefas em custo_total; Codex: pontos por sessão de custos.linha
 import json
 import math
 import os
+import time
 from datetime import datetime, timedelta
 
 from . import config, custo, custo_total, custos, db, desperdicio, estimativa, notificar, transcritos
@@ -137,10 +138,17 @@ def resumo(agora=None):
             "alertados": sorted(k for k in _alertados() if k.startswith(agora.strftime("%Y-%m-%d") + ":"))}
 
 
-def verificar(agora=None):
+_vigia = {"quando": 0.0}
+
+
+def verificar(agora=None, min_intervalo=0):
+    """`min_intervalo` (s): o vigia do servidor passa 300; dentro dele, nova chamada antes disso não recalcula (custos.linhas relê os transcritos)."""
     cfg = carregar()
     if not cfg["ligado"] or os.environ.get("ORQUESTRA_TETO") == "0":
         return []
+    if min_intervalo and time.time() - _vigia["quando"] < min_intervalo:
+        return []
+    _vigia["quando"] = time.time()
     agora = agora or datetime.now()
     rel, cotas = _dados(agora), db.cotas(agora.timestamp())
     cinco = next((c for c in cotas if c["agente"] == "claude-5h"), None)

@@ -2,7 +2,7 @@
   "_aviso": "ESTIMATIVA: valores de exemplo em US$ por 1 milhão de tokens. Edite com os preços reais do seu plano; todo custo é marcado como estimativa. Cache tem preço próprio (leitura barata, escrita mais cara).",
   "vigencia": "2026-12-15",
   "cambio_brl": 5.5,
-  "modelo_orquestrador": "claude-opus-5-5",
+  "modelo_orquestrador": "claude-opus-5-6",
   "modelos": {
     "claude-haiku-5-5": {
       "entrada": 0.1,
@@ -22,6 +22,18 @@
       "cache_leitura": 0.2,
       "cache_escrita": 5.0
     },
+    "claude-sonnet-5-6": {
+      "entrada": 2.0,
+      "saida": 10.0,
+      "cache_leitura": 0.1,
+      "cache_escrita": 2.5
+    },
+    "claude-opus-5-6": {
+      "entrada": 4.0,
+      "saida": 20.0,
+      "cache_leitura": 0.2,
+      "cache_escrita": 5.0
+    },
     "claude-fable-5-1": {
       "entrada": 10.0,
       "saida": 50.0,
@@ -33,6 +45,12 @@
       "saida": 0.5,
       "cache_leitura": 0.01,
       "cache_escrita": 0.125
+    },
+    "gpt-6.2-sol": {
+      "entrada": 2.0,
+      "saida": 10.0,
+      "cache_leitura": 0.1,
+      "cache_escrita": 2.5
     },
     "gpt-6-sol": {
       "entrada": 2.0,
@@ -47,5 +65,5 @@
       "cache_escrita": 10.0
     }
   },
-  "_fonte": "Claude: tabela oficial da API (cache de 2026-11-03; escrita de cache = 1,25x entrada; Haiku 5.5 até 100K de prompt). GPT: developers.openai.com/api/docs/pricing conferida em 2026-12-15 (padrão, prompt <= 272K; sol acima disso 2x entrada/1,5x saída)."
+  "_fonte": "Claude: tabela oficial da API (cache de 2026-11-03; escrita de cache = 1,25x entrada; Haiku 5.5 até 100K de prompt; Opus 5.6 e Sonnet 5.6 conferidos em 2026-12-22). GPT: developers.openai.com/api/docs/pricing conferida em 2026-12-15, gpt-6.2-sol em 2026-12-22 (padrão, prompt <= 272K; sol acima disso 2x entrada/1,5x saída)."
 }

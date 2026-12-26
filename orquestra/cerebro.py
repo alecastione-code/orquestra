@@ -2,9 +2,11 @@
 import re
 import unicodedata
 
+from .modelos import SOL
+
 HAIKU = "claude-haiku-5-5"
-SONNET = "claude-sonnet-5-5"
-OPUS = "claude-opus-5-5"
+SONNET = "claude-sonnet-5-6"
+OPUS = "claude-opus-5-6"
 
 
 def _norm(s):
@@ -71,7 +73,7 @@ def recomendar(descricao, cotas=None, placar=None):
         r["porque"] = "Nível 3: mexe com %s — decisão/dinheiro/produção fica com o orquestrador%s; execução braçal desce um nível." % (
             "/".join(motivo[:2]), " e o dono" if dono else "")
     elif nav:
-        r.update(nivel=2, executor="Codex com navegador (ou Claude in Chrome)", modelo="gpt-6-sol")
+        r.update(nivel=2, executor="Codex com navegador (ou Claude in Chrome)", modelo=SOL)
         r["porque"] = "Exige sessão logada (%s): só Codex com computer-use ou Claude in Chrome fazem; a API não resolve." % nav[0]
     elif cod:
         r.update(nivel=2, executor="Claude Sonnet", modelo=SONNET)
@@ -108,7 +110,7 @@ def recomendar(descricao, cotas=None, placar=None):
 
     # Codex como alternativa barata quando a cota dele está folgada
     if r["nivel"] in (1, 2) and not nav and codex and not codex_baixo and not codex.get("acima_ritmo"):
-        r["alternativa"] = "Codex gpt-6-%s" % ("luna" if r["nivel"] == 1 else "sol")
+        r["alternativa"] = "Codex " + ("gpt-6-luna" if r["nivel"] == 1 else SOL)
     elif r["nivel"] in (1, 2) and codex_baixo:
         r["porque"] += " Codex abaixo de 40%% de sobra: no máximo 1 por vez, tarefa pequena."
 

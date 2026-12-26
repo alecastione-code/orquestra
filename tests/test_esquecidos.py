@@ -3,7 +3,7 @@ import os
 import time
 from unittest import mock
 
-from orquestra import cli, db, esquecidos
+from orquestra import cli, db, esquecidos, lancar
 from tests.base import Base
 
 
@@ -41,6 +41,21 @@ class TestMescladoFechaTarefa(Base):
         self.assertEqual(db.tarefa(tid)["estado"], "pega")
 
 
+    def test_aguardando_com_finalizador_na_vaga_nao_fecha(self):
+        tid = db.tarefa_nova("Ajuste do PR #752: x")
+        db.tarefa_feita(tid, "Pronto para revisão")
+        db.tarefa_vincular(tid, pid=9100)
+        db.tarefa_etapa(tid, lancar.ESPERANDO_VAGA_PROVA)
+        with mock.patch.object(esquecidos, "_gh_prs", _gh(merged=[_m(752)])), \
+             mock.patch.object(lancar, "_pid_do_lancamento", return_value=True) as vivo:
+            esquecidos.fechar_tarefas_de_prs_mesclados()
+            vivo.assert_called_once_with(9100, tid)
+            self.assertEqual(db.tarefa(tid)["estado"], "aguardando")
+            vivo.return_value = False
+            esquecidos.fechar_tarefas_de_prs_mesclados()
+            self.assertEqual(db.tarefa(tid)["estado"], "feita")
+
+
 class TestPrParado(Base):
     def _pasta(self):
         return self.env["ORQUESTRA_LOGS_CODEX"]
@@ -68,6 +83,26 @@ class TestPrParado(Base):
         with mock.patch.object(esquecidos, "_gh_prs", _gh(aberto=[{"number": 20}, {"number": 21}, {"number": 22}])):
             res = r()
         self.assertEqual([(x["pr"], x["motivo"]) for x in res], [(20, "revisão APROVADO fora da fila")])
+
+
+class TestTarefaSemAtualizacao(Base):
+    def test_avisa_uma_vez_por_periodo_e_ignora_fila(self):
+        agora = time.time()
+        parada = db.tarefa_nova("Execução parada", projeto="meu-app")
+        fila = db.tarefa_nova("Na fila", projeto="meu-app")
+        recente = db.tarefa_nova("Recente", projeto="meu-app")
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET estado='pega', atualizado=?, etapa='testando' WHERE id=?", (agora - 3 * 3600, parada))
+            con.execute("UPDATE tarefas SET estado='pega', atualizado=?, etapa='esperando vaga' WHERE id=?", (agora - 3 * 3600, fila))
+            con.execute("UPDATE tarefas SET estado='pega', atualizado=? WHERE id=?", (agora - 3600, recente))
+        self.assertEqual(esquecidos.avisar_tarefas_sem_atualizacao(agora), [parada])
+        self.assertEqual(esquecidos.avisar_tarefas_sem_atualizacao(agora + 60), [])
+        with db.conectar() as con:
+            con.execute("UPDATE tarefas SET atualizado=? WHERE id=?", (agora - 2 * 3600 - 1, parada))
+        self.assertEqual(esquecidos.avisar_tarefas_sem_atualizacao(agora), [parada])
+        mensagens = [m["texto"] for m in db.msgs("orquestrador-meu-app")]
+        self.assertEqual(len(mensagens), 2)
+        self.assertIn("conferir estado e avisar o dono", mensagens[0])
 
 
 class TestPendentes(Base):

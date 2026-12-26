@@ -136,9 +136,11 @@ class TestVagasCodex(Base):
 
     def test_codex_externo_ocupa_vaga(self):
         os.environ['ORQUESTRA_PS'] = '123 00:10 /home/x/.local/bin/codex exec -m gpt-6-sol -C /tmp prompt externo\n'
-        v = lancar.vagas()
+        # carga e memória congeladas: as duas leituras têm de bater
+        with mock.patch('orquestra.lancar._carga', return_value=lancar._carga()):
+            v = lancar.vagas()
+            self.assertEqual(servidor.api_get('/api/vagas', {}), v)
         self.assertEqual((v['rodando'][0]['pid'], v['rodando'][0]['chat']), (123, 'fora do orq'))
-        self.assertEqual(servidor.api_get('/api/vagas', {}), v)
 
     def test_codex_ocupa_vagas_sem_projetos(self):
         os.environ['ORQUESTRA_PROJETOS'] = os.path.join(self.tmp, 'ausente.json')

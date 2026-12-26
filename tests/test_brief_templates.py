@@ -4,6 +4,9 @@ from orquestra import brief
 
 
 class TestBriefTemplates(unittest.TestCase):
+    def test_escopo_pede_arquivo_e_linha(self):
+        self.assertIn("referências arquivo:linha dos trechos relevantes", brief.novo("Tarefa", tipo="codigo"))
+
     def test_tipos_de_codigo_incluem_casos_e_teste_vermelho(self):
         for tipo in ("codigo", "conserto", "bug"):
             with self.subTest(tipo=tipo):
@@ -28,6 +31,11 @@ class TestBriefTemplates(unittest.TestCase):
 
     def test_tipo_leitura_nao_inclui_opcoes(self):
         self.assertNotIn("## Opções", brief.novo("Ler", tipo="leitura"))
+
+    def test_orienta_progresso_espera_e_diagnostico(self):
+        texto = brief.novo("Tarefa")
+        for trecho in ("orq tarefa etapa", "orq pulso", "orq esperar --feita <id> --timeout 6h", "examine o log"):
+            self.assertIn(trecho, texto)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import re
 from collections import Counter, defaultdict
 
 from . import cerebro, db
+from .modelos import SOL, SOL_LEGADO
 
 _ultimo = {"quando": 0}
 _PR = re.compile(r"(?i)(?:\bPR\s*#|\bdo\s*#)(\d+)\b|/pull/(\d+)\b")  # "do #N" como db.tarefa_nova
@@ -31,14 +32,14 @@ def rotular(agora=None):
     total = 0
     with db.conectar() as con:
         tarefas = con.execute("SELECT t.*, d.nivel_sugerido FROM tarefas t JOIN decisoes_nivel d ON d.tarefa_id=t.id "
-                             "WHERE t.estado='feita' AND d.rotulo IS NULL").fetchall()
-        ajustes = set()
+                             "WHERE t.estado='feita' AND d.rotulo IS NULL AND COALESCE(t.concluido,t.atualizado)>=?",
+                             (agora - 60 * 86400,)).fetchall()      # mesma janela de reconstruir(): as sem rótulo possível não voltam para sempre
+        prs_ajuste = set()
         for a in con.execute("SELECT titulo FROM tarefas WHERE titulo LIKE 'Ajuste%' OR titulo LIKE 'ajuste%'"):
             m = _PR.search(a["titulo"])
             if m:
-                original = db._original_pr(con, int(m.group(1) or m.group(2)))
-                if original:
-                    ajustes.add(original["id"])
+                prs_ajuste.add(m.group(1) or m.group(2))
+        ajustes = {t["id"] for t in db._originais_prs(con, prs_ajuste).values()}
         for t in tarefas:
             prs = con.execute("SELECT * FROM pos_merge WHERE tarefa_id=?", (t["id"],)).fetchall()
             ref_pr = _PR.search(" ".join(str(t[k] or "") for k in ("titulo", "brief", "resultado", "ref")))
@@ -58,7 +59,7 @@ def rotular(agora=None):
                 rotulo, motivo = "baixo", "defeito_7d"
             elif t["entrega"] != "primeira" or t["voltas"]:
                 rotulo, motivo = "indefinido", "sem aprovação de primeira"
-            elif t["tipo"] in ("leitura", "script") and (t["nivel"] == 3 or any(x in (t["modelo"] or "").lower() for x in ("opus", "fable", "gpt-6-sol"))):
+            elif t["tipo"] in ("leitura", "script") and (t["nivel"] == 3 or any(x in (t["modelo"] or "").lower() for x in ("opus", "fable", SOL, SOL_LEGADO))):
                 rotulo, motivo = "talvez_alto", "modelo de nível 3 em leitura/script"
             elif t["nivel"] > t["nivel_sugerido"]:
                 rotulo, motivo = "talvez_alto", "nível usado acima do sugerido"

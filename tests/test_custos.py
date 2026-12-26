@@ -4,6 +4,7 @@ import os
 import time
 import unittest
 from datetime import date, datetime, timezone
+from pathlib import Path
 from unittest import mock
 
 from orquestra import cli, custo, custos, db, projeto, transcritos
@@ -23,6 +24,15 @@ def msg(mid, modelo, i, o, cr=0, cw=0, ts=None, cwd="/p/meu-projeto"):
 def orq(*a):
     out = io.StringIO()
     return cli.main(list(a), out), out.getvalue()
+
+
+class TestPrecosSol(unittest.TestCase):
+    def test_cache_lido_sol_atual_e_legado(self):
+        arquivo = Path(__file__).resolve().parents[1] / "config" / "precos.json"
+        tab = json.loads(arquivo.read_text(encoding="utf-8"))
+        for modelo, usd in (("gpt-6.2-sol", 0.10), ("gpt-6-sol", 0.20)):
+            with self.subTest(modelo=modelo):
+                self.assertEqual(custo.custo_brl(modelo, 0, 0, 1_000_000, tab), round(usd * tab["cambio_brl"], 2))
 
 
 class BaseCustos(Base):

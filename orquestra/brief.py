@@ -42,7 +42,7 @@ Nível {nivel} · projeto: {projeto or '[PREENCHER]'} · criado em {datetime.now
 - Esforço sugerido: **{esforco(nivel, mecanico)}** (nível {nivel}: {'mecânico, esforço baixo' if mecanico else 'esforço padrão' if nivel == 2 else 'desenho/revisão de risco, esforço alto'}).
 
 ## Arquivos e área
-[PREENCHER: pastas/arquivos que pode mexer e os que NÃO pode; branch/worktree próprio]
+[PREENCHER: referências arquivo:linha dos trechos relevantes e o que há em cada um; pastas/arquivos que pode mexer e os que NÃO pode; branch/worktree próprio]
 No início da sessão, rode `orq sessao` para ver data, hora e paradas do zelador (`--marcar` grava a rodada do dia).
 {secoes_codigo}{secoes_decisao}
 
@@ -62,7 +62,8 @@ No início da sessão, rode `orq sessao` para ver data, hora e paradas do zelado
 ## Onde escrever o resultado
 - Resultado em 3 linhas: `orq tarefa feita <id> --resultado "…"` (nível 1–2 vai para revisão).
 - Teste vermelho, diff incompleto ou erro seu NÃO é bloqueio: continue iterando até o critério de pronto. `orq tarefa bloqueada <id> --tipo acesso|dono|dependencia|cota|externo --motivo "…"` só quando algo fora do seu alcance impede seguir; nunca abandonar calado. A 1ª linha `BLOQUEADO:` do RESULTADO também exige `[tipo]` externo (`BLOQUEADO: [dono] …`); sem ele a Orquestra relança com "continue".
-- Etapas longas: `orq tarefa etapa <id> "…"` e `orq pulso`.
+- Ao iniciar e mudar de fase: `orq tarefa etapa <id> "…"`; em trabalho demorado: `orq pulso "progresso"`.
+- Se acompanhar outra tarefa longa: `orq esperar --feita <id> --timeout 6h` (ajuste à duração esperada). Se houver alerta TRAVADA, examine o log e a última etapa antes de relançar.
 """
 
 

@@ -8,6 +8,18 @@ from tests.base import Base
 
 
 class TestMelhorias98(Base):
+    def test_codex_sem_cota_nao_espera_o_dono(self):
+        from orquestra import lancar
+        m = {"id": 1, "chave": "x", "problema": "p", "evidencia": "e", "proposta": "f", "ganho": "g", "custo": "baixo",
+             "risco": "baixo", "executor": "orquestrador", "projeto": "orquestra"}
+        for erro, esperado in ((lancar.CotaRecusada("teto ou bloqueio", "recusado: Codex 100% usado"), ("nova", "")),
+                               (ValueError("sem checkout"), ("bloqueada", "dono"))):
+            with mock.patch.object(melhorias, "_lancar_melhoria", side_effect=erro):
+                tid = melhorias._criar_tarefa(m)
+            with db.conectar() as con:
+                r = con.execute("SELECT estado, espera FROM tarefas WHERE id=?", (tid,)).fetchone()
+            self.assertEqual((r["estado"], r["espera"] or ""), esperado)
+
     def test_voltou2_chave_estavel_e_evidencia_atualizada(self):
         ids = [db.tarefa_nova("revisão %d" % n, nivel=1) for n in range(2)]
         with db.conectar() as con:

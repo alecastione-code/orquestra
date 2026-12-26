@@ -79,13 +79,24 @@ class TestExecutor(Base):
 
     def test_codex_para_no_usado_95_ou_bloqueado(self):
         self.cotas(claude_h=120, codex_h=24, codex_usado=96)
-        self.assertTrue(self.decidir().startswith("codex —"))
+        self.assertTrue(self.decidir().startswith("claude —"))
         with db.conectar() as con:
             con.execute("UPDATE cotas SET usado_pct=14, fonte='codex:ao-vivo:bloqueado' WHERE agente='codex'")
-        self.assertTrue(self.decidir().startswith("codex —"))
+        self.assertTrue(self.decidir().startswith("claude —"))
         with db.conectar() as con:
             con.execute("UPDATE cotas SET fonte='codex:ao-vivo' WHERE agente='codex'")
         self.assertTrue(self.decidir().startswith("codex+ —"))
+
+    def test_codex_no_teto_libera_claude_longe_de_renovar(self):
+        self.cotas(claude_h=66, codex_h=65, claude_usado=49, codex_usado=99, cinco_usado=17)
+        saida = self.decidir()
+        self.assertTrue(saida.startswith("claude —"), saida)
+        self.assertIn("sem pedir ok", saida)
+
+    def test_codex_no_teto_nao_passa_dos_tetos_do_claude(self):
+        for usado, cinco in ((91, 17), (49, 71)):
+            self.cotas(claude_h=66, codex_h=65, claude_usado=usado, codex_usado=99, cinco_usado=cinco)
+            self.assertTrue(self.decidir().startswith("codex —"))
 
     def test_claude_pode_executar_com_30_disponivel_na_janela_5h(self):
         self.cotas(cinco_usado=70)
@@ -101,7 +112,7 @@ class TestExecutor(Base):
         self.cotas()
         dado = json.loads(self.decidir("--json"))
         self.assertEqual(dado["decisao"], "claude")
-        self.assertEqual(set(dado), {"decisao", "motivo", "claude", "codex", "fila", "esperando", "prontas", "quadro"})
+        self.assertEqual(set(dado), {"decisao", "motivo", "claude", "codex", "fila", "esperando", "prontas", "quadro", "sem_brief"})
         self.assertEqual(dado["fila"], 0)
         self.assertEqual(set(dado["claude"]), {"sobra", "horas", "disp_5h"})
         self.assertEqual(set(dado["codex"]), {"sobra", "horas"})
@@ -132,7 +143,8 @@ class TestExecutor(Base):
         with self.cotas_previsao():
             dado = json.loads(self.decidir("--json"))
             self.assertEqual(dado["fila"], 0)
-            self.assertEqual(dado["quadro"], 4)
+            self.assertEqual(dado["quadro"], 0)
+            self.assertEqual(dado["sem_brief"], 4)
             self.assertEqual(json.loads(self.decidir("--json", "--fila", "1"))["fila"], 1)
 
 

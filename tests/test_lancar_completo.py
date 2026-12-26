@@ -4,14 +4,33 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
+from pathlib import Path
+from threading import Event
 from unittest import mock
 
-from orquestra import cli, commit, db, esperar, lancar
+from orquestra import aovivo, app_codex, cli, commit, custo, db, esperar, lancar
 from tests.base import Base
 
 
 class TestLancarCompleto(Base):
+    def test_open_falha_registra_evento_e_lanca(self):
+        with mock.patch.object(app_codex, 'garantir_aberto', return_value='open falhou'):
+            self.orq()
+        self.assertIsNotNone(db.tarefas()[0]['pid'])
+        self.assertTrue(any(e['tipo'] == 'app-chatgpt' and 'open falhou' in e['texto']
+                            for e in db.eventos()))
+
+    def test_config_desligada_nao_aciona_app(self):
+        original = custo.carregar_config
+        def config(nome, padrao):
+            return {'abrir_app_chatgpt': False} if nome == 'vagas.json' else original(nome, padrao)
+        with mock.patch.object(custo, 'carregar_config', side_effect=config), \
+             mock.patch.object(app_codex, 'garantir_aberto') as abrir:
+            self.orq()
+        abrir.assert_not_called()
+
     def setUp(self):
         super().setUp()
         # 15/12: o codex falso grava em ORQ_COMMIT_MSG; herdado do Codex real, sobrescrevia a mensagem dele
@@ -31,6 +50,8 @@ class TestLancarCompleto(Base):
         self.codex = self.escreve('bin/codex', '#!' + sys.executable + '\n'
             'import os, sys, time\n'
             'time.sleep(float(os.environ.get("FAKE_DELAY", "0")))\n'
+            'if os.environ.get("FAKE_PROMPT_PATH") and "exec" in sys.argv and sys.argv[-1].startswith("# O"):\n'
+            '    with open(os.environ["FAKE_PROMPT_PATH"], "w") as f: f.write(sys.argv[-1])\n'
             'if os.environ.get("FAKE_TOUCH_DATA"):\n'
             '    dados = os.path.dirname(os.environ["ORQUESTRA_DB"])\n'
             '    os.makedirs(os.path.join(dados, "alertas"), exist_ok=True)\n'
@@ -61,7 +82,7 @@ class TestLancarCompleto(Base):
     def tearDown(self):
         if self._commit_msg_antigo is not None:
             os.environ['ORQ_COMMIT_MSG'] = self._commit_msg_antigo
-        for k in ('ORQUESTRA_CODEX_BIN', 'FAKE_RESULT', 'FAKE_TEXT', 'FAKE_DELAY', 'FAKE_CHANGE', 'FAKE_CONTENT', 'FAKE_USE_PROMPT', 'FAKE_TOUCH_DATA', 'FAKE_WRITE_EXTERNAL'):
+        for k in ('ORQUESTRA_CODEX_BIN', 'FAKE_RESULT', 'FAKE_TEXT', 'FAKE_DELAY', 'FAKE_CHANGE', 'FAKE_CONTENT', 'FAKE_USE_PROMPT', 'FAKE_TOUCH_DATA', 'FAKE_WRITE_EXTERNAL', 'FAKE_PROMPT_PATH'):
             os.environ.pop(k, None)
         os.environ['PATH'] = self.old_path
         super().tearDown()
@@ -82,6 +103,20 @@ class TestLancarCompleto(Base):
         self.assertIn('Pasta: ' + os.path.realpath(wt), db.tarefas()[0]['brief'])
         with self.assertRaisesRegex(ValueError, 'branch já existe'):
             lancar.lancar(self.brief, 'gpt-6-sol', self.repo, pr_novo=True, branch='fix/novo')
+
+    def test_prompt_inclui_progresso_e_limite_de_espera(self):
+        caminho = os.path.join(self.tmp, 'prompt.txt')
+        os.environ['FAKE_PROMPT_PATH'] = caminho
+        self.orq()
+        for _ in range(100):
+            if os.path.exists(caminho):
+                break
+            time.sleep(0.05)
+        with open(caminho) as f:
+            prompt = f.read()
+        self.assertIn('Fazer trabalho.', prompt)
+        self.assertIn('orq tarefa etapa 1', prompt)
+        self.assertIn('orq pulso', prompt)
 
     def test_pr_reaproveita_worktree_e_titulo(self):
         self.escreve('projetos.json', json.dumps({'projetos': [{'nome': 'meu-app', 'repo': self.remote}]}))
@@ -234,26 +269,21 @@ class TestLancarCompleto(Base):
         db.cota_registrar('codex', 18, time.time() + 136 * 3600, 'teste')
         with mock.patch.object(db, '_ritmo_externo', return_value=16.8):
             saida = self.orq()
-        self.assertEqual(db.tarefas()[0]['modelo'], 'gpt-6-sol')
+        self.assertEqual(db.tarefas()[0]['modelo'], 'gpt-6.2-sol')
         self.assertNotIn('sol trocado por luna', saida)
 
     def test_codex_previsao_alta_mas_usado_baixo_mantem_sol(self):
         db.cota_registrar('codex', 60, time.time() + 48 * 3600, 'teste')
         with mock.patch.object(db, '_ritmo_externo', return_value=50.0):
             self.orq()
-        self.assertEqual(db.tarefas()[0]['modelo'], 'gpt-6-sol')
-
-    def test_codex_com_usado_85_troca_para_luna(self):
-        db.cota_registrar('codex', 85, time.time() + 48 * 3600, 'teste')
-        with mock.patch.object(lancar, '_limites_executor', return_value=dict(lancar._limites_executor(), luna_para_sol=False)):
-            self.orq()
-        self.assertEqual(db.tarefas()[0]['modelo'], 'gpt-6-luna')
+        self.assertEqual(db.tarefas()[0]['modelo'], 'gpt-6.2-sol')
 
     def test_luna_desligado_mantem_sol_e_peso_leve_com_cota_alta(self):
         db.cota_registrar('codex', 85, time.time() + 48 * 3600, 'teste')
-        with mock.patch.object(lancar, 'checar_cota'), mock.patch.object(lancar, '_despachar', return_value={'iniciado': True}):
+        with mock.patch.object(lancar, '_limites_executor', return_value=dict(lancar._limites_executor(), luna_para_sol=True)), \
+             mock.patch.object(lancar, 'checar_cota'), mock.patch.object(lancar, '_despachar', return_value={'iniciado': True}):
             resposta = lancar.lancar(self.brief, 'gpt-6-luna', self.repo)
-        self.assertEqual(db.tarefas()[0]['modelo'], 'gpt-6-sol')
+        self.assertEqual(db.tarefas()[0]['modelo'], 'gpt-6.2-sol')
         with db.conectar() as con:
             self.assertEqual(con.execute('SELECT peso FROM fila_codex').fetchone()['peso'], 'leve')
         self.assertIn('luna desligado', resposta['aviso'])
@@ -262,8 +292,8 @@ class TestLancarCompleto(Base):
     def test_sol_com_cota_alta_nao_vira_luna(self):
         db.cota_registrar('codex', 85, time.time() + 48 * 3600, 'teste')
         with mock.patch.object(lancar, 'checar_cota'), mock.patch.object(lancar, '_despachar', return_value={'iniciado': True}):
-            resposta = lancar.lancar(self.brief, 'gpt-6-sol', self.repo)
-        self.assertEqual(db.tarefas()[0]['modelo'], 'gpt-6-sol')
+            resposta = lancar.lancar(self.brief, 'gpt-6.2-sol', self.repo)
+        self.assertEqual(db.tarefas()[0]['modelo'], 'gpt-6.2-sol')
         self.assertIn('85%', resposta['aviso'])
 
     def test_luna_ligado_pela_config_mantem_modelo_antigo(self):
@@ -290,7 +320,7 @@ class TestLancarCompleto(Base):
             self.orq('--leitura', '--resultado', path, '--avisar', 'claude', '--esperar')
             t = db.tarefas()[0]
             self.assertEqual(t['estado'], estado)
-            self.assertIn(primeira, db.msgs('claude')[0]['texto'])
+            self.assertTrue(any(primeira in m['texto'] for m in db.msgs()), (primeira, db.msgs()))
             if estado == 'aguardando' and texto is not None:
                 self.assertEqual(t['resultado'], 'Pronto\nTeste OK\nPendente nada')
 
@@ -310,8 +340,8 @@ class TestLancarCompleto(Base):
 
     def test_log_incompleto_relanca_uma_vez_com_continuacao(self):
         tid = self._finalizar_log_118('A implementação ficou incompleta. Faltam testes.')
-        self.assertEqual(db.tarefa(tid)['estado'], 'bloqueada')
-        self.assertIn('A implementação ficou incompleta.', db.tarefa(tid)['resultado'])
+        self.assertEqual(db.tarefa(tid)['estado'], 'cancelada')
+        self.assertIn('substituída por', db.tarefa(tid)['resultado'])
         nova = max(db.tarefas(), key=lambda t: t['id'])
         self.assertIn('CONTINUAÇÃO da O%d' % tid, nova['brief'])
         self.assertIn('A implementação ficou incompleta.', nova['brief'])
@@ -322,6 +352,17 @@ class TestLancarCompleto(Base):
 
     def test_log_concluido_nao_relanca(self):
         tid = self._finalizar_log_118('Concluí os seis passos.')
+        self.assertEqual(db.tarefa(tid)['estado'], 'aguardando')
+        self.assertEqual(len(db.tarefas()), 1)
+
+    def test_log_nao_consegui_concluir_e_incompleto(self):
+        tid = self._finalizar_log_118('Não consegui concluir o levantamento.')
+        antiga = db.tarefa(tid)
+        self.assertEqual(antiga['estado'], 'cancelada')
+        self.assertIn('Não consegui concluir o levantamento.', db.tarefa(antiga['substituida_por'])['brief'])
+
+    def test_log_sobre_cliente_nao_e_admissao(self):
+        tid = self._finalizar_log_118('Analisei por que o cliente não conseguiu concluir a compra.')
         self.assertEqual(db.tarefa(tid)['estado'], 'aguardando')
         self.assertEqual(len(db.tarefas()), 1)
 
@@ -420,8 +461,10 @@ class TestLancarCompleto(Base):
         self.escreve('repo/x.txt', 'ajuste\n')
         head = self.git('rev-parse', 'HEAD')
         status = self.git('status', '--porcelain', '--untracked-files=all')
-        tarefa, resultado = self._finalizar_prova('Pronto\n# fail 0\n', {
-            'rodar': ['sh', '-c', 'echo "# fail 7"; exit 1']})
+        with mock.patch.object(lancar, '_rodar_prova', wraps=lancar._rodar_prova) as rodar:
+            tarefa, resultado = self._finalizar_prova('Pronto\n# fail 0\n', {
+                'rodar': ['sh', '-c', 'echo "# fail 7"; exit 1']})
+        self.assertEqual(rodar.call_count, 1)
         self.assertEqual(tarefa['estado'], 'bloqueada')
         self.assertEqual(self.git('rev-parse', 'HEAD'), head)
         self.assertEqual(self.git('status', '--porcelain', '--untracked-files=all'), status)
@@ -466,6 +509,65 @@ class TestLancarCompleto(Base):
         self.assertEqual(self.git('status', '--porcelain', '--untracked-files=all'), antes)
         self.assertEqual(self.git('rev-parse', 'HEAD'), head)
 
+    def test_prova_temporaria_preserva_merge_com_indice_uu(self):
+        with db.conectar():
+            pass
+        self.escreve('repo/conflito.txt', 'base\n')
+        self.git('add', '-A')
+        self.git('commit', '-m', 'base')
+        self.git('branch', 'outro')
+        self.escreve('repo/conflito.txt', 'ramo\n')
+        self.git('add', '-A')
+        self.git('commit', '-m', 'ramo')
+        head = self.git('rev-parse', 'HEAD')
+        self.git('checkout', 'outro')
+        self.escreve('repo/conflito.txt', 'outro\n')
+        self.git('add', '-A')
+        self.git('commit', '-m', 'outro')
+        self.git('checkout', 'main')
+        subprocess.run(['git', '-C', self.repo, 'merge', 'outro'], capture_output=True, check=False)
+        self.escreve('repo/conflito.txt', 'resolvido\n')
+        indice = os.path.join(self.repo, self.git('rev-parse', '--git-path', 'index'))
+        with open(indice, 'rb') as f:
+            antes = f.read()
+        arquivos = {}
+        for nome in ('MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE'):
+            caminho = os.path.join(self.repo, self.git('rev-parse', '--git-path', nome))
+            if os.path.exists(caminho):
+                with open(caminho, 'rb') as f:
+                    arquivos[caminho] = f.read()
+        (codigo, _, _), sem_diff = lancar._rodar_prova_com_diff(
+            self.repo, {'rodar': ['sh', '-c', 'test "$(git show HEAD:conflito.txt)" = resolvido && git rev-parse -q --verify HEAD^2']})
+        self.assertEqual(codigo, 0)
+        self.assertFalse(sem_diff)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        with open(indice, 'rb') as f:
+            self.assertEqual(f.read(), antes)
+        self.assertIn('UU conflito.txt', self.git('status', '--short'))
+        for caminho, conteudo in arquivos.items():
+            with open(caminho, 'rb') as f:
+                self.assertEqual(f.read(), conteudo)
+        mensagem = self.escreve('mensagem.txt', 'Merge resolvido\n')
+        commit.finalizar(1, self.repo, head, 'main', None, False, mensagem, None, 'teste', remoto=False)
+        self.assertEqual(self.git('rev-parse', 'HEAD^1'), head)
+        self.assertEqual(self.git('rev-parse', 'HEAD^2'), self.git('rev-parse', 'outro'))
+
+        self.escreve('repo/conflito.txt', 'mais uma mudança\n')
+        merge_head = os.path.join(self.repo, self.git('rev-parse', '--git-path', 'MERGE_HEAD'))
+        with open(merge_head, 'w') as f:
+            f.write(self.git('rev-parse', 'outro') + '\n')
+        head = self.git('rev-parse', 'HEAD')
+        git_real = commit.git
+        def sem_segundo_pai(pasta, *args, **kwargs):
+            if args == ('rev-parse', '-q', '--verify', 'HEAD^2'):
+                return subprocess.CompletedProcess(args, 1)
+            if args and args[0] == 'push':
+                self.fail('push antes de conferir o segundo pai')
+            return git_real(pasta, *args, **kwargs)
+        with mock.patch.object(commit, 'git', side_effect=sem_segundo_pai):
+            with self.assertRaisesRegex(ValueError, 'merge perdeu o 2º pai'):
+                commit.finalizar(1, self.repo, head, 'main', None, False, mensagem, None, 'teste')
+
     def test_pr_bloqueado_do_executor_vale_e_nao_roda_prova(self):
         tarefa, resultado = self._finalizar_prova('BLOQUEADO: falta acesso ao banco\n', {
             'rodar': ['sh', '-c', 'echo "# fail 0"; exit 0']})
@@ -474,11 +576,82 @@ class TestLancarCompleto(Base):
         self.assertNotIn('## Prova rodada pela Orquestra', resultado)
 
     def test_pr_prova_timeout_bloqueia(self):
-        tarefa, resultado = self._finalizar_prova('Pronto\n', {
-            'rodar': ['sh', '-c', 'sleep 2'], 'timeout_s': 0.1})
+        with mock.patch.object(lancar, '_rodar_prova', wraps=lancar._rodar_prova) as rodar:
+            tarefa, resultado = self._finalizar_prova('Pronto\n', {
+                'rodar': ['sh', '-c', 'sleep 2'], 'timeout_s': 0.1})
+        self.assertEqual(rodar.call_count, 2)
         self.assertEqual(tarefa['estado'], 'bloqueada')
-        self.assertIn('estourou 0.1s', tarefa['resultado'])
+        self.assertIn('prova do projeto estourou 0.1s em cada uma das 2 tentativas', tarefa['resultado'])
+        self.assertIn('2ª tentativa', resultado)
         self.assertIn('## Prova rodada pela Orquestra', resultado)
+
+    def test_pr_prova_timeout_e_depois_verde(self):
+        marcador = os.path.join(self.tmp, 'primeira-tentativa')
+        with mock.patch.object(lancar, '_rodar_prova', wraps=lancar._rodar_prova) as rodar, \
+             mock.patch.object(db, 'tarefa_etapa', wraps=db.tarefa_etapa) as etapa:
+            tarefa, resultado = self._finalizar_prova('Pronto\n', {
+                'rodar': ['sh', '-c', 'if [ ! -e "$1" ]; then : > "$1"; sleep 2; fi', 'sh', marcador],
+                'timeout_s': 0.1})
+        self.assertEqual(rodar.call_count, 2)
+        self.assertEqual(tarefa['estado'], 'feita')
+        self.assertIn('2ª tentativa', resultado)
+        self.assertIn('Exit code: 0', resultado)
+        self.assertEqual([chamada.args[1] for chamada in etapa.call_args_list],
+                         ['rodando prova oficial', 'rodando prova oficial (2ª tentativa)'])
+
+    def test_espera_preserva_arvore_lancamento_e_timeout(self):
+        rastreado = Path(self.escreve('repo/README.md', 'staged\n'))
+        self.git('add', 'README.md')
+        rastreado.write_text('unstaged\n')
+        novo = Path(self.escreve('repo/novo.txt', 'untracked\n'))
+        head = self.git('rev-parse', 'HEAD')
+        indice = Path(self.repo, '.git', 'index')
+        original = indice.read_bytes()
+        agente = 'codex-teste'
+        tid = db.tarefa_nova('Prova em espera', nivel=2)
+        db.tarefa_pegar(tid, agente, forcar=True)
+        db.tarefa_vincular(tid, pid=9100)
+        db.pulso(agente)
+        dados = os.path.dirname(self.env['ORQUESTRA_DB'])
+        with db.conectar() as con:
+            con.execute('INSERT INTO lancamentos(tarefa_id,pasta,pr,criado) VALUES (?,?,?,?)',
+                        (tid, self.repo, 42, time.time()))
+            con.execute('UPDATE pulsos SET quando=? WHERE agente=?', (time.time() - 700, agente))
+
+        esperando = Event()
+        etapas = []
+        def etapa(texto):
+            etapas.append(texto)
+            db.tarefa_etapa(tid, texto)
+            if texto == lancar.ESPERANDO_VAGA_PROVA:
+                esperando.set()
+
+        ps = '9100 1 0.0 1024 20:00 S /usr/bin/python3 -m orquestra.cli _finalizar-lancamento O%d 0' % tid
+        amostrador = aovivo.Amostrador()
+        def item(amostra):
+            return next(i for i in amostrador.amostrar(amostra, sessoes=[], buscar_energia=False)['itens']
+                        if i['tarefa_id'] == tid)
+
+        with mock.patch.object(custo, "_pastas", return_value=[self.tmp]), ThreadPoolExecutor(1) as executor:
+            with lancar._vaga_prova(dados, self.fail):
+                futuro = executor.submit(lancar._rodar_prova_com_diff, self.repo,
+                                         {'rodar': ['sh', '-c', 'exit 0'], 'timeout_s': 0.1}, etapa)
+                self.assertTrue(esperando.wait(3))
+                time.sleep(0.2)
+                self.assertFalse(futuro.done())
+                self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+                self.assertEqual(indice.read_bytes(), original)
+                self.assertEqual(rastreado.read_text(), 'unstaged\n')
+                self.assertEqual(novo.read_text(), 'untracked\n')
+                tarefa = db.tarefa(tid)
+                self.assertEqual(tarefa['estado'], 'pega')
+                self.assertEqual(tarefa['etapa'], 'esperando vaga de prova')
+                with db.conectar() as con:
+                    self.assertTrue(lancar.lancamento_em_curso(con, pr=42, pasta=self.repo))
+                self.assertEqual(item(ps)['estado'], 'quieta')
+                self.assertEqual(item(ps.replace('_finalizar-lancamento', 'outro'))['estado'], 'travada')
+            self.assertEqual(futuro.result(3), ((0, '', False), False))
+        self.assertEqual(etapas, ['esperando vaga de prova', 'rodando prova oficial'])
 
     def test_pr_resumo_verde_sem_rodar_usa_fallback(self):
         tarefa, resultado = self._finalizar_prova(
@@ -690,7 +863,7 @@ class TestLancarCompleto(Base):
         self.assertIn('arquivo sensível', t['resultado'])
         self.assertEqual(self.git('rev-list', '--count', 'HEAD'), '1')
         self.assertTrue(any(e['tipo'] == 'commit-barrado' for e in db.eventos()))
-        self.assertTrue(db.msgs('orq'))
+        self.assertTrue(db.msgs())
 
     def test_commit_barrado_chama_notificacao(self):
         with mock.patch.object(lancar, '_despachar', return_value={'tarefa': 1}):
@@ -1046,6 +1219,67 @@ class TestLancarCompleto(Base):
         os.makedirs(os.path.join(self.tmp, 'db', 'commits'), exist_ok=True)
         return tid
 
+    def test_head_trocado_na_prova_preserva_head_indice_e_barra_commit_push(self):
+        tid = self._lancamento_pr_para_aviso()
+        self.escreve('repo/diff.txt', 'ajuste')
+        head_externo = self.git('rev-parse', 'HEAD~1')
+        remoto = self.git('rev-parse', 'origin/main')
+        indice = os.path.join(self.repo, self.git('rev-parse', '--git-path', 'index'))
+        def rodar(pasta, prova):
+            self.assertEqual(self.git('log', '-1', '--format=%s'), 'orq: prova temporária')
+            self.git('reset', '--hard', head_externo)
+            self.escreve('repo/externo.txt', 'externo')
+            self.git('add', 'externo.txt')
+            with open(indice, 'rb') as f:
+                self.indice_externo = f.read()
+            return (0, '', False)
+        with mock.patch.object(lancar, '_rodar_prova', side_effect=rodar), \
+             mock.patch.object(commit, 'finalizar') as finalizar:
+            self.assertIn('HEAD mudou durante a prova', lancar.finalizar(tid, 0))
+        finalizar.assert_not_called()
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head_externo)
+        self.assertEqual(self.git('rev-parse', 'origin/main'), remoto)
+        with open(indice, 'rb') as f:
+            self.assertEqual(f.read(), self.indice_externo)
+        self.assertEqual(db.tarefa(tid)['estado'], 'bloqueada')
+        self.assertFalse(lancar.lancamento_pendente(tid))
+        self.assertTrue(any(e['tipo'] == 'commit-barrado' and 'HEAD mudou' in e['texto'] for e in db.eventos()))
+        self.assertIn('HEAD mudou', db.msgs('orq-projeto')[0]['texto'])
+
+    def test_commit_sem_push_avisa_orquestrador_e_prompt(self):
+        anterior = self._lancamento_pr_para_aviso()
+        self.escreve('repo/local.txt', 'ajuste')
+        self.git('add', 'local.txt')
+        self.git('commit', '-m', 'Ajuste local guardado')
+        head_local = self.git('rev-parse', 'HEAD')
+        tid = db.tarefa_nova('Ajuste seguinte', projeto='meu-app', brief='Faça o ajuste')
+        with db.conectar() as con:
+            con.execute('UPDATE lancamentos SET finalizado_em=? WHERE tarefa_id=?', (time.time() + 1, anterior))
+            con.execute("INSERT INTO fila_codex(tarefa_id,peso,pasta,criado,pr,branch) VALUES (?,?,?,?,?,?)",
+                        (tid, 'leve', self.repo, 1001, 870, 'main'))
+        real = subprocess.Popen
+        with mock.patch.object(lancar.subprocess, 'Popen', wraps=real) as popen, \
+             mock.patch.object(lancar.coletores, 'codex_processos', return_value=[]), \
+             mock.patch.object(lancar.processos, 'pesados_fora', return_value=[]):
+            # Git usa o Popen real. Só o executor é simulado.
+            def iniciar(args, **kwargs):
+                if args[:2] == ['/bin/sh', '-c']:
+                    return mock.Mock(pid=123)
+                return real(args, **kwargs)
+            popen.side_effect = iniciar
+            self.assertEqual(lancar._despachar(tid)['tarefa'], tid)
+            prompt = popen.call_args.args[0][-1]
+        ref = self.git('for-each-ref', '--format=%(refname)', 'refs/orquestra/sem-push')
+        self.assertTrue(ref.startswith('refs/orquestra/sem-push/'))
+        self.assertEqual(self.git('rev-parse', ref), head_local)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'origin/main'))
+        mensagem = db.msgs('orq-projeto')[0]['texto']
+        for trecho in (ref, 'Ajuste local guardado', 'prova'):
+            self.assertIn(trecho, mensagem)
+            self.assertIn(trecho, prompt)
+        self.assertIn('PR #870', mensagem)
+        self.assertIn('Avalie se vale aproveitar', prompt)
+
     def test_revisada_espera_finalizacao_ou_forcar(self):
         tid = self._lancamento_pr_para_aviso()
         with db.conectar() as con:
@@ -1064,17 +1298,15 @@ class TestLancarCompleto(Base):
         self.escreve('repo/dois.txt', 'dois')
         lancar.finalizar(tid, 0)
         mensagens = db.msgs('orq-projeto')
-        self.assertEqual(len(mensagens), 1)
-        self.assertIn('2 arquivos:', mensagens[0]['texto'])
-        self.assertIn('um.txt', mensagens[0]['texto'])
-        self.assertIn('dois.txt', mensagens[0]['texto'])
+        self.assertEqual(len(mensagens), 2)
+        self.assertTrue(any('2 arquivos:' in m['texto'] and 'um.txt' in m['texto'] and 'dois.txt' in m['texto'] for m in mensagens))
         self.assertTrue(any(e['tipo'] == 'sem-commit' for e in db.eventos()))
 
     def test_commit_verde_nao_avisa_sem_commit(self):
         tid = self._lancamento_pr_para_aviso('exit 0')
         self.escreve('repo/um.txt', 'um')
         lancar.finalizar(tid, 0)
-        self.assertFalse(db.msgs('orq-projeto'))
+        self.assertTrue(db.msgs('orq-projeto'))
         self.assertFalse(any(e['tipo'] == 'sem-commit' for e in db.eventos()))
 
     def test_ja_revisada_avisa_atencao(self):
@@ -1083,13 +1315,14 @@ class TestLancarCompleto(Base):
         with db.conectar() as con:
             con.execute("UPDATE tarefas SET estado='feita' WHERE id=?", (tid,))
         lancar.finalizar(tid, 0)
-        self.assertIn('ATENÇÃO: #%d foi revisada, mas não tem commit' % tid, db.msgs('orq-projeto')[0]['texto'])
+        self.assertTrue(any('ATENÇÃO: #%d foi revisada, mas não tem commit' % tid in m['texto'] for m in db.msgs('orq-projeto')))
 
     def test_sem_pr_nao_avisa_sem_commit(self):
         tid = self._lancamento_pr_para_aviso(pr=False)
         self.escreve('repo/um.txt', 'um')
         lancar.finalizar(tid, 0)
-        self.assertFalse(db.msgs('orq-projeto'))
+        self.assertTrue(db.msgs('orq-projeto'))
+        self.assertFalse(any(e['tipo'] == 'sem-commit' for e in db.eventos()))
 
     def test_prova_real_verde_vence_falhou_do_executor(self):
         t = self._prova_configurada('echo "# fail 0"\nexit 0\n', 'Pronto\nci-afetados falhou; 22 falhas\n')

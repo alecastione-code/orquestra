@@ -19,6 +19,18 @@ def bash(cmd, i=[0]):
     return json.dumps({"message": {"role": "assistant", "content": [{"type": "tool_use", "id": "b%d" % i[0], "name": "Bash", "input": {"command": cmd}}]}}) + "\n"
 
 
+class TestFecharLimpaDecisao(Base):
+    def test_feita_e_recusar_tiram_o_cartao_de_precisa_de_voce(self):
+        for i, (fechar, estado) in enumerate(((melhorias.feita, "feita"), (melhorias.recusar, "recusada"))):
+            with db.conectar() as con:
+                melhorias._sugestao_unica(con, "teste:%d" % i, "p", "q")
+                mid = con.execute("SELECT id FROM melhorias WHERE chave=?", ("teste:%d" % i,)).fetchone()["id"]
+                con.execute("UPDATE melhorias SET estado='aprovada', decisao_dono='tarefa aguardando revisão' WHERE id=?", (mid,))
+            fechar(mid)
+            m = melhorias._get(mid)
+            self.assertEqual((m["estado"], m["decisao_dono"]), (estado, ""))
+
+
 class TestHeuristicas(Base):
     def chaves(self, periodo="dia"):
         melhorias.analisar(periodo)
@@ -284,7 +296,7 @@ class TestRegraDeDecisao(Base):
             orq("melhoria", "nova", "--problema", "Avisador B", "--proposta", "script b", "--executor", "Sonnet")
         ms = sorted(m["id"] for m in melhorias.lista())
         self.assertEqual(chamadas, [("gpt-6-luna", True, "orquestra", True, "executor/melhoria-%d" % ms[0]),
-                                    ("gpt-6-sol", True, "orquestra", True, "executor/melhoria-%d" % ms[1])])
+                                    ("gpt-6.2-sol", True, "orquestra", True, "executor/melhoria-%d" % ms[1])])
         for m in melhorias.lista():
             self.assertEqual((m["estado"], db.tarefa(m["tarefa_id"])["estado"]), ("aprovada", "nova"))
 
@@ -369,7 +381,6 @@ class TestMelhoriasParadas(Base):
         subst = self.parada("Avisador E")
         nova = db.tarefa_nova("nova E", 2, "orquestra")
         db.tarefa_substituir(subst["tarefa_id"], nova)
-        db.tarefa_cancelar([subst["tarefa_id"]], "relançada")
         self.assertEqual(melhorias.sincronizar(), [])
         self.assertEqual(melhorias._get(subst["id"])["tarefa_id"], nova)
         self.assertEqual(self.estado(viva["id"]), "aprovada")
@@ -388,7 +399,7 @@ class TestMelhoriasParadas(Base):
         with mock.patch("orquestra.lancar.lancar", falso):
             r = melhorias.relancar()
         nova = r[0][2]
-        self.assertEqual(chamadas, [("gpt-6-sol", antiga)])
+        self.assertEqual(chamadas, [("gpt-6.2-sol", antiga)])
         t = db.tarefa(antiga)
         self.assertEqual((t["estado"], t["substituida_por"]), ("cancelada", nova))
         self.assertEqual(melhorias._get(m["id"])["tarefa_id"], nova)
@@ -430,7 +441,7 @@ class TestMelhoriasParadas(Base):
             return {"tarefa": db.tarefa_nova(kw["titulo"], 2, "orquestra")}
         with mock.patch("orquestra.lancar.lancar", falso):
             orq("melhoria", "nova", "--problema", "Revisar regra de skills", "--proposta", "ajustar", "--executor", "orquestrador")
-        self.assertEqual(modelos, ["gpt-6-sol"])
+        self.assertEqual(modelos, ["gpt-6.2-sol"])
         m = melhorias.lista()[0]
         self.assertEqual(db.tarefa(m["tarefa_id"])["estado"], "nova")
         with mock.patch("orquestra.lancar.lancar", side_effect=AssertionError("não devia lançar")):

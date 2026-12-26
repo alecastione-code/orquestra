@@ -6,6 +6,7 @@ import signal
 import sqlite3
 import sys
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from . import config
@@ -33,11 +34,14 @@ CREATE TABLE IF NOT EXISTS fila_codex (
   esperador_pid INTEGER, estado TEXT NOT NULL DEFAULT 'esperando',
   resultado_arquivo TEXT DEFAULT '', avisar TEXT DEFAULT '', sandbox TEXT DEFAULT 'workspace-write', dirs_extra TEXT DEFAULT '[]',
   lancador_pid INTEGER, pid_morto_desde REAL, espera_limpa_em REAL,
-  head_inicial TEXT DEFAULT '', retrato_extra TEXT DEFAULT '', branch TEXT DEFAULT '', pr INTEGER, pr_novo INTEGER DEFAULT 0);
+  head_inicial TEXT DEFAULT '', retrato_extra TEXT DEFAULT '', branch TEXT DEFAULT '', pr INTEGER, pr_novo INTEGER DEFAULT 0,
+  descartar_local INTEGER DEFAULT 0, ajuste_ocioso INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS lancamentos (
   tarefa_id INTEGER PRIMARY KEY, resultado_arquivo TEXT DEFAULT '', avisar TEXT DEFAULT '', criado REAL NOT NULL,
   pasta TEXT DEFAULT '', avisado INTEGER NOT NULL DEFAULT 0, finalizado_em REAL, pid_morto_desde REAL,
-  sandbox TEXT DEFAULT '', head_inicial TEXT DEFAULT '', retrato_extra TEXT DEFAULT '', branch TEXT DEFAULT '', pr INTEGER, pr_novo INTEGER DEFAULT 0);
+  falhas_orfao INTEGER NOT NULL DEFAULT 0,
+  sandbox TEXT DEFAULT '', head_inicial TEXT DEFAULT '', retrato_extra TEXT DEFAULT '', branch TEXT DEFAULT '', pr INTEGER, pr_novo INTEGER DEFAULT 0,
+  commit_final TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS mensagens (
   id INTEGER PRIMARY KEY AUTOINCREMENT, de TEXT NOT NULL, para TEXT NOT NULL, texto TEXT NOT NULL,
   lida INTEGER NOT NULL DEFAULT 0, criado REAL NOT NULL);
@@ -165,13 +169,15 @@ def _migrar(con):
                        ("sandbox", "TEXT DEFAULT 'workspace-write'"), ("dirs_extra", "TEXT DEFAULT '[]'"), ("lancador_pid", "INTEGER"),
                        ("pid_morto_desde", "REAL"), ("espera_limpa_em", "REAL"),
                        ("head_inicial", "TEXT DEFAULT ''"), ("retrato_extra", "TEXT DEFAULT ''"),
-                       ("branch", "TEXT DEFAULT ''"), ("pr", "INTEGER"), ("pr_novo", "INTEGER DEFAULT 0")):
+                       ("branch", "TEXT DEFAULT ''"), ("pr", "INTEGER"), ("pr_novo", "INTEGER DEFAULT 0"),
+                       ("descartar_local", "INTEGER DEFAULT 0"), ("ajuste_ocioso", "INTEGER DEFAULT 0")):
         if nome not in colf:
             con.execute("ALTER TABLE fila_codex ADD COLUMN %s %s" % (nome, tipo))
     coll = [r[1] for r in con.execute("PRAGMA table_info(lancamentos)")]
     for nome, tipo in (("sandbox", "TEXT DEFAULT ''"), ("head_inicial", "TEXT DEFAULT ''"),
                        ("retrato_extra", "TEXT DEFAULT ''"), ("branch", "TEXT DEFAULT ''"),
-                       ("pr", "INTEGER"), ("pr_novo", "INTEGER DEFAULT 0")):
+                       ("pr", "INTEGER"), ("pr_novo", "INTEGER DEFAULT 0"),
+                       ("falhas_orfao", "INTEGER NOT NULL DEFAULT 0"), ("commit_final", "TEXT DEFAULT ''")):
         if nome not in coll:
             con.execute("ALTER TABLE lancamentos ADD COLUMN %s %s" % (nome, tipo))
     cols = [r[1] for r in con.execute("PRAGMA table_info(cotas)")]
@@ -314,6 +320,26 @@ def _original_pr(con, pr):
     return None
 
 
+def _originais_prs(con, prs):
+    """Primeira tarefa de cada PR, numa só passagem pela tabela (mesma regra de _original_pr)."""
+    pendentes = {str(int(pr)) for pr in prs if pr is not None}
+    encontrados = {}
+    solto = re.compile(r"(?i)(?<![\w#])#(\d+)\b")
+    forte = re.compile(r"(?i)(?:\bPR\s*#\s*|/pull/)(\d+)\b")
+    for t in con.execute("SELECT * FROM tarefas ORDER BY criado,id"):
+        if not pendentes:
+            break
+        if re.match(r"(?i)^(ajuste|melhoria)\b", t["titulo"]):
+            continue
+        candidatos = {m.group(1) for m in solto.finditer(t["titulo"] or "")}
+        for campo in ("brief", "resultado", "ref"):
+            candidatos.update(m.group(1) for m in forte.finditer(t[campo] or ""))
+        for pr in candidatos & pendentes:
+            encontrados[int(pr)] = t
+            pendentes.remove(pr)
+    return encontrados
+
+
 def pr_voltou(pr, motivo, origem, quando=None, historico=False):
     pr = int(pr)
     if pr <= 0 or origem not in ("bloquear", "ajuste") or not motivo.strip():
@@ -369,9 +395,9 @@ def retrabalho(dias=7):
     return saida
 
 
-def _mudar(tid, estado, agente=None, resultado=None, motivo=None):
+def _mudar(tid, estado, agente=None, resultado=None, motivo=None, *, conexao=None):
     t = agora()
-    with conectar() as con:
+    with (conectar() if conexao is None else nullcontext(conexao)) as con:
         r = con.execute("SELECT * FROM tarefas WHERE id=?", (tid,)).fetchone()
         if not r:
             raise KeyError("tarefa %s não existe" % tid)
@@ -579,6 +605,7 @@ def tarefa_cancelar(ids, motivo):
         raise ValueError("motivo obrigatório")
     pids = []
     with conectar() as con:
+        con.execute("BEGIN IMMEDIATE")
         for tid in ids:
             r = con.execute("SELECT estado, pid FROM tarefas WHERE id=?", (int(tid),)).fetchone()
             if not r or r["estado"] not in ("nova", "bloqueada", "pega"):
@@ -598,36 +625,32 @@ def tarefa_cancelar(ids, motivo):
 
 
 def tarefa_substituir(antiga, nova):
-    """A tarefa `antiga` (bloqueada ou nova) passa a seguir a `nova`; a varredura fecha ou devolve a antiga."""
-    t = tarefa(antiga)
-    if t["estado"] not in ("nova", "bloqueada"):
-        raise ValueError("--substitui: tarefa %s está %s (só nova ou bloqueada)" % (antiga, t["estado"]))
+    """Fecha a tarefa antiga; só a substituta acompanha a pendência."""
     with conectar() as con:
-        con.execute("UPDATE tarefas SET substituida_por=?, etapa=? WHERE id=?", (int(nova), "segue #%d (fecha quando ela terminar)" % int(nova), int(antiga)))
-        evento(con, "tarefa", "#%d passa a seguir #%d" % (int(antiga), int(nova)))
+        con.execute("BEGIN IMMEDIATE")
+        t = con.execute("SELECT estado FROM tarefas WHERE id=?", (antiga,)).fetchone()
+        if not t or t["estado"] not in ("nova", "bloqueada"):
+            raise ValueError("--substitui: tarefa %s não está nova nem bloqueada" % antiga)
+        con.execute("UPDATE tarefas SET estado='cancelada', substituida_por=?, etapa=?, resultado=?, "
+                    "espera='', atualizado=?, concluido=? WHERE id=?",
+                    (int(nova), "segue #%d" % int(nova), "[substituída por #%d]" % int(nova), agora(), agora(), int(antiga)))
+        evento(con, "tarefa", "#%d substituída por #%d" % (int(antiga), int(nova)))
 
 
 def varrer_bloqueadas(agora_=None):
-    """Devolve a 'nova' a bloqueada cuja espera acabou e fecha a que foi substituída; nunca fecha nem cancela sozinha uma bloqueada comum.
+    """Devolve a 'nova' a bloqueada cuja espera acabou; nunca fecha nem cancela sozinha uma bloqueada comum.
     Retorna a lista de ids mexidos."""
     agora_ = agora_ or agora()
     dia = lambda t: datetime.fromtimestamp(t).strftime("%d/%m/%Y")
     mexidas = []
     with conectar() as con:
-        for r in _linhas(con.execute("SELECT * FROM tarefas WHERE estado IN ('bloqueada','nova') AND "
-                                     "(substituida_por IS NOT NULL OR (estado='bloqueada' AND espera<>'' AND espera<>'dono'))")):
-            novo = None          # (estado, resultado)
-            m = con.execute("SELECT estado, atualizado FROM tarefas WHERE id=?", (r["substituida_por"],)).fetchone() if r["substituida_por"] else None
-            if r["substituida_por"] and m:
-                if m["estado"] == "feita":
-                    novo = ("feita", "[feita via #%d]" % r["substituida_por"])
-                elif m["estado"] in ("cancelada", "bloqueada") and r["estado"] == "bloqueada":
-                    novo = ("nova", "[#%d %s] %s" % (r["substituida_por"], m["estado"], r["resultado"]))
-                elif m["estado"] in ("cancelada", "bloqueada"):
-                    con.execute("UPDATE tarefas SET substituida_por=NULL WHERE id=?", (r["id"],))
-            elif r["substituida_por"]:
-                con.execute("UPDATE tarefas SET substituida_por=NULL WHERE id=?", (r["id"],))
-            elif r["espera"].startswith("data:"):
+        for r in con.execute("SELECT id,substituida_por FROM tarefas WHERE estado IN ('nova','bloqueada') AND substituida_por IS NOT NULL"):
+            con.execute("UPDATE tarefas SET estado='cancelada', resultado=?, espera='', atualizado=?, concluido=? WHERE id=?",
+                        ("[substituída por #%d]" % r["substituida_por"], agora_, agora_, r["id"]))
+            mexidas.append(r["id"])
+        for r in _linhas(con.execute("SELECT * FROM tarefas WHERE estado='bloqueada' AND espera<>'' AND espera<>'dono' AND substituida_por IS NULL")):
+            novo = None
+            if r["espera"].startswith("data:"):
                 if _espera_data_ts(r["espera"][5:]) <= agora_:
                     novo = ("nova", "[data chegou] " + r["resultado"])
             elif r["espera"].startswith("tarefa:"):
@@ -685,6 +708,13 @@ def tarefas(estado=None, projeto=None):
         q += " AND projeto=?"; a.append(projeto)
     with conectar() as con:
         return _linhas(con.execute(q + " ORDER BY atualizado DESC", a))
+
+
+def tarefas_em(estados):
+    """Só as tarefas nos estados dados (filtrado no SQL: o laço ao vivo não precisa ler as ~6 mil tarefas antigas)."""
+    estados = list(estados)
+    with conectar() as con:
+        return _linhas(con.execute("SELECT * FROM tarefas WHERE estado IN (%s) ORDER BY atualizado DESC" % ",".join("?" * len(estados)), estados))
 
 
 # ---------- mensagens
@@ -950,8 +980,22 @@ def tarefa(tid):
         return dict(r)
 
 
+_DURACAO_CACHE = {}       # (nivel, tipo) -> (quando, média); a média muda devagar, 12 varreduras por volta eram caras
+DURACAO_TTL = 600
+
+
 def duracao_media(nivel, tipo=""):
-    """Média (s) das tarefas feitas do mesmo nível (e tipo, se houver ≥2 do tipo). None sem histórico."""
+    """Média (s) das tarefas feitas do mesmo nível (e tipo, se houver ≥2 do tipo). None sem histórico. Cache de 10 min."""
+    chave = (nivel, tipo)
+    c = _DURACAO_CACHE.get(chave)
+    if c and time.time() - c[0] < DURACAO_TTL:
+        return c[1]
+    v = _duracao_media(nivel, tipo)
+    _DURACAO_CACHE[chave] = (time.time(), v)
+    return v
+
+
+def _duracao_media(nivel, tipo=""):
     with conectar() as con:
         def med(q, a):
             v = [r[0] for r in con.execute(q, a) if r[0] and r[0] > 0]

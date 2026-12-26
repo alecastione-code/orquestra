@@ -35,6 +35,12 @@ The command names are in Portuguese:
 
 Run `orq --help` for everyday commands or `orq --help-all` for the full CLI.
 
+## How to use it
+
+Read the [usage guide](docs/USAGE.md): how we work day to day, and what you can turn on or off. Or ask your own Claude or Codex, from the cloned folder:
+
+> Read docs/USAGE.md, explain the options to me, and ask which ones I want to keep on.
+
 ## Concepts
 
 A **task** is a card on the board. An **executor** works on it. A **slot** is capacity to run another job. A **quota** tracks available AI usage. A **brief** gives the executor its instructions and expected result.

@@ -2,14 +2,18 @@
 
 `orq lancar codex` registra a tarefa, respeita as vagas, guarda PID e log e lê o arquivo de resultado ao fim. Use `--esperar` para receber a linha final no chat que lançou; `--avisar NOME` também manda `orq msg`.
 
+Para acompanhar tarefa longa, use `orq esperar --feita <id> --timeout 6h` (ajuste o limite à duração esperada). Em alerta TRAVADA, consulte o log e a última etapa no quadro antes de relançar.
+
 `orq esperar --feita ID` aguarda o Codex sair e o Orquestra concluir a finalização e o commit.
+
+Sem `--modelo`, `orq lancar codex` e `orq tarefa pronta` usam `gpt-6.2-sol`. Pedidos com `gpt-6-sol` são convertidos com um aviso. O teto do Sol e a opção `luna_para_sol` também usam o modelo atual.
 
 | Antes (`lanca-*.sh`) | Agora |
 | --- | --- |
 | Leitura com luna, sem worktree | `orq lancar codex --brief brief.md --modelo gpt-6-luna --dir /repo --leitura --esperar` |
-| PR novo em branch nova | `orq lancar codex --brief brief.md --modelo gpt-6-sol --dir /repo --pr-novo --branch fix/exemplo --esperar` |
-| Ajuste de PR existente | `orq lancar codex --brief brief.md --modelo gpt-6-sol --dir /repo --pr 123 --esperar` |
-| Urgente, terceira vaga | `orq lancar codex --brief brief.md --modelo gpt-6-sol --dir /repo --leitura --urgente --esperar` |
+| PR novo em branch nova | `orq lancar codex --brief brief.md --modelo gpt-6.2-sol --dir /repo --pr-novo --branch fix/exemplo --esperar` |
+| Ajuste de PR existente | `orq lancar codex --brief brief.md --modelo gpt-6.2-sol --dir /repo --pr 123 --esperar` |
+| Urgente, terceira vaga | `orq lancar codex --brief brief.md --modelo gpt-6.2-sol --dir /repo --leitura --urgente --esperar` |
 
 `--resultado ARQ` define o arquivo de entrega. Sem essa opção, um lançamento de código dentro de um repositório Git grava o resultado ao lado do brief quando ele está fora do repositório; quando o brief está dentro do repositório, o destino final é `<pasta de dados>/resultados/O<id>/RESULTADO.md`. Fora de Git, o padrão atual continua `<pasta de execução>/<nome do brief>-RESULTADO.md` (ou nenhum arquivo no uso antigo). O sandbox padrão é `read-only` com `--leitura` e `workspace-write` nos demais modos. `--sandbox danger-full-access` exige `--motivo-acesso TEXTO`, registrado na tarefa e no quadro. Se o resultado estiver fora da pasta da tarefa, o Codex grava em `<pasta de dados>/resultados/O<id>/RESULTADO.md`; ao finalizar, o Orquestra copia o arquivo atomicamente ao destino pedido. Em `--leitura`, esse diretório isolado é também a raiz `-C`, para não liberar escrita no repositório. `--projeto` associa a tarefa ao projeto do quadro. O uso antigo com `--brief --modelo --dir` continua válido.
 

@@ -133,50 +133,59 @@ class TestLancar(Base):
         os.environ.pop("ORQUESTRA_CODEX_BIN", None)
         super().tearDown()
 
-    def test_cria_tarefa_lanca_grava_pid_e_log_com_codigo_de_saida(self):
-        r = lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"))
-        t = db.tarefa(r["tarefa"])
-        self.assertEqual((t["estado"], t["nivel"], t["pid"], t["modelo"]), ("pega", 2, r["pid"], "gpt-6-sol"))
+    def test_pedido_sol_legado_lanca_sol_atual_e_avisa(self):
+        err, out = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stderr", err):
+            rc = cli.main(["lancar", "codex", "--brief", self.brief, "--dir", os.path.join(self.tmp, "wt"),
+                           "--modelo", "gpt-6-sol"], out)
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("gpt-6-sol é legado; usando gpt-6.2-sol", err.getvalue())
+        t = db.tarefas()[0]
+        self.assertEqual((t["estado"], t["nivel"], t["modelo"]), ("pega", 2, "gpt-6.2-sol"))
+        self.assertGreater(t["pid"], 0)
+        self.assertIn("pid %d" % t["pid"], out.getvalue())
         for _ in range(40):
             time.sleep(0.1)
-            if "exit 3" in open(r["log"]).read():
+            with open(t["log"]) as f:
+                log = f.read()
+            if "exit 3" in log:
                 break
-        log = open(r["log"]).read()
-        self.assertIn("exec -m gpt-6-sol --sandbox workspace-write -c sandbox_workspace_write.network_access=true --add-dir", log)
+        self.assertIn("exec -m gpt-6.2-sol --sandbox workspace-write -c sandbox_workspace_write.network_access=true --add-dir", log)
         self.assertIn("# T900 — Fazer a coisa", log)
         self.assertIn("exit 3", log)  # rodapé que o ao-vivo lê como código de saída
 
     def test_luna_desligada_usa_nivel_2_e_peso_leve(self):
-        r = lancar.lancar(self.brief, "gpt-6-luna", os.path.join(self.tmp, "wt"))
+        with mock.patch.object(lancar, "_limites_executor", return_value=dict(lancar._limites_executor(), luna_para_sol=True)):
+            r = lancar.lancar(self.brief, "gpt-6-luna", os.path.join(self.tmp, "wt"))
         self.assertEqual(db.tarefa(r["tarefa"])["nivel"], 2)
         with db.conectar() as con:
             self.assertEqual(con.execute("SELECT peso FROM fila_codex WHERE tarefa_id=?", (r["tarefa"],)).fetchone()["peso"], "leve")
 
-    def test_sol_trocado_quando_cota_estoura(self):
+    def test_sol_nunca_vira_luna_sozinho_com_cota_alta(self):
         cota = {"agente": "codex", "estoura": True, "ritmo_atual": 17.1, "usado_pct": 86.0,
                 "ritmo_permitido": 13.8, "previsao_fim_pct": 120, "restante": 14.0}
         with mock.patch("orquestra.lancar.db.cotas", return_value=[cota]), \
              mock.patch.object(lancar, "_limites_executor", return_value=dict(lancar._limites_executor(), luna_para_sol=False)):
-            r = lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"))
-        self.assertEqual(r["modelo"], "gpt-6-luna")
-        self.assertEqual(db.tarefa(r["tarefa"])["modelo"], "gpt-6-luna")
-        self.assertEqual(r["aviso"], "Codex 86% usado agora (teto do sol 85): sol trocado por luna até renovar; use --urgente ou --forcar para manter sol")
+            r = lancar.lancar(self.brief, "gpt-6.2-sol", os.path.join(self.tmp, "wt"))
+        self.assertEqual(r["modelo"], "gpt-6.2-sol")
+        self.assertEqual(db.tarefa(r["tarefa"])["modelo"], "gpt-6.2-sol")
+        self.assertEqual(r["aviso"], "Codex 86% usado agora (teto do sol 85)")
 
     def test_sol_mantido_quando_urgente_ou_forcar(self):
         cota = {"agente": "codex", "estoura": True, "ritmo_atual": 17.1, "usado_pct": 86.0,
                 "ritmo_permitido": 13.8, "previsao_fim_pct": 120, "restante": 14.0}
         with mock.patch("orquestra.lancar.db.cotas", return_value=[cota]):
             for flags in ({"urgente": True}, {"forcar": True}):
-                r = lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"), **flags)
-                self.assertEqual(r["modelo"], "gpt-6-sol")
+                r = lancar.lancar(self.brief, "gpt-6.2-sol", os.path.join(self.tmp, "wt"), **flags)
+                self.assertEqual(r["modelo"], "gpt-6.2-sol")
                 self.assertIsNone(r["aviso"])
 
     def test_sol_no_ritmo_e_luna_sem_cota_deixam_modelo(self):
         em_dia = {"agente": "codex", "estoura": True, "ritmo_atual": 40.0, "usado_pct": 14.0,
                   "ritmo_permitido": 13.8, "previsao_fim_pct": 120, "restante": 86.0}
         with mock.patch("orquestra.lancar.db.cotas", return_value=[em_dia]):
-            r = lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"))
-        self.assertEqual((r["modelo"], r["aviso"]), ("gpt-6-sol", None))
+            r = lancar.lancar(self.brief, "gpt-6.2-sol", os.path.join(self.tmp, "wt"))
+        self.assertEqual((r["modelo"], r["aviso"]), ("gpt-6.2-sol", None))
         with mock.patch("orquestra.lancar.db.cotas", return_value=[]), \
              mock.patch.object(lancar, "_limites_executor", return_value=dict(lancar._limites_executor(), luna_para_sol=False)):
             r = lancar.lancar(self.brief, "gpt-6-luna", os.path.join(self.tmp, "wt"))
@@ -208,18 +217,18 @@ class TestLancar(Base):
         db.cota_registrar("codex", 70, time.time() + 86400 * 3)  # sobra 30%
         with mock.patch("orquestra.lancar.coletores.codex_processos", return_value=[{"pid": 1}]):
             with self.assertRaises(ValueError) as e:
-                lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"))
+                lancar.lancar(self.brief, "gpt-6.2-sol", os.path.join(self.tmp, "wt"))
             self.assertIn("< 40%", str(e.exception))
             self.assertEqual(db.tarefas(), [])  # nada foi criado
-            lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"), forcar=True)
+            lancar.lancar(self.brief, "gpt-6.2-sol", os.path.join(self.tmp, "wt"), forcar=True)
         with mock.patch("orquestra.lancar.coletores.codex_processos", return_value=[]):
-            lancar.lancar(self.brief, "gpt-6-sol", os.path.join(self.tmp, "wt"))  # nenhum ativo: passa
+            lancar.lancar(self.brief, "gpt-6.2-sol", os.path.join(self.tmp, "wt"))  # nenhum ativo: passa
 
     def test_modelo_e_pasta_invalidos(self):
         with self.assertRaises(ValueError):
             lancar.lancar(self.brief, "gpt-9", os.path.join(self.tmp, "wt"))
         with self.assertRaises(ValueError):
-            lancar.lancar(self.brief, "gpt-6-sol", "/nao/existe")
+            lancar.lancar(self.brief, "gpt-6.2-sol", "/nao/existe")
 
 
 class TestHook(Base):
